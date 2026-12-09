@@ -1,0 +1,167 @@
+"""`POST /v1/logs`: OTLP log exports become partitioned log rows."""
+
+from __future__ import annotations
+
+import gzip
+from typing import TYPE_CHECKING, Final
+
+import pytest
+from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
+
+from app.domains.ingest.rows import LogRow
+from tests.domains.ingest.conftest import INGEST_KEY, RECEIVED_UNIX_NANO, fixture_bytes
+from tests.domains.ingest.otlp_messages import logs_request
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+
+    from app.domains.ingest.memory import InMemoryRecordSink
+
+PROTOBUF: Final = {"Content-Type": "application/x-protobuf", "Authorization": f"Bearer {INGEST_KEY}"}
+"""Headers for an authenticated protobuf export."""
+
+JSON: Final = {"Content-Type": "application/json", "Authorization": f"Bearer {INGEST_KEY}"}
+"""Headers for an authenticated JSON export."""
+
+RESOURCE: Final = {
+    "service.name": "checkout",
+    "deployment.environment.name": "production",
+    "host.cpu.count": "4",
+}
+"""The fixtures' resource attributes, flattened."""
+
+EXPECTED_ROWS: Final = [
+    LogRow(
+        tenant_id="01TENANT",
+        project_id="01PROJECT",
+        retention_days=90,
+        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=07",
+        timestamp_unix_nano=1_796_801_400_000_000_000,
+        observed_timestamp_unix_nano=1_796_801_400_250_000_000,
+        service="checkout",
+        environment="production",
+        severity_number=17,
+        severity_text="ERROR",
+        body="card declined",
+        trace_id="5b8efff798038103d269b633813fc60c",
+        span_id="eee19b7ec3c1b174",
+        scope_name="checkout.payments",
+        scope_version="2.1.0",
+        attributes={"payment.retry": "true", "payment.amount": "12.5", "payment.tags": '["visa",3]'},
+        resource=RESOURCE,
+    ),
+    LogRow(
+        tenant_id="01TENANT",
+        project_id="01PROJECT",
+        retention_days=90,
+        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=08",
+        timestamp_unix_nano=1_796_806_799_000_000_000,
+        observed_timestamp_unix_nano=1_796_806_799_000_000_000,
+        service="checkout",
+        environment="production",
+        severity_number=9,
+        severity_text="INFO",
+        body='{"order":"A-17"}',
+        trace_id="",
+        span_id="",
+        scope_name="checkout.payments",
+        scope_version="2.1.0",
+        attributes={},
+        resource=RESOURCE,
+    ),
+]
+"""The rows both fixtures normalise to."""
+
+
+def test_protobuf_export_is_stored_and_answered_in_protobuf(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """A protobuf export answers an empty protobuf response and stores every record."""
+    response = ingest_client.post("/v1/logs", content=logs_request().SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/x-protobuf"
+    assert not ExportLogsServiceResponse.FromString(response.content).HasField("partial_success")
+    assert sink.logs == EXPECTED_ROWS
+
+
+def test_json_export_is_stored_and_answered_in_json(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """A JSON export with hex ids, string enums and unknown fields stores the same rows."""
+    response = ingest_client.post("/v1/logs", content=fixture_bytes("otlp_logs.json"), headers=JSON)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {}
+    assert sink.logs == EXPECTED_ROWS
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "x-gzip"])
+def test_gzip_bodies_are_decoded(ingest_client: TestClient, sink: InMemoryRecordSink, encoding: str) -> None:
+    """A gzip-encoded body is decoded before parsing."""
+    body = gzip.compress(logs_request().SerializeToString())
+
+    response = ingest_client.post("/v1/logs", content=body, headers={**PROTOBUF, "Content-Encoding": encoding})
+
+    assert response.status_code == 200
+    assert sink.logs == EXPECTED_ROWS
+
+
+def test_invalid_records_are_rejected_as_partial_success(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """Records with a malformed id are counted in partial_success and the rest are stored."""
+    request = logs_request()
+    records = request.resource_logs[0].scope_logs[0].log_records
+    records.append(LogRecord(trace_id=b"short", body=records[0].body))
+    records.append(LogRecord(span_id=b"short", body=records[0].body))
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    partial = ExportLogsServiceResponse.FromString(response.content).partial_success
+    assert partial.rejected_log_records == 2
+    assert partial.error_message == "log span_id must be 8 bytes; log trace_id must be 16 bytes"
+    assert sink.logs == EXPECTED_ROWS
+
+
+def test_partial_success_is_answered_in_json_for_json_requests(ingest_client: TestClient) -> None:
+    """A JSON request learns of rejected records through OTLP JSON field names."""
+    body = b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"traceId":"abcd"}]}]}]}'
+
+    response = ingest_client.post("/v1/logs", content=body, headers=JSON)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "partialSuccess": {"rejectedLogRecords": "1", "errorMessage": "log trace_id must be 16 bytes"}
+    }
+
+
+def test_records_without_any_timestamp_use_the_arrival_time(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """A bare record is stamped by arrival, and its bytes, empty and event-name attributes kept."""
+    body = (
+        b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"hi"},'
+        b'"eventName":"order.placed","attributes":[{"key":"raw","value":{"bytesValue":"AAE="}},'
+        b'{"key":"empty","value":{}}]}]}]}]}'
+    )
+
+    response = ingest_client.post("/v1/logs", content=body, headers=JSON)
+
+    assert response.status_code == 200
+    [row] = sink.logs
+    assert row.attributes == {"raw": "AAE=", "empty": "", "event.name": "order.placed"}
+    assert row.timestamp_unix_nano == RECEIVED_UNIX_NANO
+    assert row.observed_timestamp_unix_nano == RECEIVED_UNIX_NANO
+    assert row.partition == "ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=10"
+    assert row.service == "unknown_service"
+    assert row.environment == ""
+
+
+def test_an_export_with_no_records_writes_nothing(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """An empty export succeeds without touching the sink."""
+    sink.unavailable = True
+
+    response = ingest_client.post("/v1/logs", content=b"{}", headers=JSON)
+
+    assert response.status_code == 200
+    assert sink.logs == []

@@ -1,0 +1,85 @@
+"""Flattening OTLP attribute values into the string map columns."""
+
+from __future__ import annotations
+
+import base64
+import json
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+
+type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
+"""A value JSON can represent."""
+
+
+def any_value_to_json(value: AnyValue) -> JsonValue:
+    """Convert an OTLP AnyValue to the equivalent plain value.
+
+    Args:
+        value: The OTLP value.
+
+    Returns:
+        The plain value; bytes become base64 text and an empty value becomes None.
+    """
+    converted: JsonValue
+    match value.WhichOneof("value"):
+        case "string_value":
+            converted = value.string_value
+        case "bool_value":
+            converted = value.bool_value
+        case "int_value":
+            converted = value.int_value
+        case "double_value":
+            converted = value.double_value
+        case "bytes_value":
+            converted = base64.b64encode(value.bytes_value).decode("ascii")
+        case "array_value":
+            converted = [any_value_to_json(item) for item in value.array_value.values]
+        case "kvlist_value":
+            converted = {item.key: any_value_to_json(item.value) for item in value.kvlist_value.values}
+        case _:
+            converted = None
+    return converted
+
+
+def json_to_text(value: JsonValue) -> str:
+    """Render a plain value as map-column text: strings as they are, anything else as JSON.
+
+    Args:
+        value: The plain value.
+
+    Returns:
+        The text form; None becomes empty.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def any_value_to_text(value: AnyValue) -> str:
+    """Render an OTLP AnyValue as map-column text.
+
+    Args:
+        value: The OTLP value.
+
+    Returns:
+        The text form.
+    """
+    return json_to_text(any_value_to_json(value))
+
+
+def flatten_attributes(attributes: Iterable[KeyValue]) -> dict[str, str]:
+    """Flatten OTLP key-value attributes into a string map; a repeated key keeps its last value.
+
+    Args:
+        attributes: The OTLP attributes.
+
+    Returns:
+        Each key and its text value.
+    """
+    return {attribute.key: any_value_to_text(attribute.value) for attribute in attributes}

@@ -10,6 +10,9 @@ dependencies = [
   "pydantic>=2.14.4",
   "pydantic-settings>=2.16.4",
   "uvicorn[standard]>=0.54.0",
+  "opentelemetry-proto>=1.45.2",
+  "protobuf>=6.33.5",
+  "googleapis-common-protos>=1.76.0",
 ]
 
 [dependency-groups]

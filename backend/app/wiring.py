@@ -34,6 +34,17 @@ def _status_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _ingest_routers() -> Sequence[APIRouter]:
+    """Import and return the ingest domain's routers.
+
+    Returns:
+        The ingest domain's routers.
+    """
+    from app.domains.ingest.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -42,6 +53,12 @@ DOMAINS: Final = composition.DomainRegistry(
             load_routers=_status_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
             repositories=("main",),
+        ),
+        composition.Domain(
+            name="ingest",
+            title="Spanwake ingest",
+            load_routers=_ingest_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
         ),
     ]
 )

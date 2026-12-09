@@ -1,0 +1,117 @@
+"""Reading a request body under a size cap and undoing its content encoding under another.
+
+The compressed cap matches the function URL's 6 MB request limit; the decoded cap guards
+against a small body that inflates without bound.
+"""
+
+from __future__ import annotations
+
+import zlib
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+GZIP_WBITS: Final = 16 + zlib.MAX_WBITS
+"""zlib window bits that expect a gzip header and trailer."""
+
+IDENTITY_ENCODINGS: Final = frozenset({"", "identity"})
+"""Content-Encoding values that mean the body is not encoded."""
+
+GZIP_ENCODINGS: Final = frozenset({"gzip", "x-gzip"})
+"""Content-Encoding values for gzip."""
+
+
+class BodyTooLargeError(Exception):
+    """The body, raw or decoded, is over its cap."""
+
+
+class UnsupportedEncodingError(Exception):
+    """The body uses a Content-Encoding this endpoint does not decode."""
+
+
+class MalformedBodyError(Exception):
+    """The body claims an encoding it does not hold, or is truncated."""
+
+
+async def read_capped_body(request: Request, limit: int) -> bytes:
+    """Read the whole request body, refusing as soon as it passes the cap.
+
+    Args:
+        request: The incoming request.
+        limit: The most bytes to accept.
+
+    Returns:
+        The raw body.
+
+    Raises:
+        BodyTooLargeError: When the declared or actual length is over `limit`.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise BodyTooLargeError
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise BodyTooLargeError
+    return bytes(body)
+
+
+def decode_content(body: bytes, content_encoding: str, limit: int) -> bytes:
+    """Undo a Content-Encoding, applying a comma-separated list in reverse order.
+
+    Args:
+        body: The raw body.
+        content_encoding: The Content-Encoding header, or empty.
+        limit: The most decoded bytes to accept.
+
+    Returns:
+        The decoded body.
+
+    Raises:
+        UnsupportedEncodingError: When an encoding in the list is not supported.
+    """
+    encodings = [token.strip().lower() for token in content_encoding.split(",")]
+    decoded = body
+    for encoding in reversed(encodings):
+        if encoding in IDENTITY_ENCODINGS:
+            continue
+        if encoding in GZIP_ENCODINGS:
+            decoded = inflate(decoded, GZIP_WBITS, limit)
+            continue
+        raise UnsupportedEncodingError(encoding)
+    if len(decoded) > limit:
+        raise BodyTooLargeError
+    return decoded
+
+
+def inflate(data: bytes, wbits: int, limit: int) -> bytes:
+    """Decompress zlib-family data, every concatenated member, without passing `limit` bytes.
+
+    Args:
+        data: The compressed data.
+        wbits: The zlib window bits selecting gzip, zlib or raw deflate framing.
+        limit: The most decompressed bytes to produce.
+
+    Returns:
+        The decompressed data.
+
+    Raises:
+        BodyTooLargeError: When the output would pass `limit`.
+        MalformedBodyError: When the data is corrupt or truncated.
+    """
+    output = bytearray()
+    remaining = data
+    while remaining:
+        decompressor = zlib.decompressobj(wbits)
+        try:
+            output.extend(decompressor.decompress(remaining, limit - len(output) + 1))
+        except zlib.error as error:
+            raise MalformedBodyError from error
+        if len(output) > limit:
+            raise BodyTooLargeError
+        if not decompressor.eof:
+            raise MalformedBodyError
+        remaining = decompressor.unused_data
+    return bytes(output)
