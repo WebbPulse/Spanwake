@@ -42,8 +42,8 @@ router = APIRouter(tags=["ingest"])
 KEY_HEADER: Final = "x-spanwake-key"
 """The header carrying an ingest key, for senders that cannot set Authorization."""
 
-BEARER_PREFIX: Final = "bearer "
-"""The Authorization scheme an ingest key is sent under, lower-cased with its separator."""
+BEARER_SCHEME: Final = "bearer"
+"""The Authorization scheme an ingest key is sent under, lower-cased."""
 
 SINK_RETRY_AFTER_SECONDS: Final = 5
 """The Retry-After sent when the sink is unavailable."""
@@ -69,11 +69,11 @@ def presented_key(request: Request) -> str | None:
         request: The incoming request.
 
     Returns:
-        The key, or None when neither carrier holds one.
+        The key, or None when neither carrier holds one. An empty bearer token falls back to the key header.
     """
-    authorization = request.headers.get("authorization", "")
-    if authorization.lower().startswith(BEARER_PREFIX):
-        return authorization[len(BEARER_PREFIX) :].strip() or None
+    scheme, _, token = request.headers.get("authorization", "").strip().partition(" ")
+    if scheme.lower() == BEARER_SCHEME and token.strip():
+        return token.strip()
     return request.headers.get(KEY_HEADER, "").strip() or None
 
 
@@ -104,20 +104,17 @@ async def _authenticate(request: Request, resolver: KeyResolver) -> Tenancy:
     return tenancy
 
 
-async def _read_payload(request: Request, wire: WireFormat | None, limits: IngestLimits) -> tuple[WireFormat, bytes]:
-    """Check the media type, then read and decode the body under the caps.
+def _require_wire(wire: WireFormat | None) -> WireFormat:
+    """Refuse a request whose Content-Type is not an OTLP one.
 
     Args:
-        request: The incoming request.
         wire: The wire format the Content-Type names, or None.
-        limits: The size caps.
 
     Returns:
-        The wire format and the decoded body.
+        The wire format.
 
     Raises:
-        OtlpError: A 415 for an unsupported media type or encoding, a 413 over the caps,
-            or a 400 for a corrupt encoding.
+        OtlpError: A 415 when the media type is unsupported.
     """
     if wire is None:
         raise OtlpError(
@@ -125,6 +122,23 @@ async def _read_payload(request: Request, wire: WireFormat | None, limits: Inges
             code_pb2.INVALID_ARGUMENT,
             "Content-Type must be application/x-protobuf or application/json.",
         )
+    return wire
+
+
+async def _read_payload(request: Request, limits: IngestLimits) -> bytes:
+    """Read and decode the body under the caps.
+
+    Args:
+        request: The incoming request.
+        limits: The size caps.
+
+    Returns:
+        The decoded body.
+
+    Raises:
+        OtlpError: A 415 for an unsupported encoding, a 413 over the caps, or a 400 for a
+            corrupt encoding.
+    """
     try:
         raw = await read_capped_body(request, limits.max_body_bytes)
         body = decode_content(raw, request.headers.get("content-encoding", ""), limits.max_decoded_bytes)
@@ -141,19 +155,15 @@ async def _read_payload(request: Request, wire: WireFormat | None, limits: Inges
     except MalformedBodyError as error:
         reason = "The body does not match its Content-Encoding."
         raise bad_request(reason) from error
-    return wire, body
+    return body
 
 
-def _sink_unavailable(error: SinkUnavailableError) -> OtlpError:
+def _sink_unavailable() -> OtlpError:
     """Build the retryable error for a sink that refused the rows.
-
-    Args:
-        error: The sink's failure.
 
     Returns:
         A 503 with Retry-After.
     """
-    _ = error
     return OtlpError(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         code_pb2.UNAVAILABLE,
@@ -177,7 +187,7 @@ async def export_logs(
         resolver: The key resolver.
         sink: Where accepted rows go.
         limits: The size caps.
-        clock: The clock for records without a timestamp.
+        clock: The clock that stamps arrival, which partitions rows and dates records without a timestamp.
 
     Returns:
         An `ExportLogsServiceResponse`, with partial success when records were rejected,
@@ -186,16 +196,17 @@ async def export_logs(
     requested = wire_format(request.headers.get("content-type", ""))
     try:
         tenancy = await _authenticate(request, resolver)
-        wire, body = await _read_payload(request, requested, limits)
+        wire = _require_wire(requested)
+        body = await _read_payload(request, limits)
         result = normalize_logs(decode_logs(body, wire), tenancy, clock())
         if result.rows:
             await sink.write_logs(result.rows)
     except OtlpError as error:
         return error.render(requested or ERROR_WIRE_FORMAT)
-    except SinkUnavailableError as error:
-        return _sink_unavailable(error).render(requested or ERROR_WIRE_FORMAT)
+    except SinkUnavailableError:
+        return _sink_unavailable().render(requested or ERROR_WIRE_FORMAT)
     response = ExportLogsServiceResponse()
-    if result.rejected:
+    if result.reasons:
         response.partial_success.rejected_log_records = result.rejected
         response.partial_success.error_message = result.error_message
     return render(response, wire, status.HTTP_200_OK)
@@ -207,6 +218,7 @@ async def export_traces(
     resolver: Annotated[KeyResolver, Depends(get_key_resolver)],
     sink: Annotated[RecordSink, Depends(get_record_sink)],
     limits: Annotated[IngestLimits, Depends(get_limits)],
+    clock: Annotated[Clock, Depends(get_clock)],
 ) -> Response:
     """Accept an OTLP traces export.
 
@@ -215,6 +227,7 @@ async def export_traces(
         resolver: The key resolver.
         sink: Where accepted rows go.
         limits: The size caps.
+        clock: The clock that stamps arrival, which partitions rows.
 
     Returns:
         An `ExportTraceServiceResponse`, with partial success when spans were rejected,
@@ -223,16 +236,17 @@ async def export_traces(
     requested = wire_format(request.headers.get("content-type", ""))
     try:
         tenancy = await _authenticate(request, resolver)
-        wire, body = await _read_payload(request, requested, limits)
-        result = normalize_traces(decode_traces(body, wire), tenancy)
+        wire = _require_wire(requested)
+        body = await _read_payload(request, limits)
+        result = normalize_traces(decode_traces(body, wire), tenancy, clock())
         if result.rows:
             await sink.write_spans(result.rows)
     except OtlpError as error:
         return error.render(requested or ERROR_WIRE_FORMAT)
-    except SinkUnavailableError as error:
-        return _sink_unavailable(error).render(requested or ERROR_WIRE_FORMAT)
+    except SinkUnavailableError:
+        return _sink_unavailable().render(requested or ERROR_WIRE_FORMAT)
     response = ExportTraceServiceResponse()
-    if result.rejected:
+    if result.reasons:
         response.partial_success.rejected_spans = result.rejected
         response.partial_success.error_message = result.error_message
     return render(response, wire, status.HTTP_200_OK)

@@ -26,6 +26,15 @@ FUNCTION_URL_MAX_BODY_BYTES: Final = 6_000_000
 MAX_DECODED_BODY_BYTES: Final = 20 * 1024 * 1024
 """The decoded size past which a body is refused, as a decompression bomb guard."""
 
+MAX_ITEMS_PER_REQUEST: Final = 10_000
+"""The most log records or spans one request may carry before it is refused whole."""
+
+MAX_ATTRIBUTES_PER_ITEM: Final = 128
+"""The most attributes kept on one record, span, event, link or resource; the rest are dropped."""
+
+MAX_ATTRIBUTE_VALUE_BYTES: Final = 16 * 1024
+"""The UTF-8 length past which an attribute value is truncated."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IngestLimits:

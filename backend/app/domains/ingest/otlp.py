@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -19,6 +20,7 @@ from google.rpc import code_pb2, status_pb2
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
+from app.domains.ingest.dependencies import MAX_ATTRIBUTES_PER_ITEM, MAX_ITEMS_PER_REQUEST
 from app.domains.ingest.rows import (
     LogRow,
     SpanEvent,
@@ -32,8 +34,9 @@ from app.domains.ingest.rows import (
 from app.domains.ingest.values import any_value_to_text, flatten_attributes
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
+    from opentelemetry.proto.common.v1.common_pb2 import KeyValue
     from opentelemetry.proto.resource.v1.resource_pb2 import Resource
     from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
@@ -60,8 +63,24 @@ UNKNOWN_SERVICE: Final = "unknown_service"
 ENVIRONMENT_ATTRIBUTES: Final = ("deployment.environment.name", "deployment.environment")
 """Resource attributes naming the environment, current semantic convention first."""
 
-_ID_FIELDS: Final = frozenset({"traceId", "spanId", "parentSpanId", "trace_id", "span_id", "parent_span_id"})
-"""OTLP JSON fields whose values are hex ids."""
+_TRACE_ID_PATTERN: Final = re.compile(f"(?:[0-9a-f]{{{TRACE_ID_BYTES * 2}}})?")
+"""An OTLP JSON trace id: empty, or lower-case hex of exactly the id's length."""
+
+_SPAN_ID_PATTERN: Final = re.compile(f"(?:[0-9a-f]{{{SPAN_ID_BYTES * 2}}})?")
+"""An OTLP JSON span id: empty, or lower-case hex of exactly the id's length."""
+
+_ID_PATTERNS: Final = {
+    "traceId": _TRACE_ID_PATTERN,
+    "trace_id": _TRACE_ID_PATTERN,
+    "spanId": _SPAN_ID_PATTERN,
+    "span_id": _SPAN_ID_PATTERN,
+    "parentSpanId": _SPAN_ID_PATTERN,
+    "parent_span_id": _SPAN_ID_PATTERN,
+}
+"""OTLP JSON fields whose values are hex ids, each with the form it must take."""
+
+ATTRIBUTES_DROPPED: Final = f"attributes past {MAX_ATTRIBUTES_PER_ITEM} per item were dropped"
+"""The partial-success warning sent when an item carried more attributes than are kept."""
 
 _SPAN_KINDS: Final[tuple[SpanKind, ...]] = ("unspecified", "internal", "server", "client", "producer", "consumer")
 """Span kinds, indexed by their OTLP enum value."""
@@ -101,6 +120,21 @@ class OtlpError(Exception):
         return render(body, wire, self.status_code, self.headers)
 
 
+def check_item_count(count: int, items: str) -> None:
+    """Refuse a request that carries more items than one request may.
+
+    Args:
+        count: How many items the request carries.
+        items: What the items are, such as `log records`.
+
+    Raises:
+        OtlpError: A 413 when `count` is over `MAX_ITEMS_PER_REQUEST`.
+    """
+    if count > MAX_ITEMS_PER_REQUEST:
+        message = f"The request carries {count} {items}; at most {MAX_ITEMS_PER_REQUEST} are accepted per request."
+        raise OtlpError(status.HTTP_413_CONTENT_TOO_LARGE, code_pb2.INVALID_ARGUMENT, message)
+
+
 def bad_request(message: str) -> OtlpError:
     """Build a non-retryable 400 error.
 
@@ -120,7 +154,7 @@ class Normalized[RowT]:
     Attributes:
         rows: The accepted rows.
         rejected: How many items were rejected.
-        reasons: Why, one entry per distinct reason.
+        reasons: Why, one entry per distinct reason, plus any warnings about accepted items.
     """
 
     rows: list[RowT] = field(default_factory=list[RowT])
@@ -136,10 +170,31 @@ class Normalized[RowT]:
         self.rejected += 1
         self.reasons.add(reason)
 
+    def warn(self, warning: str) -> None:
+        """Note something changed in an accepted item without rejecting it.
+
+        Args:
+            warning: What was changed.
+        """
+        self.reasons.add(warning)
+
     @property
     def error_message(self) -> str:
-        """The partial-success message summarising every rejection."""
+        """The partial-success message summarising every rejection and warning."""
         return "; ".join(sorted(self.reasons))
+
+    def flatten(self, attributes: Collection[KeyValue]) -> dict[str, str]:
+        """Flatten one item's attributes under the caps, warning when some are dropped.
+
+        Args:
+            attributes: The OTLP attributes.
+
+        Returns:
+            The capped string map.
+        """
+        if len(attributes) > MAX_ATTRIBUTES_PER_ITEM:
+            self.warn(ATTRIBUTES_DROPPED)
+        return flatten_attributes(attributes)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -241,7 +296,7 @@ def _decode_into(message: Message, body: bytes, wire: WireFormat) -> None:
         return
     try:
         document: object = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (ValueError, RecursionError) as error:
         reason = "The body is not valid JSON."
         raise bad_request(reason) from error
     if not isinstance(document, dict):
@@ -251,6 +306,9 @@ def _decode_into(message: Message, body: bytes, wire: WireFormat) -> None:
         json_format.ParseDict(_rewrite_ids(document), message, ignore_unknown_fields=True)
     except json_format.ParseError as error:
         reason = f"The body is not a valid OTLP JSON message: {error}"
+        raise bad_request(reason) from error
+    except RecursionError as error:
+        reason = "The body is nested too deeply."
         raise bad_request(reason) from error
 
 
@@ -262,6 +320,9 @@ def _hex_ids_to_base64(node: object) -> object:
 
     Returns:
         The same value with every id field rewritten.
+
+    Raises:
+        OtlpError: A 400 when an id field is not lower-case hex of its id's length.
     """
     if isinstance(node, list):
         return [_hex_ids_to_base64(item) for item in node]
@@ -280,33 +341,48 @@ def _rewrite_ids(node: dict[str, object]) -> dict[str, object]:
         A copy with every id field rewritten, as protobuf JSON expects bytes.
 
     Raises:
-        OtlpError: A 400 when an id field is not hex.
+        OtlpError: A 400 when an id field is not lower-case hex of its id's length.
     """
     rewritten: dict[str, object] = {}
     for key, value in node.items():
-        if key in _ID_FIELDS and isinstance(value, str):
-            try:
-                rewritten[key] = base64.b64encode(bytes.fromhex(value)).decode("ascii")
-            except ValueError as error:
-                reason = f"{key} must be hex."
-                raise bad_request(reason) from error
+        pattern = _ID_PATTERNS.get(key)
+        if pattern is not None and isinstance(value, str):
+            if pattern.fullmatch(value) is None:
+                reason = f"{key} must be empty or lower-case hex of the id's exact length."
+                raise bad_request(reason)
+            rewritten[key] = base64.b64encode(bytes.fromhex(value)).decode("ascii")
         else:
             rewritten[key] = _hex_ids_to_base64(value)
     return rewritten
 
 
-def _resource_context(resource: Resource, scope_name: str, scope_version: str) -> _ResourceContext:
+def _hex_id(raw: bytes) -> str:
+    """Render a trace or span id as hex, storing an all-zero id as empty, as OTel defines it invalid.
+
+    Args:
+        raw: The id bytes.
+
+    Returns:
+        The lower-case hex id, or empty when every byte is zero.
+    """
+    return raw.hex() if any(raw) else ""
+
+
+def _resource_context[RowT](
+    resource: Resource, scope_name: str, scope_version: str, result: Normalized[RowT]
+) -> _ResourceContext:
     """Extract what rows under one resource and scope share.
 
     Args:
         resource: The OTLP resource.
         scope_name: The instrumentation scope name.
         scope_version: The instrumentation scope version.
+        result: The export's result, warned when the resource's attributes are capped.
 
     Returns:
         The shared context.
     """
-    attributes = flatten_attributes(resource.attributes)
+    attributes = result.flatten(resource.attributes)
     environment = next((attributes[name] for name in ENVIRONMENT_ATTRIBUTES if attributes.get(name)), "")
     return _ResourceContext(
         resource=attributes,
@@ -323,15 +399,28 @@ def normalize_logs(export: ExportLogsServiceRequest, tenancy: Tenancy, received_
     Args:
         export: The decoded export request.
         tenancy: Who sent it.
-        received_unix_nano: When it arrived, the timestamp of last resort.
+        received_unix_nano: When it arrived, which picks every row's partition and is the timestamp of last resort.
 
     Returns:
         The rows and the rejections.
+
+    Raises:
+        OtlpError: A 413 when the export carries more than `MAX_ITEMS_PER_REQUEST` records.
     """
+    check_item_count(
+        sum(len(scope.log_records) for resource in export.resource_logs for scope in resource.scope_logs),
+        "log records",
+    )
+    partition = partition_key(
+        retention_days=tenancy.retention_days,
+        tenant_id=tenancy.tenant_id,
+        signal=LogRow.signal,
+        timestamp_unix_nano=received_unix_nano,
+    )
     result = Normalized[LogRow]()
     for resource_logs in export.resource_logs:
         for scope_logs in resource_logs.scope_logs:
-            context = _resource_context(resource_logs.resource, scope_logs.scope.name, scope_logs.scope.version)
+            context = _resource_context(resource_logs.resource, scope_logs.scope.name, scope_logs.scope.version, result)
             for record in scope_logs.log_records:
                 if len(record.trace_id) not in {0, TRACE_ID_BYTES}:
                     result.reject("log trace_id must be 16 bytes")
@@ -341,7 +430,7 @@ def normalize_logs(export: ExportLogsServiceRequest, tenancy: Tenancy, received_
                     continue
                 observed = record.observed_time_unix_nano or received_unix_nano
                 timestamp = record.time_unix_nano or observed
-                attributes = flatten_attributes(record.attributes)
+                attributes = result.flatten(record.attributes)
                 if record.event_name:
                     attributes["event.name"] = record.event_name
                 result.rows.append(
@@ -349,12 +438,7 @@ def normalize_logs(export: ExportLogsServiceRequest, tenancy: Tenancy, received_
                         tenant_id=tenancy.tenant_id,
                         project_id=tenancy.project_id,
                         retention_days=tenancy.retention_days,
-                        partition=partition_key(
-                            retention_days=tenancy.retention_days,
-                            tenant_id=tenancy.tenant_id,
-                            signal=LogRow.signal,
-                            timestamp_unix_nano=timestamp,
-                        ),
+                        partition=partition,
                         timestamp_unix_nano=timestamp,
                         observed_timestamp_unix_nano=observed,
                         service=context.service,
@@ -362,8 +446,8 @@ def normalize_logs(export: ExportLogsServiceRequest, tenancy: Tenancy, received_
                         severity_number=record.severity_number,
                         severity_text=record.severity_text or severity_text_for(record.severity_number),
                         body=any_value_to_text(record.body),
-                        trace_id=record.trace_id.hex(),
-                        span_id=record.span_id.hex(),
+                        trace_id=_hex_id(record.trace_id),
+                        span_id=_hex_id(record.span_id),
                         scope_name=context.scope_name,
                         scope_version=context.scope_version,
                         attributes=attributes,
@@ -373,26 +457,43 @@ def normalize_logs(export: ExportLogsServiceRequest, tenancy: Tenancy, received_
     return result
 
 
-def normalize_traces(export: ExportTraceServiceRequest, tenancy: Tenancy) -> Normalized[SpanRow]:
+def normalize_traces(
+    export: ExportTraceServiceRequest, tenancy: Tenancy, received_unix_nano: int
+) -> Normalized[SpanRow]:
     """Turn a traces export into span rows, rejecting spans that cannot be stored.
 
     Args:
         export: The decoded export request.
         tenancy: Who sent it.
+        received_unix_nano: When it arrived, which picks every row's partition.
 
     Returns:
         The rows and the rejections.
+
+    Raises:
+        OtlpError: A 413 when the export carries more than `MAX_ITEMS_PER_REQUEST` spans.
     """
+    check_item_count(
+        sum(len(scope.spans) for resource in export.resource_spans for scope in resource.scope_spans), "spans"
+    )
+    partition = partition_key(
+        retention_days=tenancy.retention_days,
+        tenant_id=tenancy.tenant_id,
+        signal=SpanRow.signal,
+        timestamp_unix_nano=received_unix_nano,
+    )
     result = Normalized[SpanRow]()
     for resource_spans in export.resource_spans:
         for scope_spans in resource_spans.scope_spans:
-            context = _resource_context(resource_spans.resource, scope_spans.scope.name, scope_spans.scope.version)
+            context = _resource_context(
+                resource_spans.resource, scope_spans.scope.name, scope_spans.scope.version, result
+            )
             for span in scope_spans.spans:
                 reason = _span_rejection(span)
                 if reason is not None:
                     result.reject(reason)
                     continue
-                result.rows.append(_span_row(span, context, tenancy))
+                result.rows.append(_span_row(span, context, tenancy, partition, result))
     return result
 
 
@@ -416,13 +517,17 @@ def _span_rejection(span: Span) -> str | None:
     return None
 
 
-def _span_row(span: Span, context: _ResourceContext, tenancy: Tenancy) -> SpanRow:
+def _span_row(
+    span: Span, context: _ResourceContext, tenancy: Tenancy, partition: str, result: Normalized[SpanRow]
+) -> SpanRow:
     """Build the row for one storable span.
 
     Args:
         span: The OTLP span, already checked by `_span_rejection`.
         context: Its resource and scope.
         tenancy: Who sent it.
+        partition: The storage prefix the export lands under.
+        result: The export's result, warned when the span's attributes are capped.
 
     Returns:
         The span row.
@@ -433,12 +538,7 @@ def _span_row(span: Span, context: _ResourceContext, tenancy: Tenancy) -> SpanRo
         tenant_id=tenancy.tenant_id,
         project_id=tenancy.project_id,
         retention_days=tenancy.retention_days,
-        partition=partition_key(
-            retention_days=tenancy.retention_days,
-            tenant_id=tenancy.tenant_id,
-            signal=SpanRow.signal,
-            timestamp_unix_nano=start,
-        ),
+        partition=partition,
         timestamp_unix_nano=start,
         end_timestamp_unix_nano=end,
         duration_ns=max(end - start, 0),
@@ -446,7 +546,7 @@ def _span_row(span: Span, context: _ResourceContext, tenancy: Tenancy) -> SpanRo
         environment=context.environment,
         trace_id=span.trace_id.hex(),
         span_id=span.span_id.hex(),
-        parent_span_id=span.parent_span_id.hex(),
+        parent_span_id=_hex_id(span.parent_span_id),
         trace_state=span.trace_state,
         name=span.name,
         kind=_SPAN_KINDS[span.kind] if 0 <= span.kind < len(_SPAN_KINDS) else "unspecified",
@@ -454,22 +554,22 @@ def _span_row(span: Span, context: _ResourceContext, tenancy: Tenancy) -> SpanRo
         status_message=span.status.message,
         scope_name=context.scope_name,
         scope_version=context.scope_version,
-        attributes=flatten_attributes(span.attributes),
+        attributes=result.flatten(span.attributes),
         resource=context.resource,
         events=tuple(
             SpanEvent(
                 timestamp_unix_nano=event.time_unix_nano,
                 name=event.name,
-                attributes=flatten_attributes(event.attributes),
+                attributes=result.flatten(event.attributes),
             )
             for event in span.events
         ),
         links=tuple(
             SpanLink(
-                trace_id=link.trace_id.hex(),
-                span_id=link.span_id.hex(),
+                trace_id=_hex_id(link.trace_id),
+                span_id=_hex_id(link.span_id),
                 trace_state=link.trace_state,
-                attributes=flatten_attributes(link.attributes),
+                attributes=result.flatten(link.attributes),
             )
             for link in span.links
         ),

@@ -34,7 +34,7 @@ EXPECTED_ROWS: Final = [
         tenant_id="01TENANT",
         project_id="01PROJECT",
         retention_days=90,
-        partition="ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=07",
+        partition="ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=10",
         timestamp_unix_nano=1_796_801_400_000_000_000,
         end_timestamp_unix_nano=1_796_801_400_250_000_000,
         duration_ns=250_000_000,
@@ -71,7 +71,7 @@ EXPECTED_ROWS: Final = [
         tenant_id="01TENANT",
         project_id="01PROJECT",
         retention_days=90,
-        partition="ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=07",
+        partition="ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=10",
         timestamp_unix_nano=1_796_801_400_010_000_000,
         end_timestamp_unix_nano=1_796_801_400_030_000_000,
         duration_ns=20_000_000,
@@ -140,6 +140,47 @@ def test_unstorable_spans_are_rejected_as_partial_success(ingest_client: TestCli
         "span start time is required; span trace_id must be 16 non-zero bytes"
     )
     assert sink.spans == EXPECTED_ROWS
+
+
+def test_partial_success_is_answered_in_json_for_json_requests(ingest_client: TestClient) -> None:
+    """A JSON request learns of rejected spans through OTLP JSON field names."""
+    body = b'{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"5b8efff798038103d269b633813fc60c"}]}]}]}'
+
+    response = ingest_client.post("/v1/traces", content=body, headers=JSON)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "partialSuccess": {"rejectedSpans": "1", "errorMessage": "span span_id must be 8 non-zero bytes"}
+    }
+
+
+def test_all_zero_parent_and_link_ids_are_stored_as_empty(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """An all-zero parent span id marks a root span, and all-zero link ids are stored as empty."""
+    request = traces_request()
+    spans = request.resource_spans[0].scope_spans[0].spans
+    spans[1].parent_span_id = bytes(8)
+    spans[0].links[0].trace_id = bytes(16)
+    spans[0].links[0].span_id = bytes(8)
+
+    response = ingest_client.post("/v1/traces", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert sink.spans[1].parent_span_id == ""
+    assert (sink.spans[0].links[0].trace_id, sink.spans[0].links[0].span_id) == ("", "")
+
+
+def test_rows_are_partitioned_by_arrival_and_keep_their_own_timestamp(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """A span dated years ago lands in the arrival hour's partition with its start time intact."""
+    request = traces_request()
+    request.resource_spans[0].scope_spans[0].spans[0].start_time_unix_nano = 1_000_000_000_000_000_000
+
+    response = ingest_client.post("/v1/traces", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert sink.spans[0].partition == "ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=10"
+    assert sink.spans[0].timestamp_unix_nano == 1_000_000_000_000_000_000
 
 
 def test_a_trailing_slash_reaches_the_same_route(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:

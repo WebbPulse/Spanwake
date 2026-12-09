@@ -71,6 +71,8 @@ def decode_content(body: bytes, content_encoding: str, limit: int) -> bytes:
 
     Raises:
         UnsupportedEncodingError: When an encoding in the list is not supported.
+        BodyTooLargeError: When the decoded body would pass `limit`.
+        MalformedBodyError: When a gzip layer is corrupt or truncated.
     """
     encodings = [token.strip().lower() for token in content_encoding.split(",")]
     decoded = body

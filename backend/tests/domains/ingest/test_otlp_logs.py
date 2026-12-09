@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
 
+from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM
 from app.domains.ingest.rows import LogRow
 from tests.domains.ingest.conftest import INGEST_KEY, RECEIVED_UNIX_NANO, fixture_bytes
 from tests.domains.ingest.otlp_messages import logs_request
@@ -36,7 +38,7 @@ EXPECTED_ROWS: Final = [
         tenant_id="01TENANT",
         project_id="01PROJECT",
         retention_days=90,
-        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=07",
+        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=10",
         timestamp_unix_nano=1_796_801_400_000_000_000,
         observed_timestamp_unix_nano=1_796_801_400_250_000_000,
         service="checkout",
@@ -55,7 +57,7 @@ EXPECTED_ROWS: Final = [
         tenant_id="01TENANT",
         project_id="01PROJECT",
         retention_days=90,
-        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=08",
+        partition="ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=10",
         timestamp_unix_nano=1_796_806_799_000_000_000,
         observed_timestamp_unix_nano=1_796_806_799_000_000_000,
         service="checkout",
@@ -123,16 +125,52 @@ def test_invalid_records_are_rejected_as_partial_success(ingest_client: TestClie
     assert sink.logs == EXPECTED_ROWS
 
 
-def test_partial_success_is_answered_in_json_for_json_requests(ingest_client: TestClient) -> None:
-    """A JSON request learns of rejected records through OTLP JSON field names."""
-    body = b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"traceId":"abcd"}]}]}]}'
+def test_attributes_past_the_cap_are_dropped_with_a_warning(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Only the first 128 attributes of a record are kept, and a JSON sender is warned without a rejection."""
+    attributes = ",".join(f'{{"key":"k{index}","value":{{"intValue":"{index}"}}}}' for index in range(200))
+    body = f'{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"attributes":[{attributes}]}}]}}]}}]}}'.encode()
 
     response = ingest_client.post("/v1/logs", content=body, headers=JSON)
 
     assert response.status_code == 200
-    assert response.json() == {
-        "partialSuccess": {"rejectedLogRecords": "1", "errorMessage": "log trace_id must be 16 bytes"}
-    }
+    assert response.json() == {"partialSuccess": {"errorMessage": "attributes past 128 per item were dropped"}}
+    [row] = sink.logs
+    assert row.attributes == {f"k{index}": str(index) for index in range(MAX_ATTRIBUTES_PER_ITEM)}
+
+
+def test_long_attribute_values_are_truncated(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """Attribute values, resource ones included, are cut at 16 KiB of UTF-8 without splitting a character."""
+    request = logs_request()
+    request.resource_logs[0].resource.attributes.append(
+        KeyValue(key="huge", value=AnyValue(string_value="r" * 100_000))
+    )
+    record = request.resource_logs[0].scope_logs[0].log_records[0]
+    record.attributes.append(KeyValue(key="wide", value=AnyValue(string_value="a" + "\u00e9" * 10_000)))
+    record.attributes.append(KeyValue(key="fits", value=AnyValue(string_value="f" * 5_000)))
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert not ExportLogsServiceResponse.FromString(response.content).HasField("partial_success")
+    first = sink.logs[0]
+    assert first.resource["huge"] == "r" * MAX_ATTRIBUTE_VALUE_BYTES
+    assert first.attributes["fits"] == "f" * 5_000
+    assert first.attributes["wide"] == "a" + "\u00e9" * ((MAX_ATTRIBUTE_VALUE_BYTES - 1) // 2)
+
+
+def test_all_zero_ids_are_stored_as_empty(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """A record whose trace and span ids are all zero is stored as uncorrelated."""
+    request = logs_request()
+    record = request.resource_logs[0].scope_logs[0].log_records[0]
+    record.trace_id = bytes(16)
+    record.span_id = bytes(8)
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert (sink.logs[0].trace_id, sink.logs[0].span_id) == ("", "")
 
 
 def test_records_without_any_timestamp_use_the_arrival_time(

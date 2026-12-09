@@ -71,7 +71,7 @@ class LogRow:
         tenant_id: The owning tenant.
         project_id: The owning project within the tenant.
         retention_days: The tenant's retention tier.
-        partition: The storage prefix, from `partition_key`.
+        partition: The storage prefix, from `partition_key` over the server's arrival time.
         timestamp_unix_nano: When the event happened, or when it was observed when unknown.
         observed_timestamp_unix_nano: When a collector or SDK observed it.
         service: The resource's `service.name`.
@@ -79,8 +79,8 @@ class LogRow:
         severity_number: The OTel severity number, 0 when unspecified.
         severity_text: The severity as the source named it.
         body: The message, with structured bodies JSON-encoded.
-        trace_id: The correlated trace id, or empty.
-        span_id: The correlated span id, or empty.
+        trace_id: The correlated trace id, or empty when absent or all zero.
+        span_id: The correlated span id, or empty when absent or all zero.
         scope_name: The instrumentation scope that emitted it.
         scope_version: That scope's version.
         attributes: The record attributes, flattened to strings.
@@ -116,7 +116,7 @@ class SpanRow:
         tenant_id: The owning tenant.
         project_id: The owning project within the tenant.
         retention_days: The tenant's retention tier.
-        partition: The storage prefix, from `partition_key` over the start time.
+        partition: The storage prefix, from `partition_key` over the server's arrival time.
         timestamp_unix_nano: When the span started.
         end_timestamp_unix_nano: When the span ended.
         duration_ns: End minus start, never negative.
@@ -124,7 +124,7 @@ class SpanRow:
         environment: The resource's deployment environment, or empty.
         trace_id: The trace id, 32 lower-case hex characters.
         span_id: The span id, 16 lower-case hex characters.
-        parent_span_id: The parent span id, or empty for a root span.
+        parent_span_id: The parent span id, or empty for a root span or an all-zero id.
         trace_state: The W3C trace state.
         name: The operation name.
         kind: The span kind.
@@ -172,7 +172,7 @@ def partition_key(*, retention_days: RetentionDays, tenant_id: str, signal: Sign
         retention_days: The tenant's retention tier.
         tenant_id: The owning tenant.
         signal: The row's signal.
-        timestamp_unix_nano: The row's timestamp, which picks the date and hour.
+        timestamp_unix_nano: When the server received the row, which picks the date and hour.
 
     Returns:
         The partition prefix, without a trailing slash.
