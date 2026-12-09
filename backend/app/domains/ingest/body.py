@@ -9,6 +9,8 @@ from __future__ import annotations
 import zlib
 from typing import TYPE_CHECKING, Final
 
+import brotli
+
 if TYPE_CHECKING:
     from starlette.requests import Request
 
@@ -20,6 +22,12 @@ IDENTITY_ENCODINGS: Final = frozenset({"", "identity"})
 
 GZIP_ENCODINGS: Final = frozenset({"gzip", "x-gzip"})
 """Content-Encoding values for gzip."""
+
+DEFLATE_ENCODING: Final = "deflate"
+"""The Content-Encoding for zlib-wrapped deflate, which some senders send raw."""
+
+BROTLI_ENCODING: Final = "br"
+"""The Content-Encoding for brotli."""
 
 
 class BodyTooLargeError(Exception):
@@ -81,8 +89,12 @@ def decode_content(body: bytes, content_encoding: str, limit: int) -> bytes:
             continue
         if encoding in GZIP_ENCODINGS:
             decoded = inflate(decoded, GZIP_WBITS, limit)
-            continue
-        raise UnsupportedEncodingError(encoding)
+        elif encoding == DEFLATE_ENCODING:
+            decoded = _inflate_deflate(decoded, limit)
+        elif encoding == BROTLI_ENCODING:
+            decoded = unbrotli(decoded, limit)
+        else:
+            raise UnsupportedEncodingError(encoding)
     if len(decoded) > limit:
         raise BodyTooLargeError
     return decoded
@@ -117,3 +129,49 @@ def inflate(data: bytes, wbits: int, limit: int) -> bytes:
             raise MalformedBodyError
         remaining = decompressor.unused_data
     return bytes(output)
+
+
+def _inflate_deflate(data: bytes, limit: int) -> bytes:
+    """Decompress HTTP deflate, which is zlib-wrapped by the standard and raw from some senders.
+
+    Args:
+        data: The compressed data.
+        limit: The most decompressed bytes to produce.
+
+    Returns:
+        The decompressed data.
+
+    Raises:
+        BodyTooLargeError: When the output would pass `limit`.
+        MalformedBodyError: When the data is neither zlib-wrapped nor raw deflate.
+    """
+    try:
+        return inflate(data, zlib.MAX_WBITS, limit)
+    except MalformedBodyError:
+        return inflate(data, -zlib.MAX_WBITS, limit)
+
+
+def unbrotli(data: bytes, limit: int) -> bytes:
+    """Decompress brotli data without producing more than `limit` bytes.
+
+    Args:
+        data: The compressed data.
+        limit: The most decompressed bytes to produce.
+
+    Returns:
+        The decompressed data.
+
+    Raises:
+        BodyTooLargeError: When the output would pass `limit`.
+        MalformedBodyError: When the data is corrupt or truncated.
+    """
+    decompressor = brotli.Decompressor()
+    try:
+        output = decompressor.process(data, output_buffer_limit=limit + 1)
+    except brotli.error as error:
+        raise MalformedBodyError from error
+    if len(output) > limit:
+        raise BodyTooLargeError
+    if not decompressor.is_finished():
+        raise MalformedBodyError
+    return output

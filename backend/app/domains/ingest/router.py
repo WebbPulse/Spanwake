@@ -150,7 +150,7 @@ async def _read_payload(request: Request, limits: IngestLimits) -> bytes:
         raise OtlpError(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             code_pb2.INVALID_ARGUMENT,
-            f"Content-Encoding {error} is not supported; use gzip or identity.",
+            f"Content-Encoding {error} is not supported; use gzip, deflate, br or identity.",
         ) from error
     except MalformedBodyError as error:
         reason = "The body does not match its Content-Encoding."

@@ -9,7 +9,7 @@ from app.domains.ingest.ports import SinkUnavailableError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from app.domains.ingest.ports import Tenancy
+    from app.domains.ingest.ports import ClientOutcome, Tenancy
     from app.domains.ingest.rows import LogRow, SpanRow
 
 
@@ -43,6 +43,7 @@ class InMemoryRecordSink:
         """Start with no rows and available."""
         self.logs: list[LogRow] = []
         self.spans: list[SpanRow] = []
+        self.outcomes: list[ClientOutcome] = []
         self.unavailable = False
 
     async def write_logs(self, rows: Sequence[LogRow]) -> None:
@@ -68,6 +69,18 @@ class InMemoryRecordSink:
         """
         self._check_available()
         self.spans.extend(rows)
+
+    async def record_outcomes(self, outcomes: Sequence[ClientOutcome]) -> None:
+        """Append client outcomes.
+
+        Args:
+            outcomes: The counts to keep.
+
+        Raises:
+            SinkUnavailableError: While the sink is marked unavailable.
+        """
+        self._check_available()
+        self.outcomes.extend(outcomes)
 
     def _check_available(self) -> None:
         """Refuse when the sink is marked unavailable.

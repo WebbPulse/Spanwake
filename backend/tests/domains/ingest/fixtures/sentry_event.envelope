@@ -1,0 +1,9 @@
+{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","dsn":"https://0123456789abcdef0123456789abcdef@ingest.spanwake.test/4507","sent_at":"2026-12-09T07:30:00.500Z","sdk":{"name":"sentry.python","version":"2.40.0"}}
+{"type":"event"}
+{"event_id":"9ec79c33ec9942ab8353589fcb2e04dc","timestamp":1796801400.25,"level":"error","platform":"python","release":"checkout@2.1.0","environment":"production","server_name":"web-1","tags":{"region":"us-west-2"},"contexts":{"trace":{"trace_id":"5b8efff798038103d269b633813fc60c","span_id":"eee19b7ec3c1b174","op":"http.server"}},"exception":{"values":[{"type":"KeyError","value":"'sku'","stacktrace":{"frames":[{"filename":"cart.py","function":"lookup","lineno":12}]}},{"type":"CardDeclined","value":"card declined","stacktrace":{"frames":[{"filename":"pay.py","function":"charge","lineno":40}]}}]}}
+{"type":"attachment","length":12,"filename":"note.txt"}
+line1
+line2
+
+{"type":"client_report"}
+{"timestamp":1796801401,"discarded_events":[{"reason":"queue_overflow","category":"error","quantity":3},{"reason":"sample_rate","category":"transaction","quantity":0}]}
