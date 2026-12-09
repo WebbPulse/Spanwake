@@ -1,0 +1,77 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, staging]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-env:
+    name: Resolve deploy environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: (github.ref_name == 'main' || vars.STAGING_DEPLOY_ENABLED == 'true') && vars.AWS_DEPLOY_ROLE_ARN != ''
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+      console-s3-bucket: ${{ vars.CONSOLE_S3_BUCKET }}
+      console-cloudfront-distribution-id: ${{ vars.CONSOLE_CLOUDFRONT_DISTRIBUTION_ID }}
+      role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      build-env-json: ${{ steps.pick.outputs.build-env-json }}
+    steps:
+      - name: Republish environment values as job outputs
+        id: pick
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" = "main" ]; then
+            echo "environment=production" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=staging" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "$API_BASE_URL" ]; then
+            BUILD_ENV=$(API_BASE_URL="$API_BASE_URL" python3 -c \
+              'import json, os; print(json.dumps({"VITE_API_BASE_URL": os.environ["API_BASE_URL"]}))')
+          else
+            BUILD_ENV='{}'
+          fi
+          echo "build-env-json=$BUILD_ENV" >> "$GITHUB_OUTPUT"
+
+  console:
+    name: Build and publish the console
+    needs: resolve-env
+    uses: WebbPulse/.github/.github/workflows/spa-deploy.yml@v3
+    permissions:
+      id-token: write
+      contents: read
+    with:
+      environment: ${{ needs.resolve-env.outputs.environment }}
+      node-version: "22"
+      working-directory: frontend
+      package-manager: pnpm
+      cache-dependency-path: frontend/pnpm-lock.yaml
+      build-env-json: ${{ needs.resolve-env.outputs.build-env-json }}
+      s3-bucket: ${{ needs.resolve-env.outputs.console-s3-bucket }}
+      cloudfront-distribution-id: ${{ needs.resolve-env.outputs.console-cloudfront-distribution-id }}
+      invalidate-cloudfront: false
+      aws-region: us-west-2
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
+      concurrency-group: console-deploy-${{ github.ref_name }}
+    secrets:
+      role-to-assume: ${{ needs.resolve-env.outputs.role-to-assume }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
