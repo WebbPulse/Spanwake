@@ -1,0 +1,94 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, staging]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-env:
+    name: Resolve deploy environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+      enabled: ${{ steps.pick.outputs.enabled }}
+      console-s3-bucket: ${{ vars.CONSOLE_S3_BUCKET }}
+      console-cloudfront-distribution-id: ${{ vars.CONSOLE_CLOUDFRONT_DISTRIBUTION_ID }}
+      role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+      build-env-json: ${{ steps.pick.outputs.build-env-json }}
+    steps:
+      - name: Republish environment values as job outputs
+        id: pick
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          REF_NAME: ${{ github.ref_name }}
+          STAGING_ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}
+          DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" = "main" ]; then
+            ENVIRONMENT=production
+          else
+            ENVIRONMENT=staging
+          fi
+          ENABLED=true
+          if [ "$ENVIRONMENT" != "production" ] && [ "$STAGING_ENABLED" != "true" ]; then
+            echo "vars.STAGING_DEPLOY_ENABLED is not 'true', so this non production branch deploys no console."
+            ENABLED=false
+          fi
+          if [ -z "$DEPLOY_ROLE_ARN" ]; then
+            echo "::notice::vars.AWS_DEPLOY_ROLE_ARN is not set on ${ENVIRONMENT}, so nothing is deployed."
+            ENABLED=false
+          fi
+
+          if [ -n "$API_BASE_URL" ]; then
+            BUILD_ENV=$(API_BASE_URL="$API_BASE_URL" python3 -c \
+              'import json, os; print(json.dumps({"VITE_API_BASE_URL": os.environ["API_BASE_URL"]}))')
+          else
+            BUILD_ENV='{}'
+          fi
+          {
+            echo "environment=${ENVIRONMENT}"
+            echo "enabled=${ENABLED}"
+            echo "build-env-json=${BUILD_ENV}"
+          } >> "$GITHUB_OUTPUT"
+
+  console:
+    name: Build and publish the console
+    needs: resolve-env
+    if: needs.resolve-env.outputs.enabled == 'true'
+    uses: WebbPulse/.github/.github/workflows/spa-deploy.yml@v3
+    permissions:
+      id-token: write
+      contents: read
+    with:
+      environment: ${{ needs.resolve-env.outputs.environment }}
+      node-version: "22"
+      working-directory: frontend
+      package-manager: pnpm
+      cache-dependency-path: frontend/pnpm-lock.yaml
+      build-env-json: ${{ needs.resolve-env.outputs.build-env-json }}
+      s3-bucket: ${{ needs.resolve-env.outputs.console-s3-bucket }}
+      cloudfront-distribution-id: ${{ needs.resolve-env.outputs.console-cloudfront-distribution-id }}
+      invalidate-cloudfront: false
+      aws-region: us-west-2
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
+      concurrency-group: console-deploy-${{ github.ref_name }}
+    secrets:
+      role-to-assume: ${{ needs.resolve-env.outputs.role-to-assume }}
+      codeartifact-domain-owner: ${{ needs.resolve-env.outputs.codeartifact-domain-owner }}
