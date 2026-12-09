@@ -27,5 +27,4 @@ infra/.terraform/
 .vscode/settings.json
 *.swp
 
-.claude/
 .playwright-mcp/

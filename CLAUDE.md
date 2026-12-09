@@ -128,8 +128,17 @@ Follows the global delivery pipeline. Repo-specific facts:
   and `AWS_DEPLOY_ROLE_ARN`, then runs `update-function-code --publish`, moves
   `live` and smokes `GET /health`. Rollback is `update-alias live` to the
   previous version.
-- `deploy-frontend.yml` deploys the console through `spa-deploy.yml@v3`, and
-  skips while `AWS_DEPLOY_ROLE_ARN` is unset.
+- `deploy-frontend.yml` deploys the console through `spa-deploy.yml@v3`.
+  `resolve-env` always runs and reports `enabled=false`, so the console job
+  skips, while `AWS_DEPLOY_ROLE_ARN` is unset or, off `main`, while
+  `STAGING_DEPLOY_ENABLED` is not `true`.
+- CI runs `terraform fmt` and `tflint` on `infra/`. It cannot run
+  `terraform init` or `validate`: the modules come from the private registry
+  `terraform.webbpulse.com`, which returns 401 without credentials. The
+  Terraform App's speculative plan on each PR is the validate gate.
+- The deploy role trusts only this workspace's Environment
+  (`environment:<staging|production>`); the CI role trusts only
+  `pull_request`.
 - Until `CI_AWS_ROLE_ARN` is set, `ci.yml` skips every job that needs AWS
   or CodeArtifact (backend, console, e2e local) and `all-checks-passed`
   counts the skips as success.

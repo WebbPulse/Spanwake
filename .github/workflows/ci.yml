@@ -96,7 +96,7 @@ jobs:
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
 
   infra:
-    name: Terraform format
+    name: Terraform format and lint
     needs: changes
     if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
@@ -117,6 +117,21 @@ jobs:
 
       - name: Check formatting
         run: terraform fmt -check -recursive -diff infra
+
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+
+      - name: Install TFLint plugins
+        working-directory: infra
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tflint --init
+
+      - name: Lint Terraform
+        working-directory: infra
+        run: tflint --format compact
 
   e2e-local:
     name: E2E on a local stack
