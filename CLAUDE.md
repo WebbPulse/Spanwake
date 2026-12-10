@@ -139,9 +139,9 @@ Follows the global delivery pipeline. Repo-specific facts:
 - The deploy role trusts only this workspace's Environment
   (`environment:<staging|production>`); the CI role trusts only
   `pull_request`.
-- Until `CI_AWS_ROLE_ARN` is set, `ci.yml` skips every job that needs AWS
-  or CodeArtifact (backend, console, e2e local) and `all-checks-passed`
-  counts the skips as success.
+- `ci.yml` runs backend, console and e2e local on every PR that touches
+  them. The org reusable workflows read CodeArtifact through
+  `CI_AWS_ROLE_ARN` when set, otherwise the org `CODEARTIFACT_READ_ROLE_ARN`.
 - `e2e.yml` runs on completion of either deploy through `workflow_run`, so the
   workflows keep the names `Deploy Backend` and `Deploy Frontend`.
 
