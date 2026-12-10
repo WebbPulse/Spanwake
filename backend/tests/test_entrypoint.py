@@ -23,6 +23,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/query/{query_id}",
         "/v1/query/{query_id}/results",
         "/v1/billing/plan",
+        "/v1/analysis/traces/{trace_id}/explain",
     }
 
 
