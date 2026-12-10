@@ -6,7 +6,7 @@ from app.lambda_api import API, build
 
 
 def test_entrypoint_builds_every_route() -> None:
-    """The deployed build carries the root, health, OTLP and Sentry ingest, and query routes."""
+    """The deployed build carries the root, health, OTLP and Sentry ingest, query and billing routes."""
     paths = set(build().openapi()["paths"])
 
     assert paths == {
@@ -22,6 +22,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/query/latency",
         "/v1/query/{query_id}",
         "/v1/query/{query_id}/results",
+        "/v1/billing/plan",
     }
 
 
