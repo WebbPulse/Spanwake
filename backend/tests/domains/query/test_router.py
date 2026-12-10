@@ -13,7 +13,14 @@ from pydantic import TypeAdapter
 from app.domains.query.compiler import to_unix_nano
 from app.domains.query.dependencies import get_caller_resolver
 from app.domains.query.memory import InMemoryCallerResolver
-from app.domains.query.router import HistogramResults, LogSearchResults, QueryResults, TraceResults
+from app.domains.query.router import (
+    AnyResults,
+    ErrorCountResults,
+    LatencyResults,
+    LogSearchResults,
+    QueryResults,
+    TraceResults,
+)
 from app.wiring import DOMAINS, build_app
 from tests.domains.query.conftest import BASE, BEARER_A, BEARER_B, TENANT_A, TENANT_B, TRACE_ID, Log, Span
 
@@ -24,7 +31,7 @@ if TYPE_CHECKING:
     from app.domains.query.memory import InMemoryScanMeter
     from tests.domains.query.conftest import Store
 
-RESULTS: TypeAdapter[LogSearchResults | TraceResults | HistogramResults] = TypeAdapter(QueryResults)
+RESULTS: TypeAdapter[AnyResults] = TypeAdapter(QueryResults)
 
 AUTH_A = {"Authorization": f"Bearer {BEARER_A}"}
 AUTH_B = {"Authorization": f"Bearer {BEARER_B}"}
@@ -79,7 +86,7 @@ def _results_status(client: TestClient, query_id: str, headers: dict[str, str] =
     return client.get(f"/v1/query/{query_id}/results", headers=headers, params=params).status_code
 
 
-def _page(client: TestClient, query_id: str, **params: str | int) -> LogSearchResults | TraceResults | HistogramResults:
+def _page(client: TestClient, query_id: str, **params: str | int) -> AnyResults:
     """Fetch one page of `TENANT_A`'s results and parse it with the API's own models.
 
     Args:
@@ -197,6 +204,109 @@ def test_histogram_flow_counts_buckets(query_client: TestClient, store: Store) -
         ],
         "next_page_token": None,
     }
+
+
+def test_error_counts_flow_counts_the_callers_error_spans_per_service(
+    query_client: TestClient, store: Store, meter: InMemoryScanMeter
+) -> None:
+    """An error count returns per-service error and total spans for the caller only, and is metered."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="a1", name="GET /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=2), span_id="a2", name="GET /pay", status="ok"),
+            Span(at=BASE + timedelta(minutes=3), span_id="a3", name="GET /cart", service="cart", status="ok"),
+        ],
+    )
+    store.spans(TENANT_B, [Span(at=BASE + timedelta(minutes=1), span_id="b1", name="GET /pay", status="error")])
+
+    query_id = _start(query_client, "errors", {"time_range": HOUR})
+    current = query_client.get(f"/v1/query/{query_id}", headers=AUTH_A).json()
+    results = _page(query_client, query_id)
+
+    assert current["shape"] == "error_counts"
+    assert isinstance(results, ErrorCountResults)
+    assert results.model_dump() == {
+        "shape": "error_counts",
+        "items": [
+            {"service": "checkout", "error_count": 1, "span_count": 2},
+            {"service": "cart", "error_count": 0, "span_count": 1},
+        ],
+        "next_page_token": None,
+    }
+    assert meter.scans[query_id].shape == "error_counts"
+    assert meter.scans[query_id].tenant_id == TENANT_A
+
+
+def test_latency_flow_returns_percentiles_per_operation(query_client: TestClient, store: Store) -> None:
+    """A latency query returns p50, p95 and p99 per service and operation, filtered and caller-only."""
+    store.spans(
+        TENANT_A,
+        [
+            *(
+                Span(at=BASE + timedelta(seconds=index), span_id=f"a{index}", name="GET /pay", duration_ns=4_000_000)
+                for index in range(3)
+            ),
+            Span(at=BASE + timedelta(minutes=5), span_id="c1", name="GET /cart", service="cart", duration_ns=9),
+        ],
+    )
+    store.spans(TENANT_B, [Span(at=BASE + timedelta(seconds=1), span_id="b1", name="GET /pay", duration_ns=10**12)])
+
+    query_id = _start(query_client, "latency", {"time_range": HOUR, "filter": {"services": ["checkout"]}})
+    results = _page(query_client, query_id)
+
+    assert isinstance(results, LatencyResults)
+    assert results.model_dump() == {
+        "shape": "latency_percentiles",
+        "items": [
+            {
+                "service": "checkout",
+                "operation": "GET /pay",
+                "span_count": 3,
+                "p50_ns": 4_000_000,
+                "p95_ns": 4_000_000,
+                "p99_ns": 4_000_000,
+            }
+        ],
+        "next_page_token": None,
+    }
+
+
+@pytest.mark.parametrize("path", ["errors", "latency"])
+def test_aggregates_need_authentication(query_client: TestClient, path: str) -> None:
+    """Both aggregate routes refuse a request with no bearer token."""
+    response = query_client.post(f"/v1/query/{path}", json={"time_range": HOUR})
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+@pytest.mark.parametrize("path", ["errors", "latency"])
+def test_aggregates_over_the_plan_maximum_are_refused(query_client: TestClient, path: str) -> None:
+    """Both aggregate routes hold to the caller's plan; tenant B's plan allows one hour."""
+    wide = {"start": _iso(BASE), "end": _iso(BASE + timedelta(hours=2))}
+
+    response = query_client.post(f"/v1/query/{path}", json={"time_range": wide}, headers=AUTH_B)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "at most" in response.json()["message"]
+
+
+@pytest.mark.parametrize("path", ["errors", "latency"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"time_range": HOUR, "sql": "SELECT * FROM spans"},
+        {"time_range": HOUR, "filter": {"severities": ["ERROR"]}},
+        {"time_range": HOUR, "filter": {"attributes": [{"key": "a' OR '1'='1", "value": "x"}]}},
+        {"time_range": HOUR, "filter": {"operations": [""]}},
+        {"filter": {}},
+    ],
+)
+def test_invalid_aggregate_bodies_are_refused(query_client: TestClient, path: str, body: dict[str, object]) -> None:
+    """Unknown fields, log-only filters, unsafe keys, empty names and missing ranges get 422."""
+    response = query_client.post(f"/v1/query/{path}", json=body, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 def test_another_tenants_query_is_not_found(query_client: TestClient, store: Store) -> None:

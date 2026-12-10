@@ -12,16 +12,21 @@ from app.domains.query.compiler import (
     PartitionHour,
     PartitionWindow,
     QueryRejectedError,
+    compile_error_counts,
     compile_histogram,
+    compile_latency,
     compile_log_search,
     compile_trace,
     to_unix_nano,
 )
 from app.domains.query.filters import (
     AttributeFilter,
+    ErrorCountsRequest,
     HistogramRequest,
+    LatencyRequest,
     LogFilter,
     LogSearchRequest,
+    SpanFilter,
     TimeRange,
     TraceRequest,
 )
@@ -155,6 +160,95 @@ def test_histogram_buckets_by_bound_width() -> None:
         f"FROM logs WHERE {PIN} AND (service = ?) GROUP BY 1 ORDER BY 1"
     )
     assert compiled.parameters == (60_000_000_000, *_pin_parameters("logs"), "checkout")
+
+
+def test_error_counts_group_spans_by_service_most_errors_first() -> None:
+    """An unfiltered error count reads spans under the pin and counts error and total spans per service."""
+    compiled = compile_error_counts(ErrorCountsRequest(time_range=_range()), CALLER)
+
+    assert compiled.sql == (
+        "SELECT service, count_if(status = 'error') AS error_count, count(*) AS span_count "  # noqa: S608
+        f"FROM spans WHERE {PIN} GROUP BY service ORDER BY error_count DESC, service ASC LIMIT ?"
+    )
+    assert compiled.parameters == (*_pin_parameters("spans"), 1_000)
+    assert compiled.shape == "error_counts"
+    assert compiled.signal == "spans"
+
+
+def test_error_counts_bind_every_span_filter_value() -> None:
+    """Each span filter adds one parenthesised condition after the pin, with every value bound."""
+    span_filter = SpanFilter(
+        services=("checkout", "cart"),
+        environments=("production",),
+        operations=("GET /pay",),
+        attributes=(AttributeFilter(key="http.route", value="/pay"),),
+    )
+    compiled = compile_error_counts(ErrorCountsRequest(time_range=_range(), filter=span_filter), CALLER)
+
+    assert f"WHERE {PIN} AND (service = ? OR service = ?) AND (environment = ?) AND (name = ?) " in compiled.sql
+    assert "AND (attributes[?] = ?) GROUP BY service" in compiled.sql
+    assert compiled.parameters == (
+        *_pin_parameters("spans"),
+        "checkout",
+        "cart",
+        "production",
+        "GET /pay",
+        "http.route",
+        "/pay",
+        1_000,
+    )
+
+
+def test_latency_uses_approx_quantile_on_duckdb() -> None:
+    """A latency query groups spans by service and operation and takes three approximate quantiles."""
+    request = LatencyRequest(time_range=_range(), filter=SpanFilter(services=("checkout",)))
+    compiled = compile_latency(request, CALLER)
+
+    assert compiled.sql == (
+        "SELECT service, name AS operation, count(*) AS span_count, "  # noqa: S608
+        "approx_quantile(duration_ns, 0.5) AS p50_ns, approx_quantile(duration_ns, 0.95) AS p95_ns, "
+        f"approx_quantile(duration_ns, 0.99) AS p99_ns FROM spans WHERE {PIN} AND (service = ?) "
+        "GROUP BY service, name ORDER BY p99_ns DESC, service ASC, operation ASC LIMIT ?"
+    )
+    assert compiled.parameters == (*_pin_parameters("spans"), "checkout", 1_000)
+    assert compiled.shape == "latency_percentiles"
+    assert compiled.signal == "spans"
+
+
+def test_latency_uses_approx_percentile_on_athena() -> None:
+    """Athena has no approx_quantile; the same quantiles render with approx_percentile and element_at."""
+    span_filter = SpanFilter(attributes=(AttributeFilter(scope="resource", key="host.name", value="web-1"),))
+    compiled = compile_latency(LatencyRequest(time_range=_range(), filter=span_filter), CALLER, dialect="athena")
+
+    assert "approx_percentile(duration_ns, 0.5) AS p50_ns" in compiled.sql
+    assert "approx_percentile(duration_ns, 0.95) AS p95_ns" in compiled.sql
+    assert "approx_percentile(duration_ns, 0.99) AS p99_ns" in compiled.sql
+    assert "approx_quantile" not in compiled.sql
+    assert f"WHERE {PIN} AND (element_at(resource, ?) = ?) GROUP BY" in compiled.sql
+    assert compiled.dialect == "athena"
+
+
+def test_aggregates_over_the_plan_maximum_are_rejected() -> None:
+    """Both aggregates hold to the caller's maximum range like every other shape."""
+    caller = Caller(tenant_id="tenant-a", max_range=timedelta(hours=1))
+    time_range = TimeRange(start=START, end=START + timedelta(hours=1, seconds=1))
+
+    with pytest.raises(QueryRejectedError, match="at most"):
+        compile_error_counts(ErrorCountsRequest(time_range=time_range), caller)
+    with pytest.raises(QueryRejectedError, match="at most"):
+        compile_latency(LatencyRequest(time_range=time_range), caller)
+
+
+def test_span_filters_refuse_unknown_fields_and_too_many_values() -> None:
+    """A span filter refuses severities, raw SQL and oversized lists."""
+    with pytest.raises(ValidationError):
+        SpanFilter.model_validate({"severities": ["ERROR"]})
+    with pytest.raises(ValidationError):
+        LatencyRequest.model_validate(
+            {"time_range": {"start": START.isoformat(), "end": END.isoformat()}, "sql": "SELECT 1"}
+        )
+    with pytest.raises(ValidationError):
+        SpanFilter(operations=tuple(f"op-{index}" for index in range(21)))
 
 
 def test_histogram_with_too_many_buckets_is_rejected() -> None:

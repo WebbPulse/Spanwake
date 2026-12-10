@@ -15,7 +15,9 @@ from app.domains.query.compiler import (
     CompiledQuery,
     PartitionWindow,
     QueryRejectedError,
+    compile_error_counts,
     compile_histogram,
+    compile_latency,
     compile_log_search,
     compile_trace,
     to_unix_nano,
@@ -23,9 +25,12 @@ from app.domains.query.compiler import (
 from app.domains.query.filters import (
     ATTRIBUTE_KEY_PATTERN,
     AttributeFilter,
+    ErrorCountsRequest,
     HistogramRequest,
+    LatencyRequest,
     LogFilter,
     LogSearchRequest,
+    SpanFilter,
     TimeRange,
     TraceRequest,
 )
@@ -61,6 +66,13 @@ log_filters = st.builds(
     severities=st.lists(st.sampled_from(["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"]), max_size=3).map(tuple),
     attributes=st.lists(attribute_filters, max_size=3).map(tuple),
     text=st.one_of(st.none(), values),
+)
+span_filters = st.builds(
+    SpanFilter,
+    services=st.lists(values, max_size=3).map(tuple),
+    environments=st.lists(values, max_size=3).map(tuple),
+    operations=st.lists(values, max_size=3).map(tuple),
+    attributes=st.lists(attribute_filters, max_size=3).map(tuple),
 )
 moments = st.datetimes(
     min_value=datetime(2020, 1, 1),  # noqa: DTZ001
@@ -105,8 +117,14 @@ def _top_level_conjuncts(where: str) -> list[str]:
     return parts
 
 
-def _compile(
-    shape: str, start: datetime, duration: timedelta, log_filter: LogFilter, window: PartitionWindow
+def _compile(  # noqa: PLR0913
+    shape: str,
+    *,
+    start: datetime,
+    duration: timedelta,
+    log_filter: LogFilter,
+    span_filter: SpanFilter,
+    window: PartitionWindow,
 ) -> Callable[[Caller], CompiledQuery]:
     """Build a compile call for one shape over one range and filter.
 
@@ -114,13 +132,20 @@ def _compile(
         shape: The query shape.
         start: The range start.
         duration: The range length.
-        log_filter: The filter, for the shapes that take one.
+        log_filter: The filter, for the log shapes.
+        span_filter: The filter, for the span aggregates.
         window: The partition window.
 
     Returns:
         A function compiling the request for a caller.
     """
     time_range = TimeRange(start=start, end=start + duration)
+    if shape == "error_counts":
+        errors = ErrorCountsRequest(time_range=time_range, filter=span_filter)
+        return lambda caller: compile_error_counts(errors, caller, window=window)
+    if shape == "latency_percentiles":
+        latency = LatencyRequest(time_range=time_range, filter=span_filter)
+        return lambda caller: compile_latency(latency, caller, window=window)
     if shape == "log_search":
         request = LogSearchRequest(time_range=time_range, filter=log_filter)
         return lambda caller: compile_log_search(request, caller, window=window)
@@ -151,14 +176,34 @@ def _blank(log_filter: LogFilter) -> LogFilter:
     )
 
 
+def _blank_spans(span_filter: SpanFilter) -> SpanFilter:
+    """Replace every client value in a span filter with a constant, keeping its structure.
+
+    Args:
+        span_filter: The filter.
+
+    Returns:
+        The same filter with every free value set to `x`.
+    """
+    return SpanFilter(
+        services=tuple("x" for _ in span_filter.services),
+        environments=tuple("x" for _ in span_filter.environments),
+        operations=tuple("x" for _ in span_filter.operations),
+        attributes=tuple(
+            AttributeFilter(scope=item.scope, key="x", op=item.op, value="x") for item in span_filter.attributes
+        ),
+    )
+
+
 @settings(max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(
-    shape=st.sampled_from(["log_search", "trace", "histogram"]),
+    shape=st.sampled_from(["log_search", "trace", "histogram", "error_counts", "latency_percentiles"]),
     tenant=tenants,
     start=moments,
     duration=durations,
     max_range=max_ranges,
     log_filter=log_filters,
+    span_filter=span_filters,
     window=windows,
 )
 def test_compiled_queries_stay_inside_the_callers_tenant_and_a_bounded_range(  # noqa: PLR0913
@@ -169,17 +214,21 @@ def test_compiled_queries_stay_inside_the_callers_tenant_and_a_bounded_range(  #
     duration: timedelta,
     max_range: timedelta,
     log_filter: LogFilter,
+    span_filter: SpanFilter,
     window: PartitionWindow,
 ) -> None:
     """Whatever the request, the statement reads only the caller's partitions over at most the plan's range."""
     caller = Caller(tenant_id=tenant, max_range=max_range)
-    compile_for = _compile(shape, start, duration, log_filter, window)
+    compile_for = _compile(
+        shape, start=start, duration=duration, log_filter=log_filter, span_filter=span_filter, window=window
+    )
     if duration > max_range:
         with pytest.raises(QueryRejectedError):
             compile_for(caller)
         return
     compiled = compile_for(caller)
 
+    assert compiled.shape == shape
     pin_at = 1 if compiled.shape == "histogram" else 0
     pinned = compiled.parameters[pin_at : pin_at + 6]
     assert compiled.tenant_id == tenant
@@ -214,5 +263,12 @@ def test_compiled_queries_stay_inside_the_callers_tenant_and_a_bounded_range(  #
     assert pinned[2] == compiled.partitions[0].dt
     assert pinned[3] == compiled.partitions[-1].dt
 
-    blank = _compile(shape, start, duration, _blank(log_filter), window)(caller)
+    blank = _compile(
+        shape,
+        start=start,
+        duration=duration,
+        log_filter=_blank(log_filter),
+        span_filter=_blank_spans(span_filter),
+        window=window,
+    )(caller)
     assert blank.sql == compiled.sql

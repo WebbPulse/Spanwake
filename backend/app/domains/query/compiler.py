@@ -25,21 +25,24 @@ if TYPE_CHECKING:
     from app.domains.query.filters import (
         AttributeFilter,
         BucketWidth,
+        ErrorCountsRequest,
         HistogramRequest,
+        LatencyRequest,
         LogFilter,
         LogSearchRequest,
         Severity,
+        SpanFilter,
         TraceRequest,
     )
 
 Signal = Literal["logs", "spans"]
 """The storage signal a query reads, the `signal=` partition segment and the relation name."""
 
-QueryShape = Literal["log_search", "trace", "histogram"]
+QueryShape = Literal["log_search", "trace", "histogram", "error_counts", "latency_percentiles"]
 """The query shapes the API answers."""
 
 Dialect = Literal["duckdb", "athena"]
-"""The SQL dialect a statement is rendered for; they differ only in map access."""
+"""The SQL dialect a statement is rendered for; they differ only in map access and the quantile function."""
 
 Parameter = str | int
 """A value bound to one `?` placeholder."""
@@ -58,6 +61,15 @@ MAX_HISTOGRAM_BUCKETS: Final = 2_000
 
 TRACE_SPAN_LIMIT: Final = 10_000
 """The most spans one trace lookup returns."""
+
+MAX_AGGREGATE_GROUPS: Final = 1_000
+"""The most groups an error count or latency query returns."""
+
+LATENCY_QUANTILES: Final = ((0.5, "p50_ns"), (0.95, "p95_ns"), (0.99, "p99_ns"))
+"""Each latency quantile and the column it is returned as."""
+
+ERROR_STATUS: Final = "error"
+"""The span status ingest writes for a failed operation."""
 
 NANOS_PER_MICROSECOND: Final = 1_000
 """Nanoseconds in one microsecond."""
@@ -290,6 +302,36 @@ def _any_of(where: _Where, column: str, values: tuple[str, ...]) -> None:
         where.add(" OR ".join(f"{column} = ?" for _ in values), *values)
 
 
+def _quantile(dialect: Dialect, column: str, quantile: float) -> str:
+    """Render an approximate quantile of a column.
+
+    Args:
+        dialect: The target dialect.
+        column: The fixed column name.
+        quantile: The fixed quantile, between 0 and 1.
+
+    Returns:
+        The SQL fragment.
+    """
+    function = "approx_percentile" if dialect == "athena" else "approx_quantile"
+    return f"{function}({column}, {quantile})"
+
+
+def _span_filter(where: _Where, dialect: Dialect, span_filter: SpanFilter) -> None:
+    """Add every condition of a span filter.
+
+    Args:
+        where: The clause being built.
+        dialect: The target dialect.
+        span_filter: The filter.
+    """
+    _any_of(where, "service", span_filter.services)
+    _any_of(where, "environment", span_filter.environments)
+    _any_of(where, "name", span_filter.operations)
+    for condition in span_filter.attributes:
+        _attribute_clause(where, dialect, condition)
+
+
 def _log_filter(where: _Where, dialect: Dialect, log_filter: LogFilter) -> None:
     """Add every condition of a log filter.
 
@@ -460,6 +502,85 @@ def compile_histogram(
         dialect=dialect,
         sql=sql,
         parameters=(width_nanos, *where.parameters),
+        start_unix_nano=start,
+        end_unix_nano=end,
+        partitions=partitions,
+    )
+
+
+def compile_error_counts(
+    request: ErrorCountsRequest,
+    caller: Caller,
+    *,
+    dialect: Dialect = "duckdb",
+    window: PartitionWindow | None = None,
+) -> CompiledQuery:
+    """Compile a count of error spans and all spans per service, most errors first.
+
+    Args:
+        request: The error count.
+        caller: The tenant it runs for.
+        dialect: The target dialect.
+        window: The partition window, or None for the default.
+
+    Returns:
+        The compiled statement.
+    """
+    where, partitions, start, end = _pinned(caller, "spans", request.time_range, window or PartitionWindow())
+    _span_filter(where, dialect, request.filter)
+    sql = (
+        f"SELECT service, count_if(status = '{ERROR_STATUS}') AS error_count, count(*) AS span_count "  # noqa: S608
+        f"FROM spans WHERE {' AND '.join(where.clauses)} "
+        "GROUP BY service ORDER BY error_count DESC, service ASC LIMIT ?"
+    )
+    return CompiledQuery(
+        shape="error_counts",
+        tenant_id=caller.tenant_id,
+        signal="spans",
+        dialect=dialect,
+        sql=sql,
+        parameters=(*where.parameters, MAX_AGGREGATE_GROUPS),
+        start_unix_nano=start,
+        end_unix_nano=end,
+        partitions=partitions,
+    )
+
+
+def compile_latency(
+    request: LatencyRequest,
+    caller: Caller,
+    *,
+    dialect: Dialect = "duckdb",
+    window: PartitionWindow | None = None,
+) -> CompiledQuery:
+    """Compile approximate p50, p95 and p99 span durations per service and operation, slowest p99 first.
+
+    Args:
+        request: The latency query.
+        caller: The tenant it runs for.
+        dialect: The target dialect.
+        window: The partition window, or None for the default.
+
+    Returns:
+        The compiled statement.
+    """
+    where, partitions, start, end = _pinned(caller, "spans", request.time_range, window or PartitionWindow())
+    _span_filter(where, dialect, request.filter)
+    quantiles = ", ".join(
+        f"{_quantile(dialect, 'duration_ns', quantile)} AS {column}" for quantile, column in LATENCY_QUANTILES
+    )
+    sql = (
+        f"SELECT service, name AS operation, count(*) AS span_count, {quantiles} "  # noqa: S608
+        f"FROM spans WHERE {' AND '.join(where.clauses)} "
+        "GROUP BY service, name ORDER BY p99_ns DESC, service ASC, operation ASC LIMIT ?"
+    )
+    return CompiledQuery(
+        shape="latency_percentiles",
+        tenant_id=caller.tenant_id,
+        signal="spans",
+        dialect=dialect,
+        sql=sql,
+        parameters=(*where.parameters, MAX_AGGREGATE_GROUPS),
         start_unix_nano=start,
         end_unix_nano=end,
         partitions=partitions,
