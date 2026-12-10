@@ -8,7 +8,7 @@ module "api" {
     api = module.api_lambda.http_api_integration
   }
 
-  default_integration = null
+  default_integration = "api"
 
   routes = {
     "GET /health" = { integration = "api" }
