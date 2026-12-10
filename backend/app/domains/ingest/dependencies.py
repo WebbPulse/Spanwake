@@ -1,7 +1,8 @@
 """FastAPI dependencies for the ingest routes, the seams later tickets swap implementations at.
 
-The defaults are process-wide in-memory fakes. The resolver knows no keys, so an
-unconfigured deployment refuses every request rather than accepting data it cannot keep.
+The resolver is a process-wide in-memory fake that knows no keys, so an unconfigured
+deployment refuses every request rather than accepting data it cannot keep. The sink writes
+to Firehose when the settings name its streams, and keeps rows in memory otherwise.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Final
 
-from app.domains.ingest.memory import InMemoryKeyResolver, InMemoryRecordSink
+from app.domains.ingest.firehose import build_record_sink
+from app.domains.ingest.memory import InMemoryKeyResolver
+from app.settings import get_settings
 
 if TYPE_CHECKING:
     from app.domains.ingest.ports import KeyResolver, RecordSink
@@ -80,9 +83,9 @@ def get_record_sink() -> RecordSink:
     """Return the process-wide record sink.
 
     Returns:
-        An in-memory sink, until OBS-7 provides the Firehose one.
+        The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory sink.
     """
-    return InMemoryRecordSink()
+    return build_record_sink(get_settings())
 
 
 def get_limits() -> IngestLimits:

@@ -16,10 +16,13 @@ class Settings(BaseServiceSettings):
     Attributes:
         dynamodb_table_prefix: The prefix every physical table name starts with.
         dynamodb_endpoint_url: A DynamoDB Local endpoint, or None to reach AWS.
+        ingest_firehose_stream_prefix: The Firehose stream name prefix ingest writes to, `<prefix>-logs` and
+            `<prefix>-spans`; empty keeps ingested rows in memory.
     """
 
     dynamodb_table_prefix: str = "spanwake-local"
     dynamodb_endpoint_url: str | None = None
+    ingest_firehose_stream_prefix: str = ""
 
 
 @lru_cache(maxsize=1)
