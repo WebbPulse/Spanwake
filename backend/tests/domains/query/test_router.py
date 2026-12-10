@@ -1,0 +1,325 @@
+"""The query API: authentication, the start, status and results flow, ownership, metering and refusals."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+import pytest
+from fastapi import status
+from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
+
+from app.domains.query.compiler import to_unix_nano
+from app.domains.query.dependencies import get_caller_resolver
+from app.domains.query.memory import InMemoryCallerResolver
+from app.domains.query.router import HistogramResults, LogSearchResults, QueryResults, TraceResults
+from app.wiring import DOMAINS, build_app
+from tests.domains.query.conftest import BASE, BEARER_A, BEARER_B, TENANT_A, TENANT_B, TRACE_ID, Log, Span
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from app.domains.query.compiler import Caller
+    from app.domains.query.memory import InMemoryScanMeter
+    from tests.domains.query.conftest import Store
+
+RESULTS: TypeAdapter[LogSearchResults | TraceResults | HistogramResults] = TypeAdapter(QueryResults)
+
+AUTH_A = {"Authorization": f"Bearer {BEARER_A}"}
+AUTH_B = {"Authorization": f"Bearer {BEARER_B}"}
+
+
+def _iso(moment: datetime) -> str:
+    """Format a moment for a request body.
+
+    Args:
+        moment: The moment.
+
+    Returns:
+        Its ISO 8601 form.
+    """
+    return moment.isoformat()
+
+
+HOUR = {"start": _iso(BASE), "end": _iso(BASE + timedelta(hours=1))}
+
+
+def _start(client: TestClient, path: str, body: dict[str, object], headers: dict[str, str] = AUTH_A) -> str:
+    """Start a query and return its id.
+
+    Args:
+        client: The test client.
+        path: The start route under /v1/query.
+        body: The request body.
+        headers: The request headers.
+
+    Returns:
+        The query id.
+    """
+    response = client.post(f"/v1/query/{path}", json=body, headers=headers)
+    assert response.status_code == status.HTTP_202_ACCEPTED, response.text
+    accepted = response.json()
+    assert accepted["state"] == "queued"
+    return str(accepted["query_id"])
+
+
+def _results_status(client: TestClient, query_id: str, headers: dict[str, str] = AUTH_A, **params: str | int) -> int:
+    """Request one page of a query's results and return only the status code.
+
+    Args:
+        client: The test client.
+        query_id: The query id.
+        headers: The request headers.
+        **params: Query string parameters.
+
+    Returns:
+        The HTTP status code.
+    """
+    return client.get(f"/v1/query/{query_id}/results", headers=headers, params=params).status_code
+
+
+def _page(client: TestClient, query_id: str, **params: str | int) -> LogSearchResults | TraceResults | HistogramResults:
+    """Fetch one page of `TENANT_A`'s results and parse it with the API's own models.
+
+    Args:
+        client: The test client.
+        query_id: The query id.
+        **params: Query string parameters.
+
+    Returns:
+        The parsed page.
+    """
+    response = client.get(f"/v1/query/{query_id}/results", headers=AUTH_A, params=params)
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return RESULTS.validate_json(response.content)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Bearer nobody"}, {"Authorization": BEARER_A}, {"Authorization": "Basic dG9rZW4tYQ=="}],
+)
+def test_unauthenticated_requests_are_refused(query_client: TestClient, headers: dict[str, str]) -> None:
+    """A missing, unknown or non-bearer credential gets 401 with a bearer challenge."""
+    response = query_client.post("/v1/query/logs", json={"time_range": HOUR}, headers=headers)
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_status_and_results_need_authentication(query_client: TestClient) -> None:
+    """Reading a query's status or results without a credential gets 401 before any lookup."""
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+
+    assert query_client.get(f"/v1/query/{query_id}").status_code == status.HTTP_401_UNAUTHORIZED
+    assert _results_status(query_client, query_id, headers={}) == status.HTTP_401_UNAUTHORIZED
+
+
+def test_log_search_flow_returns_only_the_callers_logs(
+    query_client: TestClient, store: Store, meter: InMemoryScanMeter
+) -> None:
+    """Start, poll and read a search; another tenant's rows never appear and the scan is metered."""
+    store.logs(
+        TENANT_A,
+        [
+            Log(
+                at=BASE + timedelta(minutes=1),
+                body="payment failed",
+                severity_number=17,
+                severity_text="ERROR",
+                attributes={"http.route": "/pay"},
+            )
+        ],
+    )
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=2), body="all good")])
+    store.logs(TENANT_B, [Log(at=BASE + timedelta(minutes=1), body="payment failed", severity_number=17)])
+    body = {
+        "time_range": HOUR,
+        "filter": {"severities": ["ERROR"], "text": "payment", "attributes": [{"key": "http.route", "value": "/pay"}]},
+    }
+
+    query_id = _start(query_client, "logs", body)
+    current = query_client.get(f"/v1/query/{query_id}", headers=AUTH_A).json()
+    results = _page(query_client, query_id)
+
+    assert current["state"] == "succeeded"
+    assert current["shape"] == "log_search"
+    assert current["bytes_scanned"] > 0
+    assert isinstance(results, LogSearchResults)
+    assert [item.body for item in results.items] == ["payment failed"]
+    assert results.items[0].attributes == {"http.route": "/pay"}
+    assert results.next_page_token is None
+    assert meter.scans[query_id].tenant_id == TENANT_A
+    assert meter.scans[query_id].bytes_scanned == current["bytes_scanned"]
+
+
+def test_results_page_through_with_tokens(query_client: TestClient, store: Store) -> None:
+    """A small page size returns a token that fetches the rest."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+
+    first = _page(query_client, query_id, page_size=2)
+    assert isinstance(first, LogSearchResults)
+    assert first.next_page_token is not None
+    second = _page(query_client, query_id, page_size=2, page_token=first.next_page_token)
+    assert isinstance(second, LogSearchResults)
+
+    assert [item.body for item in first.items] == ["2", "1"]
+    assert [item.body for item in second.items] == ["0"]
+    assert second.next_page_token is None
+
+
+def test_trace_lookup_flow_defaults_to_the_last_day(query_client: TestClient, store: Store) -> None:
+    """A trace lookup with no range reads the day before the clock's now and returns the caller's spans."""
+    store.spans(TENANT_A, [Span(at=BASE + timedelta(seconds=1), span_id="a" * 16, name="checkout")])
+    store.spans(TENANT_B, [Span(at=BASE + timedelta(seconds=1), span_id="b" * 16, name="foreign")])
+
+    query_id = _start(query_client, "traces", {"trace_id": TRACE_ID})
+    results = _page(query_client, query_id)
+
+    assert isinstance(results, TraceResults)
+    assert [item.name for item in results.items] == ["checkout"]
+    assert results.items[0].resource == {"service.name": "checkout"}
+
+
+def test_histogram_flow_counts_buckets(query_client: TestClient, store: Store) -> None:
+    """A histogram returns one count per non-empty bucket."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=m), body="x") for m in (1, 2, 20)])
+
+    query_id = _start(query_client, "histograms", {"time_range": HOUR, "bucket": "15m"})
+    results = _page(query_client, query_id)
+
+    assert results.model_dump() == {
+        "shape": "histogram",
+        "items": [
+            {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 2},
+            {"bucket_start_unix_nano": to_unix_nano(BASE + timedelta(minutes=15)), "count": 1},
+        ],
+        "next_page_token": None,
+    }
+
+
+def test_another_tenants_query_is_not_found(query_client: TestClient, store: Store) -> None:
+    """A query id owned by another tenant answers exactly like an unknown one."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="secret")])
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+
+    foreign_status = query_client.get(f"/v1/query/{query_id}", headers=AUTH_B)
+    foreign_results = _results_status(query_client, query_id, headers=AUTH_B)
+    unknown = query_client.get(f"/v1/query/{'0' * 32}", headers=AUTH_A)
+
+    assert foreign_status.status_code == status.HTTP_404_NOT_FOUND
+    assert foreign_results == status.HTTP_404_NOT_FOUND
+    assert {key: value for key, value in foreign_status.json().items() if key != "request_id"} == {
+        key: value for key, value in unknown.json().items() if key != "request_id"
+    }
+
+
+def test_malformed_query_ids_are_refused(query_client: TestClient) -> None:
+    """A query id that is not 32 hex characters is a validation error."""
+    response = query_client.get("/v1/query/not-a-query-id", headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def test_range_over_the_plan_maximum_is_refused(query_client: TestClient) -> None:
+    """A range wider than the caller's plan gets 422; tenant B's plan allows one hour."""
+    wide = {"start": _iso(BASE), "end": _iso(BASE + timedelta(hours=2))}
+
+    response = query_client.post("/v1/query/logs", json={"time_range": wide}, headers=AUTH_B)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert "at most" in response.json()["message"]
+
+
+def test_too_many_histogram_buckets_are_refused(query_client: TestClient) -> None:
+    """A histogram over the bucket cap gets 422."""
+    week = {"start": _iso(BASE), "end": _iso(BASE + timedelta(days=7))}
+
+    response = query_client.post("/v1/query/histograms", json={"time_range": week, "bucket": "1m"}, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"time_range": HOUR, "sql": "SELECT * FROM logs"},
+        {"time_range": HOUR, "filter": {"attributes": [{"key": "a' OR '1'='1", "value": "x"}]}},
+        {"time_range": HOUR, "filter": {"severities": ["LOUD"]}},
+        {"time_range": {"start": HOUR["end"], "end": HOUR["start"]}},
+        {"time_range": {"start": "2026-12-09T07:00:00", "end": "2026-12-09T08:00:00"}},
+        {"filter": {}},
+        {"time_range": HOUR, "limit": 10_001},
+    ],
+)
+def test_invalid_log_search_bodies_are_refused(query_client: TestClient, body: dict[str, object]) -> None:
+    """Unknown fields, unsafe keys, bad enums, inverted or naive ranges and oversized limits get 422."""
+    response = query_client.post("/v1/query/logs", json=body, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def test_invalid_trace_ids_are_refused(query_client: TestClient) -> None:
+    """A trace id that is not 32 lowercase hex characters gets 422."""
+    response = query_client.post("/v1/query/traces", json={"trace_id": "' OR 1=1 --"}, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def test_bad_page_tokens_are_refused(query_client: TestClient) -> None:
+    """A page token that is not one the API issued gets 400."""
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+
+    forged = "nonsense"
+
+    assert _results_status(query_client, query_id, page_token=forged) == status.HTTP_400_BAD_REQUEST
+
+
+def test_results_of_a_failed_query_are_a_conflict(query_client: TestClient, store: Store) -> None:
+    """Results of a query that did not succeed get 409, and the status carries only the generic error."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
+    next(store.root.rglob("*.parquet")).with_name("corrupt.parquet").write_bytes(b"not parquet")
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+
+    current = query_client.get(f"/v1/query/{query_id}", headers=AUTH_A).json()
+    results_status = _results_status(query_client, query_id)
+
+    assert current["state"] == "failed"
+    assert current["error"] == "The engine could not run the query."
+    assert results_status == status.HTTP_409_CONFLICT
+
+
+@pytest.fixture
+def unconfigured_client(aws_credentials: None, caller_a: Caller) -> Iterator[TestClient]:
+    """Serve the query domain with its default engine and one known token.
+
+    Args:
+        aws_credentials: The package fixture that sets fake credentials and mocks AWS.
+        caller_a: The caller the token resolves to.
+
+    Yields:
+        A test client.
+    """
+    _ = aws_credentials
+    app = build_app([DOMAINS["query"]])
+    resolver = InMemoryCallerResolver({BEARER_A: caller_a})
+    app.dependency_overrides[get_caller_resolver] = lambda: resolver
+    with TestClient(app) as client:
+        yield client
+
+
+def test_default_engine_refuses_with_503(unconfigured_client: TestClient) -> None:
+    """Until a store is configured, starting a query is refused as unavailable."""
+    response = unconfigured_client.post("/v1/query/logs", json={"time_range": HOUR}, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+
+def test_default_resolver_knows_no_tokens(aws_credentials: None) -> None:
+    """With no resolver configured, every bearer token is refused."""
+    _ = aws_credentials
+    with TestClient(build_app([DOMAINS["query"]])) as client:
+        response = client.post("/v1/query/logs", json={"time_range": HOUR}, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
