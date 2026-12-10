@@ -155,6 +155,8 @@ def test_log_search_flow_returns_only_the_callers_logs(
     assert isinstance(results, LogSearchResults)
     assert [item.body for item in results.items] == ["payment failed"]
     assert results.items[0].attributes == {"http.route": "/pay"}
+    assert results.items[0].severity == "ERROR"
+    assert results.items[0].timestamp_unix_nano == to_unix_nano(BASE + timedelta(minutes=1))
     assert results.next_page_token is None
     assert meter.scans[query_id].tenant_id == TENANT_A
     assert meter.scans[query_id].bytes_scanned == current["bytes_scanned"]

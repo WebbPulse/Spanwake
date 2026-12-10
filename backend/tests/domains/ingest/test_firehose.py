@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 import boto3
@@ -17,7 +18,6 @@ from app.domains.ingest.firehose import (
     MAX_BATCH_RECORDS,
     MAX_DELAY_SECONDS,
     MAX_RECORD_BYTES,
-    STORAGE_COLUMNS,
     FirehoseDeliveryError,
     FirehoseRecordSink,
     StoredRow,
@@ -32,6 +32,7 @@ from app.domains.ingest.memory import InMemoryRecordSink
 from app.domains.ingest.ports import ClientOutcome, SinkUnavailableError
 from app.domains.ingest.rows import LogRow, SpanRow, partition_key
 from app.settings import Settings
+from app.storage_schema import PARTITION_KEYS, STORED_COLUMN_NAMES, TENANT_COLUMN
 from tests.domains.ingest.conftest import RECEIVED_UNIX_NANO
 
 if TYPE_CHECKING:
@@ -39,9 +40,9 @@ if TYPE_CHECKING:
 
     from mypy_boto3_firehose.client import FirehoseClient
 
-OBS_7_SCHEMA: Final = (
+STORED_SCHEMA: Final = (
     "timestamp",
-    "tenant",
+    "tenant_id",
     "service",
     "environment",
     "severity",
@@ -55,7 +56,7 @@ OBS_7_SCHEMA: Final = (
     "attributes",
     "resource",
 )
-"""The storage schema exactly as OBS-7 states it."""
+"""The stored schema: OBS-7's columns, with the tenant named apart from its partition key (OBS-40)."""
 
 LOGS_STREAM: Final = "spanwake-test-logs"
 """The logs delivery stream the sink under test writes to."""
@@ -245,21 +246,42 @@ def expect_put(stubber: Stubber, stream: str, records: list[bytes], error_codes:
     )
 
 
-def test_stored_columns_are_the_obs_7_schema() -> None:
-    """Both signals store exactly the OBS-7 columns, plus the partition keys Firehose consumes."""
-    assert STORAGE_COLUMNS == OBS_7_SCHEMA
-    assert tuple(StoredRow.__annotations__) == OBS_7_SCHEMA
+def test_stored_columns_are_the_shared_schema() -> None:
+    """Both signals store exactly the shared schema's columns, plus the partition keys Firehose consumes."""
+    assert STORED_COLUMN_NAMES == STORED_SCHEMA
+    assert tuple(StoredRow.__annotations__) == STORED_SCHEMA
     for line in (log_line(make_log()), span_line(make_span())):
-        assert set(line) == {*OBS_7_SCHEMA, "partition"}
+        assert set(line) == {*STORED_SCHEMA, "partition"}
+
+
+def test_no_stored_column_shares_a_name_with_a_partition_key() -> None:
+    """A stored column named like a partition key would be refused by Glue and shadowed by DuckDB."""
+    assert not set(STORED_SCHEMA) & set(PARTITION_KEYS)
+    assert TENANT_COLUMN in STORED_SCHEMA
+    assert tuple(log_line(make_log())["partition"]) == PARTITION_KEYS
+
+
+def test_log_severity_is_the_otel_name_of_its_number() -> None:
+    """A source's own severity text is replaced by the OTel name its number falls in, so filters match it."""
+    line = log_line(replace(make_log(), severity_number=13, severity_text="warning"))
+
+    assert line["severity"] == "WARN"
+
+
+def test_log_severity_without_a_number_keeps_the_source_text() -> None:
+    """With no severity number, the source's own text is all there is, so it is stored as given."""
+    line = log_line(replace(make_log(), severity_number=0, severity_text="notice"))
+
+    assert line["severity"] == "notice"
 
 
 def test_log_line_maps_the_row_onto_the_columns() -> None:
     """A log keeps its timestamp in nanoseconds and leaves the span-only columns empty."""
     line = json.loads(encode_line(log_line(make_log())) or b"")
 
-    assert {column: line[column] for column in OBS_7_SCHEMA} == {
+    assert {column: line[column] for column in STORED_SCHEMA} == {
         "timestamp": 1_796_801_400_000_000_123,
-        "tenant": "01TENANT",
+        "tenant_id": "01TENANT",
         "service": "checkout",
         "environment": "production",
         "severity": "ERROR",
@@ -279,9 +301,9 @@ def test_span_line_maps_the_row_onto_the_columns() -> None:
     """A span fills the span columns and leaves severity and body empty."""
     line = json.loads(encode_line(span_line(make_span())) or b"")
 
-    assert {column: line[column] for column in OBS_7_SCHEMA} == {
+    assert {column: line[column] for column in STORED_SCHEMA} == {
         "timestamp": 1_796_801_400_000_000_000,
-        "tenant": "01TENANT",
+        "tenant_id": "01TENANT",
         "service": "checkout",
         "environment": "production",
         "severity": "",

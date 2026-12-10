@@ -38,9 +38,7 @@ from app.domains.query.filters import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-PIN: Final = (
-    "(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND timestamp_unix_nano >= ? AND timestamp_unix_nano < ?)"
-)
+PIN: Final = '(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND "timestamp" >= ? AND "timestamp" < ?)'
 """The conjunction every statement must open its WHERE clause with."""
 
 WHERE_BODY: Final = re.compile(r" WHERE (.*?)(?: ORDER BY | GROUP BY |$)")

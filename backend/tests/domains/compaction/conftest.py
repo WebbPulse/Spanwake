@@ -12,6 +12,7 @@ from app.domains.compaction.local import InMemoryTenantTombstones, LocalObjectSt
 from app.domains.compaction.planning import CompactionPolicy, Partition
 from app.domains.compaction.ports import ObjectStoreError
 from app.domains.compaction.service import Compactor
+from app.storage_schema import DUCKDB_TABLE_COLUMNS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -31,18 +32,11 @@ TENANT_A: Final = "tenant-a"
 TENANT_B: Final = "tenant-b"
 """Another tenant, whose rows must never land in `TENANT_A`'s files."""
 
-STORED_SCHEMA: Final = (
-    "timestamp BIGINT, tenant VARCHAR, service VARCHAR, environment VARCHAR, severity VARCHAR, body VARCHAR, "
-    "trace_id VARCHAR, span_id VARCHAR, parent_span_id VARCHAR, name VARCHAR, duration_ns BIGINT, "
-    "status VARCHAR, attributes MAP(VARCHAR, VARCHAR), resource MAP(VARCHAR, VARCHAR)"
-)
-"""The OBS-7 stored columns, as Firehose writes them."""
-
 POLICY: Final = CompactionPolicy(min_small_files=2, small_file_bytes=1024 * 1024, target_bytes=4 * 1024 * 1024)
 """A policy sized for fixture files of a few KiB."""
 
 Row = tuple[object, ...]
-"""One stored row, in `STORED_SCHEMA` order."""
+"""One stored row, in `STORED_COLUMNS` order."""
 
 
 def partition(tenant: str = TENANT_A, *, hour: datetime = HOUR) -> Partition:
@@ -127,7 +121,7 @@ class Bucket:
         Args:
             target: The partition.
             name: The file name.
-            rows: The rows, in `STORED_SCHEMA` order.
+            rows: The rows, in `STORED_COLUMNS` order.
 
         Returns:
             The file's path.
@@ -137,7 +131,7 @@ class Bucket:
         path = directory / name
         connection = duckdb.connect()
         try:
-            connection.execute(f"CREATE TABLE rows ({STORED_SCHEMA})")
+            connection.execute(f"CREATE TABLE rows ({DUCKDB_TABLE_COLUMNS})")
             connection.executemany(f"INSERT INTO rows VALUES ({', '.join('?' for _ in range(14))})", rows)  # noqa: S608
             connection.table("rows").write_parquet(str(path))
         finally:

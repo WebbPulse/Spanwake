@@ -10,6 +10,9 @@ can widen what the pin selects. The same pin is also expressed as an explicit li
 Partitions are cut on the server's arrival time while the range is over event time, so the
 partition list is widened by a `PartitionWindow` on either side: clock skew before the range
 and arrival delay after it. The timestamp predicate keeps the answer exact.
+
+Statements read the stored columns of `app.storage_schema` and return the event time as
+`timestamp_unix_nano`; `tenant` in the pin is the partition key, never a stored column.
 """
 
 from __future__ import annotations
@@ -30,7 +33,6 @@ if TYPE_CHECKING:
         LatencyRequest,
         LogFilter,
         LogSearchRequest,
-        Severity,
         SpanFilter,
         TraceRequest,
     )
@@ -77,16 +79,6 @@ NANOS_PER_MICROSECOND: Final = 1_000
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 """The Unix epoch."""
 
-_SEVERITY_BANDS: Final[dict[Severity, tuple[int, int]]] = {
-    "TRACE": (1, 4),
-    "DEBUG": (5, 8),
-    "INFO": (9, 12),
-    "WARN": (13, 16),
-    "ERROR": (17, 20),
-    "FATAL": (21, 24),
-}
-"""The OTel severity number band each severity name covers."""
-
 _BUCKET_WIDTHS: Final[dict[BucketWidth, timedelta]] = {
     "1m": timedelta(minutes=1),
     "5m": timedelta(minutes=5),
@@ -97,21 +89,22 @@ _BUCKET_WIDTHS: Final[dict[BucketWidth, timedelta]] = {
 }
 """The duration of each histogram bucket width."""
 
+_TIMESTAMP: Final = '"timestamp"'
+"""The stored event time column, quoted because `timestamp` is also a type keyword."""
+
 _LOG_COLUMNS: Final = (
-    "timestamp_unix_nano, service, environment, severity_number, severity_text, body, "
-    "trace_id, span_id, attributes, resource"
+    f"{_TIMESTAMP} AS timestamp_unix_nano, service, environment, severity, body, trace_id, span_id, "
+    "attributes, resource"
 )
 """The log columns a search returns."""
 
 _SPAN_COLUMNS: Final = (
-    "timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, parent_span_id, "
+    f"{_TIMESTAMP} AS timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, parent_span_id, "
     "name, status, attributes, resource"
 )
 """The span columns a trace lookup returns."""
 
-_PIN: Final = (
-    "tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND timestamp_unix_nano >= ? AND timestamp_unix_nano < ?"
-)
+_PIN: Final = f"tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND {_TIMESTAMP} >= ? AND {_TIMESTAMP} < ?"
 """The conjunction every statement's WHERE clause starts with."""
 
 
@@ -342,12 +335,7 @@ def _log_filter(where: _Where, dialect: Dialect, log_filter: LogFilter) -> None:
     """
     _any_of(where, "service", log_filter.services)
     _any_of(where, "environment", log_filter.environments)
-    if log_filter.severities:
-        bands = [_SEVERITY_BANDS[severity] for severity in dict.fromkeys(log_filter.severities)]
-        where.add(
-            " OR ".join("severity_number BETWEEN ? AND ?" for _ in bands),
-            *(bound for band in bands for bound in band),
-        )
+    _any_of(where, "severity", tuple(dict.fromkeys(log_filter.severities)))
     for condition in log_filter.attributes:
         _attribute_clause(where, dialect, condition)
     if log_filter.text is not None:
@@ -407,7 +395,7 @@ def compile_log_search(
     _log_filter(where, dialect, request.filter)
     sql = (
         f"SELECT {_LOG_COLUMNS} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
-        "ORDER BY timestamp_unix_nano DESC, span_id DESC LIMIT ?"
+        f"ORDER BY {_TIMESTAMP} DESC, span_id DESC LIMIT ?"
     )
     return CompiledQuery(
         shape="log_search",
@@ -448,7 +436,7 @@ def compile_trace(
     where.add("trace_id = ?", request.trace_id)
     sql = (
         f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
-        "ORDER BY timestamp_unix_nano ASC, span_id ASC LIMIT ?"
+        f"ORDER BY {_TIMESTAMP} ASC, span_id ASC LIMIT ?"
     )
     return CompiledQuery(
         shape="trace",
@@ -492,7 +480,7 @@ def compile_histogram(
     _log_filter(where, dialect, request.filter)
     width_nanos = width // timedelta(microseconds=1) * NANOS_PER_MICROSECOND
     sql = (
-        "SELECT timestamp_unix_nano - (timestamp_unix_nano % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608  # nosec B608
+        f"SELECT {_TIMESTAMP} - ({_TIMESTAMP} % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608  # nosec B608
         f"FROM logs WHERE {' AND '.join(where.clauses)} GROUP BY 1 ORDER BY 1"
     )
     return CompiledQuery(
