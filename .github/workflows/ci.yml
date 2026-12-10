@@ -166,7 +166,9 @@ jobs:
           "AWS_SECRET_ACCESS_KEY": "local",
           "AWS_DEFAULT_REGION": "us-west-2",
           "DYNAMODB_ENDPOINT_URL": "http://127.0.0.1:8001",
-          "DYNAMODB_TABLE_PREFIX": "spanwake-e2e-local"
+          "DYNAMODB_TABLE_PREFIX": "spanwake-e2e-local",
+          "E2E_USER_EMAIL": "e2e-local@spanwake.dev",
+          "E2E_USER_PASSWORD": "e2e-local-unused"
         }
       backend-start-command: >-
         uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -175,6 +177,7 @@ jobs:
       table-bootstrap-command: uv run --no-sync python scripts/create_local_tables.py
       dynamodb-port: 8001
       check-name: "e2e (local)"
+      fail-on-suite-failure: true
     secrets:
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
