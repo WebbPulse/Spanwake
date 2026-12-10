@@ -1,9 +1,15 @@
 """Mapping Sentry envelope items onto the same log and span rows OTLP produces.
 
 `event` becomes a log row, `transaction` a root span plus one child per entry in `spans`,
-`span` (v2) and `log` items map field for field, and `client_report` becomes outcome counts.
-Every other item type is accepted and dropped. Items are untrusted JSON, so every field is
-narrowed before use and an item that cannot be stored is counted as rejected.
+`span` items (v2 containers, or v1 single spans in the transaction-child shape) and `log`
+items map field for field, and `client_report` becomes outcome counts. Every other item type
+is accepted and dropped. Items are untrusted JSON, so every field is narrowed before use and
+an item that cannot be stored is counted as rejected.
+
+The OTLP caps apply to every row: attributes per item, value and body lengths, and the row
+byte budget per request, which counts each row's resource. A transaction's tags and event id
+go on its root span only, and it keeps at most `MAX_SPANS_PER_TRANSACTION` children, so one
+small item cannot multiply into many large rows. Rows are partitioned by arrival time.
 """
 
 from __future__ import annotations
@@ -13,21 +19,28 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from itertools import chain, islice
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
+from app.domains.ingest.dependencies import MAX_ATTRIBUTES_PER_ITEM, MAX_LOG_BODY_BYTES, MAX_ROW_BYTES_PER_REQUEST
 from app.domains.ingest.otlp import UNKNOWN_SERVICE
 from app.domains.ingest.ports import ClientOutcome
 from app.domains.ingest.rows import (
     NANOS_PER_SECOND,
     LogRow,
+    Signal,
     SpanKind,
     SpanRow,
     SpanStatus,
     partition_key,
     severity_text_for,
 )
+from app.domains.ingest.values import attribute_bytes, text_bytes, truncate_text
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from app.domains.ingest.ports import Tenancy
     from app.domains.ingest.sentry_envelope import Envelope, EnvelopeItem
 
@@ -75,11 +88,45 @@ _HEX: Final = re.compile(r"[0-9a-fA-F]+")
 TAG_PAIR_LENGTH: Final = 2
 """The length of one `[key, value]` entry in a list of tags."""
 
+SPAN_V2_CONTENT_TYPE: Final = "application/vnd.sentry.items.span.v2+json"
+"""The content type marking a `span` item as a v2 container; without it the item is one v1 span."""
+
+MAX_SPANS_PER_TRANSACTION: Final = 1_000
+"""The most child spans read from one transaction, matching Sentry's own SDK limit."""
+
+MAX_TAGS_PER_ITEM: Final = 200
+"""The most tags read from one event, transaction or span."""
+
+MAX_OUTCOMES_PER_REPORT: Final = 200
+"""The most discarded-event entries read from one client report."""
+
+MAX_OUTCOME_QUANTITY: Final = 1_000_000
+"""The largest quantity one client report entry may claim."""
+
+MAX_OUTCOME_TEXT_BYTES: Final = 200
+"""The longest reason or category a client report entry may carry."""
+
+OUTCOME_PAST_NANOS: Final = 5 * 86_400 * NANOS_PER_SECOND
+"""How far before arrival a client report's timestamp may be."""
+
+OUTCOME_FUTURE_NANOS: Final = 60 * NANOS_PER_SECOND
+"""How far after arrival a client report's timestamp may be."""
+
+SEVERITY_RANGE: Final = range(1, 25)
+"""The OTel severity numbers a log entry may set directly."""
+
+CLIENT_OPS: Final = frozenset({"http.client", "db"})
+"""Sentry ops, and op families by prefix, that make a span an outgoing call."""
+
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 """The Unix epoch."""
 
 LATEST_NANOS: Final = int((datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC) - EPOCH).total_seconds()) * NANOS_PER_SECOND
-"""The last timestamp a partition date can express."""
+"""The last timestamp a Sentry item may claim."""
+
+
+class EnvelopeTooLargeError(Exception):
+    """The envelope's rows would carry more bytes than the per-request row byte budget."""
 
 
 @dataclass(slots=True)
@@ -91,12 +138,33 @@ class MappedEnvelope:
         spans: Span rows from `transaction` and `span` items.
         outcomes: Counts from `client_report` items.
         rejected: Items or entries that could not be stored.
+        row_bytes: The attribute, resource and body bytes the rows carry so far.
     """
 
     logs: list[LogRow] = field(default_factory=list[LogRow])
     spans: list[SpanRow] = field(default_factory=list[SpanRow])
     outcomes: list[ClientOutcome] = field(default_factory=list[ClientOutcome])
     rejected: int = 0
+    row_bytes: int = 0
+
+    def charge(self, attributes: Mapping[str, str], resource: Mapping[str, str], body: str = "") -> None:
+        """Count one row's stored bytes against the per-request budget.
+
+        Args:
+            attributes: The row's attributes.
+            resource: The row's resource, counted again for every row that carries it.
+            body: The row's log body, if any.
+
+        Raises:
+            EnvelopeTooLargeError: When the rows so far carry more than the budget.
+        """
+        self.row_bytes += attribute_bytes(attributes) + attribute_bytes(resource) + text_bytes(body)
+        if self.row_bytes > MAX_ROW_BYTES_PER_REQUEST:
+            message = (
+                f"The envelope's rows carry more than {MAX_ROW_BYTES_PER_REQUEST} attribute and body bytes, "
+                "counting resource attributes once per row; send fewer items per envelope."
+            )
+            raise EnvelopeTooLargeError(message)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -145,7 +213,7 @@ class _SpanFields:
     start: int
     end: int
     attributes: dict[str, str]
-    resource: dict[str, str]
+    resource: Mapping[str, str]
     scope: dict[str, object]
 
 
@@ -159,6 +227,9 @@ def map_envelope(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) 
 
     Returns:
         The rows and outcomes, and how many entries were rejected.
+
+    Raises:
+        EnvelopeTooLargeError: When the rows would carry more than the row byte budget.
     """
     origin = _Origin(
         tenancy=tenancy,
@@ -191,9 +262,11 @@ def _map_item(item: EnvelopeItem, origin: _Origin, result: MappedEnvelope) -> No
             _append_log(result, _event_row(payload, origin))
         case "transaction":
             _transaction_rows(payload, origin, result)
-        case "span":
+        case "span" if item.content_type == SPAN_V2_CONTENT_TYPE:
             for entry in _entries(payload):
                 _append_span(result, _span_v2_fields(entry, origin), origin)
+        case "span":
+            _append_span(result, _span_v1_fields(payload, origin), origin)
         case "log":
             for entry in _entries(payload):
                 _append_log(result, _log_row(entry, origin))
@@ -211,6 +284,7 @@ def _append_log(result: MappedEnvelope, row: LogRow | None) -> None:
     if row is None:
         result.rejected += 1
     else:
+        result.charge(row.attributes, row.resource, row.body)
         result.logs.append(row)
 
 
@@ -232,14 +306,11 @@ def _event_row(event: dict[str, object], origin: _Origin) -> LogRow | None:
     exception = event.get("exception")
     values = _list(exception) if isinstance(exception, list) else _list(_object(exception).get("values"))
     last = _object(values[-1]) if values else {}
-    attributes = _tag_attributes(event.get("tags"))
+    fixed = _event_id_attribute(event)
     if last:
-        attributes["exception.type"] = _string(last.get("type"))
-        attributes["exception.message"] = _string(last.get("value"))
-        attributes["sentry.exception"] = _text(values)
-    event_id = _string(event.get("event_id"))
-    if event_id:
-        attributes["sentry.event_id"] = event_id
+        fixed["exception.type"] = _string(last.get("type"))
+        fixed["exception.message"] = _string(last.get("value"))
+        fixed["sentry.exception"] = _text(values)
     severity = SEVERITY_BY_LEVEL.get(_string(event.get("level")).lower() or DEFAULT_EVENT_LEVEL, 17)
     resource = _event_resource(event)
     timestamp = _nanos(event.get("timestamp")) or origin.received_unix_nano
@@ -248,19 +319,19 @@ def _event_row(event: dict[str, object], origin: _Origin) -> LogRow | None:
         tenant_id=origin.tenancy.tenant_id,
         project_id=origin.tenancy.project_id,
         retention_days=origin.tenancy.retention_days,
-        partition=_log_partition(origin, timestamp),
+        partition=_partition(origin, LogRow.signal),
         timestamp_unix_nano=timestamp,
         observed_timestamp_unix_nano=origin.received_unix_nano,
         service=UNKNOWN_SERVICE,
         environment=resource.get(ENVIRONMENT_RESOURCE, ""),
         severity_number=severity,
         severity_text=severity_text_for(severity),
-        body=_event_body(event, last),
+        body=truncate_text(_event_body(event, last), MAX_LOG_BODY_BYTES),
         trace_id=trace_id,
         span_id=span_id,
         scope_name=_string(scope.get("name")),
         scope_version=_string(scope.get("version")),
-        attributes=attributes,
+        attributes=_capped(fixed, _tag_attributes(event.get("tags"))),
         resource=resource,
     )
 
@@ -291,60 +362,78 @@ def _event_body(event: dict[str, object], exception: dict[str, object]) -> str:
 def _transaction_rows(event: dict[str, object], origin: _Origin, result: MappedEnvelope) -> None:
     """Map a transaction to its root span and one child span per entry in `spans`.
 
+    The transaction's tags and event id go on the root only, and children past
+    `MAX_SPANS_PER_TRANSACTION` are not read.
+
     Args:
         event: The transaction payload.
         origin: What the envelope's rows share.
         result: Where the spans and rejections go.
     """
     trace = _object(_object(event.get("contexts")).get("trace"))
-    resource = _event_resource(event)
+    resource = MappingProxyType(_event_resource(event))
     scope = _object(event.get("sdk")) or origin.sdk
-    shared = _tag_attributes(event.get("tags"))
-    event_id = _string(event.get("event_id"))
-    if event_id:
-        shared["sentry.event_id"] = event_id
     root = {
         **trace,
+        "tags": event.get("tags"),
         "description": _string(event.get("transaction")) or _string(trace.get("op")),
         "start_timestamp": event.get("start_timestamp"),
         "timestamp": event.get("timestamp"),
     }
-    _append_span(result, _legacy_span_fields(root, shared, resource, scope, trace.get("trace_id")), origin)
-    for child in _list(event.get("spans")):
-        fields = _legacy_span_fields(_object(child), shared, resource, scope, trace.get("trace_id"))
-        _append_span(result, fields, origin)
+    _append_span(
+        result,
+        _legacy_span_fields(root, _event_id_attribute(event), _text_map(trace.get("data")), resource, scope),
+        origin,
+    )
+    for entry in islice(_list(event.get("spans")), MAX_SPANS_PER_TRANSACTION):
+        child = _object(entry)
+        child.setdefault("trace_id", trace.get("trace_id"))
+        _append_span(result, _legacy_span_fields(child, {}, _text_map(child.get("data")), resource, scope), origin)
 
 
-def _legacy_span_fields(
-    span: dict[str, object],
-    shared: dict[str, str],
-    resource: dict[str, str],
-    scope: dict[str, object],
-    trace_id: object,
-) -> _SpanFields | None:
-    """Narrow a transaction's trace context or child span to span fields.
+def _span_v1_fields(span: dict[str, object], origin: _Origin) -> _SpanFields | None:
+    """Narrow a v1 standalone span item, which has the shape of a transaction's child span.
 
     Args:
-        span: The trace context or child span.
-        shared: Attributes every span of the transaction carries.
-        resource: The transaction's resource.
-        scope: The SDK object naming the instrumentation scope.
-        trace_id: The transaction's trace id, used when the span names none.
+        span: The `span` item payload.
+        origin: What the envelope's rows share.
 
     Returns:
         The fields, or None when an id or the start time is missing or malformed.
     """
-    trace = _hex_id(span.get("trace_id") or trace_id, TRACE_ID_HEX)
+    data = _text_map(span.get("data"))
+    resource = _promote(data, origin.dsc)
+    return _legacy_span_fields(span, {}, data, resource, _object(span.get("sdk")) or origin.sdk)
+
+
+def _legacy_span_fields(
+    span: dict[str, object],
+    fixed: dict[str, str],
+    data: dict[str, str],
+    resource: Mapping[str, str],
+    scope: dict[str, object],
+) -> _SpanFields | None:
+    """Narrow a transaction's trace context, a child span or a v1 span item to span fields.
+
+    Args:
+        span: The trace context or span, with its `trace_id` and `tags`.
+        fixed: Attributes kept ahead of the span's own tags and data, such as the event id.
+        data: The span's `data`, as text.
+        resource: The resource attributes.
+        scope: The SDK object naming the instrumentation scope.
+
+    Returns:
+        The fields, or None when an id or the start time is missing or malformed.
+    """
+    trace = _hex_id(span.get("trace_id"), TRACE_ID_HEX)
     span_id = _hex_id(span.get("span_id"), SPAN_ID_HEX)
     parent = _hex_id(span.get("parent_span_id"), SPAN_ID_HEX)
     start = _nanos(span.get("start_timestamp"))
     if not trace or not span_id or parent is None or start is None:
         return None
     op = _string(span.get("op"))
-    attributes = {**shared, **_tag_attributes(span.get("tags"))}
-    attributes.update({key: _text(value) for key, value in _object(span.get("data")).items()})
     if op:
-        attributes["sentry.op"] = op
+        fixed = {**fixed, "sentry.op": op}
     sentry_status = _string(span.get("status"))
     status: SpanStatus = "unset" if not sentry_status else "ok" if sentry_status == "ok" else "error"
     return _SpanFields(
@@ -357,7 +446,7 @@ def _legacy_span_fields(
         status_message=sentry_status if status == "error" else "",
         start=start,
         end=_nanos(span.get("timestamp")) or start,
-        attributes=attributes,
+        attributes=_capped(fixed, data, _tag_attributes(span.get("tags"))),
         resource=resource,
         scope=scope,
     )
@@ -382,8 +471,7 @@ def _span_v2_fields(span: dict[str, object], origin: _Origin) -> _SpanFields | N
     attributes = _typed_attributes(span.get("attributes"))
     resource = _promote(attributes, origin.dsc)
     is_segment = span.get("is_segment")
-    if isinstance(is_segment, bool):
-        attributes["sentry.is_segment"] = _text(is_segment)
+    fixed = {"sentry.is_segment": _text(is_segment)} if isinstance(is_segment, bool) else {}
     sentry_status = _string(span.get("status"))
     status: SpanStatus = "ok" if sentry_status == "ok" else "error" if sentry_status == "error" else "unset"
     return _SpanFields(
@@ -396,7 +484,7 @@ def _span_v2_fields(span: dict[str, object], origin: _Origin) -> _SpanFields | N
         status_message="",
         start=start,
         end=_nanos(span.get("end_timestamp")) or start,
-        attributes=attributes,
+        attributes=_capped(fixed, attributes),
         resource=resource,
         scope=origin.sdk,
     )
@@ -413,17 +501,13 @@ def _append_span(result: MappedEnvelope, fields: _SpanFields | None, origin: _Or
     if fields is None:
         result.rejected += 1
         return
+    result.charge(fields.attributes, fields.resource)
     result.spans.append(
         SpanRow(
             tenant_id=origin.tenancy.tenant_id,
             project_id=origin.tenancy.project_id,
             retention_days=origin.tenancy.retention_days,
-            partition=partition_key(
-                retention_days=origin.tenancy.retention_days,
-                tenant_id=origin.tenancy.tenant_id,
-                signal=SpanRow.signal,
-                timestamp_unix_nano=fields.start,
-            ),
+            partition=_partition(origin, SpanRow.signal),
             timestamp_unix_nano=fields.start,
             end_timestamp_unix_nano=fields.end,
             duration_ns=max(fields.end - fields.start, 0),
@@ -462,7 +546,7 @@ def _log_row(log: dict[str, object], origin: _Origin) -> LogRow | None:
     if trace_id is None or span_id is None:
         return None
     severity = log.get("severity_number")
-    if not isinstance(severity, int) or isinstance(severity, bool):
+    if not isinstance(severity, int) or isinstance(severity, bool) or severity not in SEVERITY_RANGE:
         severity = SEVERITY_BY_LEVEL.get(_string(log.get("level")).lower(), 0)
     attributes = _typed_attributes(log.get("attributes"))
     resource = _promote(attributes, {})
@@ -471,25 +555,29 @@ def _log_row(log: dict[str, object], origin: _Origin) -> LogRow | None:
         tenant_id=origin.tenancy.tenant_id,
         project_id=origin.tenancy.project_id,
         retention_days=origin.tenancy.retention_days,
-        partition=_log_partition(origin, timestamp),
+        partition=_partition(origin, LogRow.signal),
         timestamp_unix_nano=timestamp,
         observed_timestamp_unix_nano=origin.received_unix_nano,
         service=UNKNOWN_SERVICE,
         environment=resource.get(ENVIRONMENT_RESOURCE, ""),
         severity_number=severity,
         severity_text=severity_text_for(severity),
-        body=_text(log.get("body")),
+        body=truncate_text(_text(log.get("body")), MAX_LOG_BODY_BYTES),
         trace_id=trace_id,
         span_id=span_id,
         scope_name=_string(origin.sdk.get("name")),
         scope_version=_string(origin.sdk.get("version")),
-        attributes=attributes,
+        attributes=_capped({}, attributes),
         resource=resource,
     )
 
 
 def _client_outcomes(report: dict[str, object], origin: _Origin) -> list[ClientOutcome]:
-    """Read the discarded-event counts from a client report.
+    """Read the discarded-event counts from a client report, clamped to sane bounds.
+
+    At most `MAX_OUTCOMES_PER_REPORT` entries are read, each quantity is capped at
+    `MAX_OUTCOME_QUANTITY`, reasons and categories are cut to `MAX_OUTCOME_TEXT_BYTES`, and a
+    timestamp outside the window around arrival is replaced by the arrival time.
 
     Args:
         report: The client report payload.
@@ -498,9 +586,12 @@ def _client_outcomes(report: dict[str, object], origin: _Origin) -> list[ClientO
     Returns:
         One outcome per entry with a positive quantity.
     """
-    timestamp = _nanos(report.get("timestamp")) or origin.received_unix_nano
+    received = origin.received_unix_nano
+    timestamp = _nanos(report.get("timestamp"))
+    if timestamp is None or not received - OUTCOME_PAST_NANOS <= timestamp <= received + OUTCOME_FUTURE_NANOS:
+        timestamp = received
     outcomes: list[ClientOutcome] = []
-    for entry in _list(report.get("discarded_events")):
+    for entry in islice(_list(report.get("discarded_events")), MAX_OUTCOMES_PER_REPORT):
         discarded = _object(entry)
         quantity = discarded.get("quantity")
         if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
@@ -510,20 +601,20 @@ def _client_outcomes(report: dict[str, object], origin: _Origin) -> list[ClientO
                 tenant_id=origin.tenancy.tenant_id,
                 project_id=origin.tenancy.project_id,
                 timestamp_unix_nano=timestamp,
-                reason=_string(discarded.get("reason")),
-                category=_string(discarded.get("category")),
-                quantity=quantity,
+                reason=truncate_text(_string(discarded.get("reason")), MAX_OUTCOME_TEXT_BYTES),
+                category=truncate_text(_string(discarded.get("category")), MAX_OUTCOME_TEXT_BYTES),
+                quantity=min(quantity, MAX_OUTCOME_QUANTITY),
             )
         )
     return outcomes
 
 
-def _log_partition(origin: _Origin, timestamp_unix_nano: int) -> str:
-    """Build the partition key for a log row.
+def _partition(origin: _Origin, signal: Signal) -> str:
+    """Build the partition key for a row, from the envelope's arrival time.
 
     Args:
         origin: What the envelope's rows share.
-        timestamp_unix_nano: The row's timestamp.
+        signal: The row's signal, `logs` or `spans`.
 
     Returns:
         The partition key.
@@ -531,9 +622,43 @@ def _log_partition(origin: _Origin, timestamp_unix_nano: int) -> str:
     return partition_key(
         retention_days=origin.tenancy.retention_days,
         tenant_id=origin.tenancy.tenant_id,
-        signal=LogRow.signal,
-        timestamp_unix_nano=timestamp_unix_nano,
+        signal=signal,
+        timestamp_unix_nano=origin.received_unix_nano,
     )
+
+
+def _event_id_attribute(event: dict[str, object]) -> dict[str, str]:
+    """Carry an event's id as an attribute.
+
+    Args:
+        event: The event or transaction payload.
+
+    Returns:
+        `sentry.event_id`, or empty when the event names none.
+    """
+    event_id = _string(event.get("event_id"))
+    return {"sentry.event_id": event_id} if event_id else {}
+
+
+def _capped(fixed: Mapping[str, str], *sources: Mapping[str, str]) -> dict[str, str]:
+    """Merge attributes under the per-item cap, cutting every value to the value cap.
+
+    Fixed attributes are always kept. Sources fill what room is left, earlier sources
+    winning a repeated key.
+
+    Args:
+        fixed: Attributes the mapping itself sets.
+        *sources: Attributes from the item, in order of precedence.
+
+    Returns:
+        At most `MAX_ATTRIBUTES_PER_ITEM` attributes.
+    """
+    capped = {key: truncate_text(value) for key, value in fixed.items()}
+    for key, value in chain.from_iterable(source.items() for source in sources):
+        if len(capped) >= MAX_ATTRIBUTES_PER_ITEM:
+            break
+        capped.setdefault(key, truncate_text(value))
+    return capped
 
 
 def _event_resource(event: dict[str, object]) -> dict[str, str]:
@@ -545,7 +670,11 @@ def _event_resource(event: dict[str, object]) -> dict[str, str]:
     Returns:
         The resource attributes.
     """
-    return {name: _string(event.get(source)) for source, name in RESOURCE_FIELDS if _string(event.get(source))}
+    return {
+        name: truncate_text(_string(event.get(source)))
+        for source, name in RESOURCE_FIELDS
+        if _string(event.get(source))
+    }
 
 
 def _promote(attributes: dict[str, str], dsc: dict[str, object]) -> dict[str, str]:
@@ -562,7 +691,7 @@ def _promote(attributes: dict[str, str], dsc: dict[str, object]) -> dict[str, st
     for attribute, dsc_key, name in PROMOTED_ATTRIBUTES:
         value = attributes.pop(attribute, "") or _string(dsc.get(dsc_key))
         if value:
-            resource[name] = value
+            resource[name] = truncate_text(value)
     return resource
 
 
@@ -578,7 +707,7 @@ def _kind_for(op: str) -> SpanKind:
     """
     if op == "http.server":
         return "server"
-    if op.startswith(("http.client", "db")):
+    if op in CLIENT_OPS or op.startswith(tuple(f"{family}." for family in CLIENT_OPS)):
         return "client"
     return "internal"
 
@@ -590,17 +719,29 @@ def _tag_attributes(tags: object) -> dict[str, str]:
         tags: The `tags` value.
 
     Returns:
-        The attributes.
+        The attributes of the first `MAX_TAGS_PER_ITEM` tags.
     """
     if isinstance(tags, dict):
-        pairs = [(str(key), value) for key, value in tags.items()]
+        pairs: Iterable[tuple[str, object]] = ((str(key), value) for key, value in tags.items())
     else:
-        pairs = [
+        pairs = (
             (_string(pair[0]), pair[1])
             for pair in _list(tags)
             if isinstance(pair, list) and len(pair) == TAG_PAIR_LENGTH
-        ]
-    return {f"tag.{key}": _text(value) for key, value in pairs if key}
+        )
+    return {f"tag.{key}": _text(value) for key, value in islice(pairs, MAX_TAGS_PER_ITEM) if key}
+
+
+def _text_map(value: object) -> dict[str, str]:
+    """Render a JSON object's values as text.
+
+    Args:
+        value: The object, such as a span's `data`.
+
+    Returns:
+        Each key and its text value, or empty when the value is not an object.
+    """
+    return {key: _text(item) for key, item in _object(value).items()}
 
 
 def _typed_attributes(attributes: object) -> dict[str, str]:

@@ -27,9 +27,6 @@ ENVELOPE_URL: Final = f"/api/{SENTRY_PROJECT}/envelope/"
 OTHER_KEY: Final = "fedcba9876543210fedcba9876543210"
 """A well-formed DSN key the resolver does not know."""
 
-SUPPRESSED: Final = "300:replay;profile;profile_chunk;monitor;trace_metric:project:feature_disabled"
-"""The rate limit header every success carries."""
-
 EXPOSED: Final = "x-sentry-rate-limits, retry-after, x-sentry-error"
 """The response headers browser SDKs must be able to read."""
 
@@ -70,21 +67,33 @@ def _with_dsn(key: str, project: str) -> bytes:
     ("url", "headers", "body"),
     [
         (ENVELOPE_URL, _auth(DSN_KEY), BARE_EVENT),
+        (ENVELOPE_URL, {"X-Sentry-Auth": f"sentry_key={DSN_KEY}, sentry_version=7"}, BARE_EVENT),
+        (ENVELOPE_URL, {"X-Sentry-Auth": f"sentry  sentry_key={DSN_KEY}"}, BARE_EVENT),
         (f"{ENVELOPE_URL}?sentry_key={DSN_KEY}&sentry_version=7", {}, BARE_EVENT),
         (ENVELOPE_URL, {}, _with_dsn(DSN_KEY, str(SENTRY_PROJECT))),
         (f"{ENVELOPE_URL}?sentry_key={DSN_KEY}", _auth(DSN_KEY), _with_dsn(DSN_KEY, str(SENTRY_PROJECT))),
         (f"/api/{SENTRY_PROJECT}/envelope", _auth(DSN_KEY), BARE_EVENT),
+        (ENVELOPE_URL, {}, _with_dsn(DSN_KEY, f"0{SENTRY_PROJECT}")),
     ],
-    ids=["auth-header", "query-string", "envelope-dsn", "all-three-agree", "no-trailing-slash"],
+    ids=[
+        "auth-header",
+        "auth-header-without-scheme",
+        "auth-header-lower-case-scheme",
+        "query-string",
+        "envelope-dsn",
+        "all-three-agree",
+        "no-trailing-slash",
+        "zero-padded-dsn-project",
+    ],
 )
 def test_any_auth_carrier_is_accepted(
     ingest_client: TestClient, sink: InMemoryRecordSink, url: str, headers: dict[str, str], body: bytes
 ) -> None:
-    """The key may travel in the auth header, the query string or the envelope's DSN."""
+    """The key may travel in the auth header, the query string or the envelope's DSN; a success sets no rate limit."""
     response = ingest_client.post(url, content=body, headers=headers)
 
     assert response.status_code == 200
-    assert response.headers["x-sentry-rate-limits"] == SUPPRESSED
+    assert "x-sentry-rate-limits" not in response.headers
     assert len(sink.logs) == 1
 
 
@@ -99,6 +108,8 @@ def test_any_auth_carrier_is_accepted(
         (f"{ENVELOPE_URL}?sentry_key={OTHER_KEY}", _auth(DSN_KEY), BARE_EVENT),
         (ENVELOPE_URL, _auth(DSN_KEY), _with_dsn(OTHER_KEY, str(SENTRY_PROJECT))),
         (ENVELOPE_URL, _auth(DSN_KEY), _with_dsn(DSN_KEY, "9999")),
+        (ENVELOPE_URL, _auth(DSN_KEY), _with_dsn(DSN_KEY, "checkout")),
+        (ENVELOPE_URL, {"X-Sentry-Auth": f"Sentryx sentry_key={DSN_KEY}"}, BARE_EVENT),
     ],
     ids=[
         "no-carrier",
@@ -109,6 +120,8 @@ def test_any_auth_carrier_is_accepted(
         "header-and-query-disagree",
         "header-and-dsn-disagree",
         "dsn-for-another-project",
+        "dsn-project-not-numeric",
+        "unknown-auth-scheme",
     ],
 )
 def test_a_missing_inconsistent_or_foreign_key_is_forbidden(
@@ -147,11 +160,22 @@ def test_a_non_numeric_project_id_is_a_bad_request(ingest_client: TestClient, pr
         b"[]\n",
         b'{}\n{"type":"attachment","length":99}\nshort\n',
         b"{}\n{not an item header}\n{}\n",
+        b'{}\n{"type":"attachment","length":3}\nabc{"type":"event"}\n{"message":"tail"}\n',
+        b'{}\n{"type":"event"}\n{"message":"one"}\n\n{"type":"event"}\n{"message":"two"}\n',
+        b"",
     ],
-    ids=["header-not-json", "header-not-object", "short-payload", "item-header-not-json"],
+    ids=[
+        "header-not-json",
+        "header-not-object",
+        "short-payload",
+        "item-header-not-json",
+        "no-newline-after-length",
+        "blank-line-between-items",
+        "empty-body",
+    ],
 )
 def test_a_malformed_envelope_is_a_bad_request(ingest_client: TestClient, body: bytes) -> None:
-    """An envelope that does not frame is refused before authentication."""
+    """An envelope that does not frame is refused once its key is known."""
     response = ingest_client.post(ENVELOPE_URL, content=body, headers=_auth(DSN_KEY))
 
     assert response.status_code == 400
@@ -161,12 +185,34 @@ def test_a_payload_without_a_trailing_newline_is_read_to_the_end(
     ingest_client: TestClient, sink: InMemoryRecordSink
 ) -> None:
     """The last payload may end at the end of the body, with or without a declared length."""
-    body = b'{}\n{"type":"attachment","length":3}\nabc{"type":"event"}\n{"message":"tail"}'
+    unsized = b'{}\n{"type":"attachment","length":3}\nabc\n{"type":"event"}\n{"message":"tail"}'
+    sized = b'{}\n{"type":"event"}\n{"message":"head"}\n{"type":"event","length":19}\n{"message":"sized"}'
 
-    response = ingest_client.post(ENVELOPE_URL, content=body, headers=_auth(DSN_KEY))
+    first = ingest_client.post(ENVELOPE_URL, content=unsized, headers=_auth(DSN_KEY))
+    second = ingest_client.post(ENVELOPE_URL, content=sized, headers=_auth(DSN_KEY))
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert [row.body for row in sink.logs] == ["tail", "head", "sized"]
+
+
+def test_trailing_newlines_after_the_last_item_are_allowed(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """Blank lines only at the very end of the body are not read as item headers."""
+    response = ingest_client.post(ENVELOPE_URL, content=BARE_EVENT + b"\n\n", headers=_auth(DSN_KEY))
 
     assert response.status_code == 200
-    assert [row.body for row in sink.logs] == ["tail"]
+    assert len(sink.logs) == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "status_code"), [(OTHER_KEY, 403), ("not-a-dsn-key", 403)], ids=["unknown-key", "malformed-key"]
+)
+def test_an_unknown_header_key_is_refused_before_the_body_is_decoded(
+    ingest_client: TestClient, key: str, status_code: int
+) -> None:
+    """A key from the header or query string is resolved first, so a stranger's body is never inflated."""
+    response = ingest_client.post(ENVELOPE_URL, content=b"not gzip", headers={**_auth(key), "Content-Encoding": "gzip"})
+
+    assert response.status_code == status_code
 
 
 def _raw_deflate(data: bytes) -> bytes:
@@ -260,7 +306,9 @@ def test_an_over_quota_key_gets_sentry_rate_limit_headers(
         rate_limit=limit,
     )
 
-    response = ingest_client.post(ENVELOPE_URL, content=BARE_EVENT, headers=_auth(OTHER_KEY))
+    response = ingest_client.post(
+        ENVELOPE_URL, content=b"not gzip", headers={**_auth(OTHER_KEY), "Content-Encoding": "gzip"}
+    )
 
     assert response.status_code == 429
     assert response.headers["retry-after"] == "60"
@@ -346,3 +394,35 @@ def test_other_paths_keep_the_application_cors_policy(restricted_cors_client: Te
     )
 
     assert response.headers.get("access-control-allow-origin") != "*"
+
+
+def _wide_transaction(index: int) -> bytes:
+    """Build a transaction item whose resource is as wide as the caps allow, with 1,000 small child spans.
+
+    Args:
+        index: Distinguishes the transaction's ids.
+
+    Returns:
+        The item header and payload.
+    """
+    trace_id = f"{index + 1:032x}"
+    wide = "w" * 16_384
+    children = ",".join(f'{{"span_id":"{child + 1:016x}","start_timestamp":1796801400}}' for child in range(1_000))
+    payload = (
+        f'{{"release":"{wide}","environment":"{wide}","server_name":"{wide}","start_timestamp":1796801400,'
+        f'"contexts":{{"trace":{{"trace_id":"{trace_id}","span_id":"{index + 1:016x}"}}}},"spans":[{children}]}}'
+    )
+    return b'{"type":"transaction"}\n' + payload.encode() + b"\n"
+
+
+def test_a_wide_resource_repeated_across_many_rows_is_refused_whole_with_413(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Nine transactions sharing a 48 KiB resource over 9,009 rows pass the row byte budget and are refused."""
+    body = b"{}\n" + b"".join(_wide_transaction(index) for index in range(9))
+    assert len(body) < 3 * 1024 * 1024
+
+    response = ingest_client.post(ENVELOPE_URL, content=body, headers=_auth(DSN_KEY))
+
+    assert response.status_code == 413
+    assert sink.spans == []

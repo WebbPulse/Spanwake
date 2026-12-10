@@ -3,6 +3,12 @@
 Requests are routed by path alone: the Python SDK sends `application/x-sentry-envelope` and
 the browser SDK `text/plain`, so the Content-Type is not checked. CORS for this path is
 answered by `SentryCorsMiddleware`, outside the application's own CORS handling.
+
+A key in the auth header or query string is resolved, and its quota checked, before the body
+is read, so an unknown or paused key never costs a decode. A key carried only by the
+envelope's `dsn` can only be read after decoding. Successes carry no rate limit header:
+item types Spanwake does not store are accepted and dropped, as Relay does for a project
+that has those features off.
 """
 
 from __future__ import annotations
@@ -32,7 +38,7 @@ from app.domains.ingest.sentry_envelope import (
     is_dsn_key,
     parse_envelope,
 )
-from app.domains.ingest.sentry_items import MappedEnvelope, map_envelope
+from app.domains.ingest.sentry_items import EnvelopeTooLargeError, MappedEnvelope, map_envelope
 
 router = APIRouter(tags=["sentry"])
 
@@ -48,16 +54,15 @@ RATE_LIMITS_HEADER: Final = "X-Sentry-Rate-Limits"
 ERROR_HEADER: Final = "X-Sentry-Error"
 """The header carrying an error's detail, readable by browser SDKs through CORS."""
 
-UNSUPPORTED_CATEGORIES: Final = "300:replay;profile;profile_chunk;monitor;trace_metric:project:feature_disabled"
-"""Sent on every success, so SDKs stop sending the item types Spanwake drops."""
-
 SINK_RETRY_AFTER_SECONDS: Final = 5
 """The Retry-After sent when the sink is unavailable."""
 
 _RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     status.HTTP_400_BAD_REQUEST: {"description": "The project id, encoding or envelope is malformed."},
     status.HTTP_403_FORBIDDEN: {"description": "The DSN key is missing, unknown, inconsistent or for another project."},
-    status.HTTP_413_CONTENT_TOO_LARGE: {"description": "The body, raw or decoded, is over the cap."},
+    status.HTTP_413_CONTENT_TOO_LARGE: {
+        "description": "The body, raw or decoded, or the rows it maps to, are over the cap."
+    },
     status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "The content encoding is unsupported."},
     status.HTTP_429_TOO_MANY_REQUESTS: {"description": "Over quota; see Retry-After and X-Sentry-Rate-Limits."},
     status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Storage is unavailable; retry after Retry-After."},
@@ -152,12 +157,32 @@ async def _read_envelope(request: Request, limits: IngestLimits) -> Envelope:
         raise SentryError(status.HTTP_400_BAD_REQUEST, str(error)) from error
 
 
-async def _authenticate(request: Request, envelope: Envelope, project: int, resolver: KeyResolver) -> Tenancy:
-    """Resolve the DSN key from whichever carriers hold it, and check it is for this project.
+def _carried_key(request: Request) -> str | None:
+    """Read the DSN key the auth header and query string carry, which must agree.
 
     Args:
         request: The incoming request.
-        envelope: The parsed envelope, whose header may carry a `dsn`.
+
+    Returns:
+        The key, or None when neither carries one.
+
+    Raises:
+        SentryError: A 403 when the two carriers disagree.
+    """
+    try:
+        return agreed_key(
+            auth_header_key(request.headers.get(AUTH_HEADER, "")),
+            request.query_params.get(KEY_PARAMETER) or None,
+        )
+    except AuthMismatchError as error:
+        raise _forbidden(str(error)) from error
+
+
+async def _resolve(key: str | None, project: int, resolver: KeyResolver) -> Tenancy:
+    """Resolve a DSN key and check it is for this project and under quota.
+
+    Args:
+        key: The presented key, or None when no carrier held one.
         project: The project number from the path.
         resolver: The key resolver.
 
@@ -165,23 +190,11 @@ async def _authenticate(request: Request, envelope: Envelope, project: int, reso
         The sender's tenancy.
 
     Raises:
-        SentryError: A 403 when no carrier holds a key, the carriers disagree, or the key is
-            unknown or for another project; a 429 when over quota.
+        SentryError: A 403 when the key is missing, malformed, unknown or for another
+            project; a 429 when over quota.
     """
-    dsn = dsn_reference(envelope.headers)
-    try:
-        key = agreed_key(
-            auth_header_key(request.headers.get(AUTH_HEADER, "")),
-            request.query_params.get(KEY_PARAMETER) or None,
-            dsn.key if dsn is not None else None,
-        )
-    except AuthMismatchError as error:
-        raise _forbidden(str(error)) from error
     if key is None or not is_dsn_key(key):
         detail = "A DSN public key is required."
-        raise _forbidden(detail)
-    if dsn is not None and dsn.project != str(project):
-        detail = "The envelope's DSN is for another project."
         raise _forbidden(detail)
     tenancy = await resolver.resolve(key)
     if tenancy is None or tenancy.sentry_project_id != project:
@@ -198,6 +211,53 @@ async def _authenticate(request: Request, envelope: Envelope, project: int, reso
             },
         )
     return tenancy
+
+
+def _check_dsn(envelope: Envelope, key: str | None, project: int) -> str | None:
+    """Check the envelope's `dsn` agrees with the carried key and the path's project.
+
+    Args:
+        envelope: The parsed envelope.
+        key: The key the auth header or query string carried, or None.
+        project: The project number from the path.
+
+    Returns:
+        The one key the request presents, or None when nothing carries one.
+
+    Raises:
+        SentryError: A 403 when the `dsn` names another key or another project.
+    """
+    dsn = dsn_reference(envelope.headers)
+    if dsn is None:
+        return key
+    try:
+        agreed = agreed_key(key, dsn.key)
+    except AuthMismatchError as error:
+        raise _forbidden(str(error)) from error
+    if dsn.project != project:
+        detail = "The envelope's DSN is for another project."
+        raise _forbidden(detail)
+    return agreed
+
+
+def _map(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) -> MappedEnvelope:
+    """Map the envelope's items to rows under the row byte budget.
+
+    Args:
+        envelope: The parsed envelope.
+        tenancy: Who sent it.
+        received_unix_nano: When it arrived.
+
+    Returns:
+        What the items became.
+
+    Raises:
+        SentryError: A 413 when the rows would carry more bytes than the budget.
+    """
+    try:
+        return map_envelope(envelope, tenancy, received_unix_nano)
+    except EnvelopeTooLargeError as error:
+        raise SentryError(status.HTTP_413_CONTENT_TOO_LARGE, str(error)) from error
 
 
 async def _store(sink: RecordSink, mapped: MappedEnvelope) -> None:
@@ -239,15 +299,18 @@ async def ingest_envelope(
         services: The resolver, sink, caps and clock.
 
     Returns:
-        `{"id": <event_id>}`, or `{}` when the envelope names no event, with the header
-        that stops SDKs sending unsupported categories; or a Relay-style error.
+        `{"id": <event_id>}`, or `{}` when the envelope names no event; or a Relay-style
+        error.
     """
     try:
         project = _project_number(project_id)
+        key = _carried_key(request)
+        tenancy = None if key is None else await _resolve(key, project, services.resolver)
         envelope = await _read_envelope(request, services.limits)
-        tenancy = await _authenticate(request, envelope, project, services.resolver)
-        await _store(services.sink, map_envelope(envelope, tenancy, services.clock()))
+        key = _check_dsn(envelope, key, project)
+        if tenancy is None:
+            tenancy = await _resolve(key, project, services.resolver)
+        await _store(services.sink, _map(envelope, tenancy, services.clock()))
     except SentryError as error:
         return error.render()
-    body = {"id": envelope.event_id} if envelope.event_id else {}
-    return JSONResponse(body, headers={RATE_LIMITS_HEADER: UNSUPPORTED_CATEGORIES})
+    return JSONResponse({"id": envelope.event_id} if envelope.event_id else {})

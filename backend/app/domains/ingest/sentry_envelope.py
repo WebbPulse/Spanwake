@@ -2,7 +2,7 @@
 
 An envelope is a JSON header line followed by items, each a JSON header line and a payload.
 A payload is `length` bytes when the item header says so, and runs to the next newline
-otherwise.
+otherwise. Items are separated by exactly one newline; only the end of the body may be blank.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ if TYPE_CHECKING:
 DSN_KEY_PATTERN: Final = re.compile(r"[0-9a-f]{32}")
 """A DSN public key: 32 lower-case hex characters."""
 
-AUTH_SCHEME: Final = "sentry"
-"""The scheme an `X-Sentry-Auth` header starts with, lower-cased."""
+AUTH_SCHEME_PATTERN: Final = re.compile(r"sentry\s+", re.IGNORECASE)
+"""The optional `Sentry ` scheme an `X-Sentry-Auth` header starts with."""
 
 KEY_PARAMETER: Final = "sentry_key"
 """The parameter naming the DSN public key, in the auth header and the query string."""
@@ -74,11 +74,11 @@ class DsnReference:
 
     Attributes:
         key: The DSN public key.
-        project: The project id segment of the DSN path.
+        project: The DSN's numeric project id, or None when its path does not end in one.
     """
 
     key: str
-    project: str
+    project: int | None
 
 
 def parse_envelope(body: bytes) -> Envelope:
@@ -91,24 +91,18 @@ def parse_envelope(body: bytes) -> Envelope:
         The envelope.
 
     Raises:
-        MalformedEnvelopeError: When a header is not a JSON object or a payload is short.
+        MalformedEnvelopeError: When a header is not a JSON object, a payload is short or is
+            not followed by a newline, or a blank line sits between items.
     """
     header_line, position = _line(body, 0)
     headers = _json_object(header_line)
     items: list[EnvelopeItem] = []
-    while position < len(body):
+    while position < len(body) and body[position:].strip():
         item_line, position = _line(body, position)
-        if not item_line.strip():
-            continue
         item_headers = _json_object(item_line)
         length = item_headers.get("length")
         if isinstance(length, int) and not isinstance(length, bool):
-            end = position + length
-            if length < 0 or end > len(body):
-                message = "An item is shorter than its declared length."
-                raise MalformedEnvelopeError(message)
-            payload = body[position:end]
-            position = end + 1 if body[end : end + 1] == b"\n" else end
+            payload, position = _sized_payload(body, position, length)
         else:
             payload, position = _line(body, position)
         item_type = item_headers.get("type")
@@ -121,6 +115,31 @@ def parse_envelope(body: bytes) -> Envelope:
             )
         )
     return Envelope(headers=headers, items=tuple(items))
+
+
+def _sized_payload(body: bytes, start: int, length: int) -> tuple[bytes, int]:
+    """Read a payload of a declared length, which must end the body or be followed by a newline.
+
+    Args:
+        body: The whole body.
+        start: Where the payload starts.
+        length: The declared length.
+
+    Returns:
+        The payload, and where the next item header starts.
+
+    Raises:
+        MalformedEnvelopeError: When the body is shorter than the length or the payload runs
+            straight into the next item.
+    """
+    end = start + length
+    if length < 0 or end > len(body):
+        message = "An item is shorter than its declared length."
+        raise MalformedEnvelopeError(message)
+    if end < len(body) and body[end : end + 1] != b"\n":
+        message = "An item's payload is longer than its declared length."
+        raise MalformedEnvelopeError(message)
+    return body[start:end], end + 1
 
 
 def _line(body: bytes, start: int) -> tuple[bytes, int]:
@@ -166,14 +185,16 @@ def auth_header_key(header: str) -> str | None:
     """Read `sentry_key` from an `X-Sentry-Auth` header.
 
     Args:
-        header: The header value, such as `Sentry sentry_key=..., sentry_version=7`.
+        header: The header value, such as `Sentry sentry_key=..., sentry_version=7`; the
+            `Sentry` scheme is optional and matched case-insensitively.
 
     Returns:
         The key, or None when the header carries none.
     """
     text = header.strip()
-    if text[: len(AUTH_SCHEME)].lower() == AUTH_SCHEME:
-        text = text[len(AUTH_SCHEME) :]
+    scheme = AUTH_SCHEME_PATTERN.match(text)
+    if scheme is not None:
+        text = text[scheme.end() :]
     for pair in text.split(","):
         name, separator, value = pair.strip().partition("=")
         if separator and name.strip() == KEY_PARAMETER:
@@ -196,7 +217,9 @@ def dsn_reference(headers: Mapping[str, object]) -> DsnReference | None:
     parts = urlsplit(dsn)
     if not parts.username:
         return None
-    return DsnReference(key=parts.username, project=parts.path.rstrip("/").rpartition("/")[2])
+    project = parts.path.rstrip("/").rpartition("/")[2]
+    number = int(project) if project.isascii() and project.isdigit() else None
+    return DsnReference(key=parts.username, project=number)
 
 
 def agreed_key(*carriers: str | None) -> str | None:
