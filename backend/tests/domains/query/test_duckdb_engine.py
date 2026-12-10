@@ -10,16 +10,21 @@ import pytest
 from app.domains.query.compiler import (
     Caller,
     PartitionWindow,
+    compile_error_counts,
     compile_histogram,
+    compile_latency,
     compile_log_search,
     compile_trace,
     to_unix_nano,
 )
 from app.domains.query.filters import (
     AttributeFilter,
+    ErrorCountsRequest,
     HistogramRequest,
+    LatencyRequest,
     LogFilter,
     LogSearchRequest,
+    SpanFilter,
     TimeRange,
     TraceRequest,
 )
@@ -198,6 +203,106 @@ async def test_histogram_counts_per_bucket(store: Store, engine: DuckDBQueryEngi
         {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 2},
         {"bucket_start_unix_nano": to_unix_nano(BASE + timedelta(minutes=10)), "count": 1},
     )
+
+
+async def test_error_counts_per_service_are_exact_and_tenant_scoped(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Error and total span counts per service, most errors first, ignoring other tenants and out-of-range spans."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="a1", name="GET /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=2), span_id="a2", name="GET /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=3), span_id="a3", name="POST /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=4), span_id="a4", name="GET /pay", status="ok"),
+            Span(at=BASE + timedelta(minutes=5), span_id="a5", name="GET /cart", service="cart", status="ok"),
+            Span(at=BASE + timedelta(minutes=6), span_id="a6", name="GET /cart", service="cart", status="unset"),
+            Span(at=BASE + timedelta(minutes=70), span_id="a7", name="GET /cart", service="cart", status="error"),
+        ],
+    )
+    store.spans(
+        TENANT_B,
+        [Span(at=BASE + timedelta(minutes=m), span_id=f"b{m}", name="GET /pay", status="error") for m in range(10)],
+    )
+
+    page = await _run(engine, compile_error_counts(ErrorCountsRequest(time_range=HOUR), caller_a))
+
+    assert page.rows == (
+        {"service": "checkout", "error_count": 3, "span_count": 4},
+        {"service": "cart", "error_count": 0, "span_count": 2},
+    )
+
+
+async def test_error_counts_apply_the_span_filter(store: Store, engine: DuckDBQueryEngine, caller_a: Caller) -> None:
+    """Only spans matching every filter condition are counted."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="a1", name="GET /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=2), span_id="a2", name="POST /pay", status="error"),
+            Span(at=BASE + timedelta(minutes=3), span_id="a3", name="GET /cart", service="cart", status="error"),
+        ],
+    )
+    request = ErrorCountsRequest(time_range=HOUR, filter=SpanFilter(operations=("GET /pay", "GET /cart")))
+
+    page = await _run(engine, compile_error_counts(request, caller_a))
+
+    assert page.rows == (
+        {"service": "cart", "error_count": 1, "span_count": 1},
+        {"service": "checkout", "error_count": 1, "span_count": 1},
+    )
+
+
+async def test_latency_percentiles_per_operation_match_known_answers(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Uniform operations answer exactly; a 1..100 ms spread lands within 1 ms of the true quantiles."""
+    millisecond = 1_000_000
+    store.spans(
+        TENANT_A,
+        [
+            *(
+                Span(
+                    at=BASE + timedelta(seconds=index),
+                    span_id=f"p{index}",
+                    name="POST /pay",
+                    duration_ns=index * millisecond,
+                )
+                for index in range(1, 101)
+            ),
+            *(
+                Span(
+                    at=BASE + timedelta(minutes=10, seconds=index),
+                    span_id=f"c{index}",
+                    name="GET /cart",
+                    service="cart",
+                    duration_ns=2 * millisecond,
+                )
+                for index in range(5)
+            ),
+            Span(at=BASE + timedelta(minutes=20), span_id="h1", name="GET /health", duration_ns=300_000),
+        ],
+    )
+    store.spans(
+        TENANT_B,
+        [Span(at=BASE + timedelta(minutes=1), span_id="b1", name="GET /cart", service="cart", duration_ns=10**12)],
+    )
+
+    page = await _run(engine, compile_latency(LatencyRequest(time_range=HOUR), caller_a))
+
+    assert [(row["service"], row["operation"], row["span_count"]) for row in page.rows] == [
+        ("checkout", "POST /pay", 100),
+        ("cart", "GET /cart", 5),
+        ("checkout", "GET /health", 1),
+    ]
+    spread, uniform, single = page.rows
+    for column, expected in (("p50_ns", 50.5), ("p95_ns", 95.5), ("p99_ns", 99.5)):
+        value = spread[column]
+        assert isinstance(value, int)
+        assert abs(value - expected * millisecond) <= millisecond
+    assert (uniform["p50_ns"], uniform["p95_ns"], uniform["p99_ns"]) == (2 * millisecond,) * 3
+    assert (single["p50_ns"], single["p95_ns"], single["p99_ns"]) == (300_000,) * 3
 
 
 async def test_bytes_scanned_counts_only_the_callers_files(

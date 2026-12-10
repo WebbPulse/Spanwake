@@ -1,4 +1,4 @@
-"""The structured query language a client sends: filters, time ranges and the three query shapes.
+"""The structured query language a client sends: filters, time ranges and the five query shapes.
 
 Nothing here is SQL. Every field is a value the compiler binds as a parameter, or a closed
 choice the compiler maps to a fixed SQL fragment. Attribute keys are also bound, and are held
@@ -42,7 +42,7 @@ DEFAULT_SEARCH_LIMIT: Final = 1_000
 """The row cap a log search uses when the client names none."""
 
 FilterValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
-"""A service or environment name to match exactly."""
+"""A service, environment or operation name to match exactly."""
 
 AttributeKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
 """An attribute or resource key, held to the allowlist pattern."""
@@ -162,3 +162,43 @@ class HistogramRequest(_Model):
     time_range: TimeRange
     filter: LogFilter = LogFilter()
     bucket: BucketWidth = "5m"
+
+
+class SpanFilter(_Model):
+    """Conditions a span must meet, all of them; each list matches any of its values.
+
+    Attributes:
+        services: Service names to keep, or empty for every service.
+        environments: Deployment environments to keep, or empty for every environment.
+        operations: Span names to keep, or empty for every operation.
+        attributes: Attribute comparisons, every one of which must hold.
+    """
+
+    services: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    environments: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    operations: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    attributes: tuple[AttributeFilter, ...] = Field(default=(), max_length=MAX_ATTRIBUTE_FILTERS)
+
+
+class ErrorCountsRequest(_Model):
+    """Counts of error spans and all spans per service over a time range.
+
+    Attributes:
+        time_range: The event time range to count over.
+        filter: The conditions a span must meet.
+    """
+
+    time_range: TimeRange
+    filter: SpanFilter = SpanFilter()
+
+
+class LatencyRequest(_Model):
+    """The p50, p95 and p99 span duration per service and operation over a time range.
+
+    Attributes:
+        time_range: The event time range to measure over.
+        filter: The conditions a span must meet.
+    """
+
+    time_range: TimeRange
+    filter: SpanFilter = SpanFilter()

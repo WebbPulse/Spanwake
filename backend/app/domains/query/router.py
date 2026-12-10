@@ -1,4 +1,4 @@
-"""The query API: start a log search, trace lookup or histogram, then poll it and page its results.
+"""The query API: start a log search, trace lookup, histogram, error count or latency query, then poll and page it.
 
 Every route authenticates a bearer token to one tenant, and every statement it runs is
 compiled pinned to that tenant. A query id belonging to another tenant answers the same 404
@@ -19,7 +19,9 @@ from app.domains.query.compiler import (
     PartitionWindow,
     QueryRejectedError,
     QueryShape,
+    compile_error_counts,
     compile_histogram,
+    compile_latency,
     compile_log_search,
     compile_trace,
 )
@@ -32,7 +34,13 @@ from app.domains.query.dependencies import (
     get_query_registry,
     get_scan_meter,
 )
-from app.domains.query.filters import HistogramRequest, LogSearchRequest, TraceRequest
+from app.domains.query.filters import (
+    ErrorCountsRequest,
+    HistogramRequest,
+    LatencyRequest,
+    LogSearchRequest,
+    TraceRequest,
+)
 from app.domains.query.ports import (
     TERMINAL_STATES,
     CallerResolver,
@@ -168,6 +176,40 @@ class HistogramBucket(BaseModel):
     count: int
 
 
+class ServiceErrorCount(BaseModel):
+    """One service's error spans and all its spans over the range.
+
+    Attributes:
+        service: The emitting service.
+        error_count: The spans whose status is error.
+        span_count: Every span the service emitted that matched.
+    """
+
+    service: str
+    error_count: int
+    span_count: int
+
+
+class OperationLatency(BaseModel):
+    """Approximate duration percentiles for one operation of one service.
+
+    Attributes:
+        service: The emitting service.
+        operation: The span name.
+        span_count: The spans measured.
+        p50_ns: The approximate median duration, in nanoseconds.
+        p95_ns: The approximate 95th percentile duration, in nanoseconds.
+        p99_ns: The approximate 99th percentile duration, in nanoseconds.
+    """
+
+    service: str
+    operation: str
+    span_count: int
+    p50_ns: int
+    p95_ns: int
+    p99_ns: int
+
+
 class LogSearchResults(BaseModel):
     """A page of log search results, newest first.
 
@@ -210,7 +252,38 @@ class HistogramResults(BaseModel):
     next_page_token: str | None = None
 
 
-QueryResults = Annotated[LogSearchResults | TraceResults | HistogramResults, Field(discriminator="shape")]
+class ErrorCountResults(BaseModel):
+    """A page of per-service error counts, most errors first.
+
+    Attributes:
+        shape: Always `error_counts`.
+        items: The services.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["error_counts"] = "error_counts"
+    items: list[ServiceErrorCount]
+    next_page_token: str | None = None
+
+
+class LatencyResults(BaseModel):
+    """A page of per-operation latency percentiles, slowest p99 first.
+
+    Attributes:
+        shape: Always `latency_percentiles`.
+        items: The operations.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["latency_percentiles"] = "latency_percentiles"
+    items: list[OperationLatency]
+    next_page_token: str | None = None
+
+
+AnyResults = LogSearchResults | TraceResults | HistogramResults | ErrorCountResults | LatencyResults
+"""Any results page."""
+
+QueryResults = Annotated[AnyResults, Field(discriminator="shape")]
 """A results page, its model picked by the query shape."""
 
 
@@ -404,9 +477,7 @@ async def _poll(record: QueryRecord, engine: QueryEngine, meter: ScanMeter) -> Q
     return current
 
 
-def _results(
-    shape: QueryShape, rows: Sequence[dict[str, Cell]], next_token: str | None
-) -> LogSearchResults | TraceResults | HistogramResults:
+def _results(shape: QueryShape, rows: Sequence[dict[str, Cell]], next_token: str | None) -> AnyResults:
     """Validate engine rows into the shape's result model.
 
     Args:
@@ -421,6 +492,12 @@ def _results(
         return LogSearchResults(items=[LogEntry.model_validate(row) for row in rows], next_page_token=next_token)
     if shape == "trace":
         return TraceResults(items=[SpanEntry.model_validate(row) for row in rows], next_page_token=next_token)
+    if shape == "error_counts":
+        return ErrorCountResults(
+            items=[ServiceErrorCount.model_validate(row) for row in rows], next_page_token=next_token
+        )
+    if shape == "latency_percentiles":
+        return LatencyResults(items=[OperationLatency.model_validate(row) for row in rows], next_page_token=next_token)
     return HistogramResults(items=[HistogramBucket.model_validate(row) for row in rows], next_page_token=next_token)
 
 
@@ -491,6 +568,50 @@ async def start_histogram(body: HistogramRequest, caller: CurrentCaller, context
     """
     try:
         compiled = compile_histogram(body, caller, dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/errors", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_error_counts(body: ErrorCountsRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a count of error spans and all spans per service over a time range.
+
+    Args:
+        body: The error count.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_error_counts(body, caller, dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/latency", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_latency(body: LatencyRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a p50, p95 and p99 span duration query per service and operation over a time range.
+
+    Args:
+        body: The latency query.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_latency(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
     return await _start(compiled, context.engine, context.registry)
