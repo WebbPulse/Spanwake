@@ -1,0 +1,319 @@
+"""Fixtures for the query domain: Parquet partitions on disk, a DuckDB engine over them, and a client.
+
+Rows are written the way they are stored: each fixture row becomes an ingest `LogRow` or
+`SpanRow`, the Firehose sink maps it onto its stored line, and the line's stored columns are
+written as Parquet under the line's own partition keys, so the query tests fail on any drift
+between what the sink stores and what the compiler reads.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Final
+
+import duckdb
+import pytest
+from fastapi.testclient import TestClient
+
+from app.domains.ingest.firehose import FirehoseLine, log_line, span_line
+from app.domains.ingest.rows import LogRow, SpanRow, SpanStatus, partition_key
+from app.domains.query.compiler import Caller, to_unix_nano
+from app.domains.query.dependencies import (
+    get_caller_resolver,
+    get_clock,
+    get_query_engine,
+    get_query_registry,
+    get_scan_meter,
+)
+from app.domains.query.duckdb_engine import DuckDBQueryEngine
+from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
+from app.wiring import DOMAINS, build_app
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from pathlib import Path
+
+BASE: Final = datetime(2026, 12, 9, 7, 0, tzinfo=UTC)
+"""The moment fixture data is written around."""
+
+TENANT_A: Final = "tenant-a"
+"""The tenant most tests query as."""
+
+TENANT_B: Final = "tenant-b"
+"""Another tenant, whose data must never be returned to `TENANT_A`."""
+
+BEARER_A: Final = "token-a"
+"""`TENANT_A`'s bearer token."""
+
+BEARER_B: Final = "token-b"
+"""`TENANT_B`'s bearer token."""
+
+TRACE_ID: Final = "0af7651916cd43dd8448eb211c80319c"
+"""The trace both tenants have spans under."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Log:
+    """One log row to write.
+
+    Attributes:
+        at: The event time.
+        body: The message.
+        service: The service.
+        environment: The environment.
+        severity_number: The OTel severity number, 0 when unspecified.
+        severity_text: The severity as the source named it.
+        trace_id: The trace id.
+        span_id: The span id.
+        attributes: The record attributes.
+        resource: The resource attributes.
+    """
+
+    at: datetime
+    body: str
+    service: str = "checkout"
+    environment: str = "production"
+    severity_number: int = 9
+    severity_text: str = ""
+    trace_id: str = ""
+    span_id: str = ""
+    attributes: dict[str, str] = field(default_factory=dict)
+    resource: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Span:
+    """One span row to write.
+
+    Attributes:
+        at: The start time.
+        span_id: The span id.
+        name: The operation name.
+        trace_id: The trace id.
+        parent_span_id: The parent span id.
+        duration_ns: The duration.
+        service: The service.
+        status: The status code.
+    """
+
+    at: datetime
+    span_id: str
+    name: str
+    trace_id: str = TRACE_ID
+    parent_span_id: str = ""
+    duration_ns: int = 1_000_000
+    service: str = "checkout"
+    status: SpanStatus = "ok"
+
+
+class Store:
+    """Writes Parquet partitions in the ingest layout under one root."""
+
+    def __init__(self, root: Path) -> None:
+        """Hold the root.
+
+        Args:
+            root: The directory partitions are written under.
+        """
+        self.root = root
+        self._files = 0
+
+    def _write(self, lines: list[FirehoseLine]) -> None:
+        """Write the stored columns of lines as one Parquet file under the first line's partition.
+
+        Args:
+            lines: The sink's lines, all in one partition.
+        """
+        keys = lines[0]["partition"]
+        directory = (
+            self.root / f"ret={keys['ret']}/tenant={keys['tenant']}/signal={keys['signal']}"
+            f"/dt={keys['dt']}/hour={keys['hour']}"
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        self._files += 1
+        stored: list[Mapping[str, object]] = list(lines)
+        rows = [[line[column.name] for column in STORED_COLUMNS] for line in stored]
+        placeholders = ", ".join("?" for _ in STORED_COLUMNS)
+        connection = duckdb.connect()
+        try:
+            connection.execute(f"CREATE TABLE rows ({DUCKDB_TABLE_COLUMNS})")
+            connection.executemany(f"INSERT INTO rows VALUES ({placeholders})", rows)  # noqa: S608
+            connection.table("rows").write_parquet(str(directory / f"part-{self._files}.parquet"))
+        finally:
+            connection.close()
+
+    def logs(self, tenant: str, logs: list[Log], *, arrival: datetime | None = None) -> None:
+        """Write log rows as the sink stores them, partitioned by arrival time.
+
+        Args:
+            tenant: The owning tenant.
+            logs: The rows.
+            arrival: The arrival time, or None for the first row's event time.
+        """
+        partition = partition_key(
+            retention_days=30,
+            tenant_id=tenant,
+            signal="logs",
+            timestamp_unix_nano=to_unix_nano(arrival or logs[0].at),
+        )
+        self._write(
+            [
+                log_line(
+                    LogRow(
+                        tenant_id=tenant,
+                        project_id="project",
+                        retention_days=30,
+                        partition=partition,
+                        timestamp_unix_nano=to_unix_nano(log.at),
+                        observed_timestamp_unix_nano=to_unix_nano(log.at),
+                        service=log.service,
+                        environment=log.environment,
+                        severity_number=log.severity_number,
+                        severity_text=log.severity_text,
+                        body=log.body,
+                        trace_id=log.trace_id,
+                        span_id=log.span_id,
+                        scope_name="",
+                        scope_version="",
+                        attributes=log.attributes,
+                        resource=log.resource,
+                    )
+                )
+                for log in logs
+            ]
+        )
+
+    def spans(self, tenant: str, spans: list[Span], *, arrival: datetime | None = None) -> None:
+        """Write span rows as the sink stores them, partitioned by arrival time.
+
+        Args:
+            tenant: The owning tenant.
+            spans: The rows.
+            arrival: The arrival time, or None for the first row's start time.
+        """
+        partition = partition_key(
+            retention_days=30,
+            tenant_id=tenant,
+            signal="spans",
+            timestamp_unix_nano=to_unix_nano(arrival or spans[0].at),
+        )
+        self._write(
+            [
+                span_line(
+                    SpanRow(
+                        tenant_id=tenant,
+                        project_id="project",
+                        retention_days=30,
+                        partition=partition,
+                        timestamp_unix_nano=to_unix_nano(span.at),
+                        end_timestamp_unix_nano=to_unix_nano(span.at) + span.duration_ns,
+                        duration_ns=span.duration_ns,
+                        service=span.service,
+                        environment="production",
+                        trace_id=span.trace_id,
+                        span_id=span.span_id,
+                        parent_span_id=span.parent_span_id,
+                        trace_state="",
+                        name=span.name,
+                        kind="server",
+                        status=span.status,
+                        status_message="",
+                        scope_name="",
+                        scope_version="",
+                        attributes={},
+                        resource={"service.name": span.service},
+                        events=(),
+                        links=(),
+                    )
+                )
+                for span in spans
+            ]
+        )
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    """Run anyio-marked tests on asyncio only.
+
+    Returns:
+        The backend name.
+    """
+    return "asyncio"
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    """Provide an empty Parquet root.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+
+    Returns:
+        The store.
+    """
+    return Store(tmp_path / "telemetry")
+
+
+@pytest.fixture
+def engine(store: Store) -> DuckDBQueryEngine:
+    """Provide a DuckDB engine over the store.
+
+    Args:
+        store: The Parquet root.
+
+    Returns:
+        The engine.
+    """
+    return DuckDBQueryEngine(str(store.root), threads=2)
+
+
+@pytest.fixture
+def caller_a() -> Caller:
+    """Provide `TENANT_A` as a caller.
+
+    Returns:
+        The caller.
+    """
+    return Caller(tenant_id=TENANT_A)
+
+
+@pytest.fixture
+def meter() -> InMemoryScanMeter:
+    """Provide an empty scan meter.
+
+    Returns:
+        The meter.
+    """
+    return InMemoryScanMeter()
+
+
+@pytest.fixture
+def query_client(aws_credentials: None, engine: DuckDBQueryEngine, meter: InMemoryScanMeter) -> Iterator[TestClient]:
+    """Serve the query domain over the DuckDB engine, with two tenants' tokens and a fixed clock.
+
+    Args:
+        aws_credentials: The package fixture that sets fake credentials and mocks AWS.
+        engine: The engine.
+        meter: The scan meter.
+
+    Yields:
+        A test client.
+    """
+    _ = aws_credentials
+    app = build_app([DOMAINS["query"]])
+    resolver = InMemoryCallerResolver(
+        {
+            BEARER_A: Caller(tenant_id=TENANT_A),
+            BEARER_B: Caller(tenant_id=TENANT_B, max_range=timedelta(hours=1)),
+        }
+    )
+    app.dependency_overrides[get_caller_resolver] = lambda: resolver
+    app.dependency_overrides[get_query_engine] = lambda: engine
+    app.dependency_overrides[get_scan_meter] = lambda: meter
+    registry = InMemoryQueryRegistry()
+    app.dependency_overrides[get_query_registry] = lambda: registry
+    app.dependency_overrides[get_clock] = lambda: lambda: BASE + timedelta(hours=1)
+    with TestClient(app) as client:
+        yield client
