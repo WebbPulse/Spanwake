@@ -113,8 +113,7 @@ class LogEntry(BaseModel):
         timestamp_unix_nano: When the event happened.
         service: The emitting service.
         environment: The deployment environment, or empty.
-        severity_number: The OTel severity number.
-        severity_text: The severity as the source named it.
+        severity: The OTel severity name, such as `WARN`, or the source's own name when it gave no number.
         body: The message.
         trace_id: The correlated trace id, or empty.
         span_id: The correlated span id, or empty.
@@ -125,8 +124,7 @@ class LogEntry(BaseModel):
     timestamp_unix_nano: int
     service: str
     environment: str
-    severity_number: int
-    severity_text: str
+    severity: str
     body: str
     trace_id: str
     span_id: str

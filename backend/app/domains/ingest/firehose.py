@@ -1,6 +1,6 @@
 """The Amazon Data Firehose record sink: ingested rows as newline-delimited JSON, one stream per signal.
 
-Each row becomes one JSON line holding the OBS-7 storage columns, which the stream converts to
+Each row becomes one JSON line holding the stored columns of `app.storage_schema`, which the stream converts to
 Parquet, and a `partition` object its dynamic partitioning reads to build the
 `ret=/tenant=/signal=/dt=/hour=` prefix. Firehose bills every record as at least 5 KB, so lines
 are packed into records close to the 1,000 KiB record limit, and records into PutRecordBatch
@@ -26,7 +26,7 @@ from webbpulse.logging import get_logger
 
 from app.domains.ingest.memory import InMemoryRecordSink
 from app.domains.ingest.ports import SinkUnavailableError
-from app.domains.ingest.rows import LogRow, SpanRow
+from app.domains.ingest.rows import LogRow, SpanRow, severity_text_for
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -55,24 +55,6 @@ BASE_DELAY_SECONDS: Final = 0.1
 
 MAX_DELAY_SECONDS: Final = 1.0
 """The longest backoff before any one retry."""
-
-STORAGE_COLUMNS: Final = (
-    "timestamp",
-    "tenant",
-    "service",
-    "environment",
-    "severity",
-    "body",
-    "trace_id",
-    "span_id",
-    "parent_span_id",
-    "name",
-    "duration_ns",
-    "status",
-    "attributes",
-    "resource",
-)
-"""The stored columns, in the OBS-7 schema's order, shared by the logs and spans tables."""
 
 DROPPED_ATTRIBUTES_KEY: Final = "spanwake.dropped_attributes"
 """The attribute recording how many attributes were dropped to fit a row into one record."""
@@ -103,14 +85,15 @@ class PartitionFields(TypedDict):
 
 
 class StoredRow(TypedDict):
-    """One row as stored, the OBS-7 schema; a column a signal has no value for is empty or null.
+    """One row as stored, in `STORED_COLUMNS` order; a column a signal has no value for is empty or null.
 
     Attributes:
         timestamp: When the event happened or the span started, in Unix nanoseconds.
-        tenant: The owning tenant.
+        tenant_id: The owning tenant, named apart from the `tenant` partition key.
         service: The resource's `service.name`.
         environment: The resource's deployment environment, or empty.
-        severity: The log severity name, empty for spans.
+        severity: The OTel severity name, such as `WARN`, from the severity number; the source's own name when
+            the number is unspecified; empty for spans.
         body: The log message, empty for spans.
         trace_id: The trace id, or empty.
         span_id: The span id, or empty.
@@ -123,7 +106,7 @@ class StoredRow(TypedDict):
     """
 
     timestamp: int
-    tenant: str
+    tenant_id: str
     service: str
     environment: str
     severity: str
@@ -199,10 +182,10 @@ def log_line(row: LogRow) -> FirehoseLine:
     """
     return FirehoseLine(
         timestamp=row.timestamp_unix_nano,
-        tenant=row.tenant_id,
+        tenant_id=row.tenant_id,
         service=row.service,
         environment=row.environment,
-        severity=row.severity_text,
+        severity=severity_text_for(row.severity_number) or row.severity_text,
         body=row.body,
         trace_id=row.trace_id,
         span_id=row.span_id,
@@ -227,7 +210,7 @@ def span_line(row: SpanRow) -> FirehoseLine:
     """
     return FirehoseLine(
         timestamp=row.timestamp_unix_nano,
-        tenant=row.tenant_id,
+        tenant_id=row.tenant_id,
         service=row.service,
         environment=row.environment,
         severity="",

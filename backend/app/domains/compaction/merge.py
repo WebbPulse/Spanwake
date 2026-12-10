@@ -2,7 +2,7 @@
 
 The merge copies every column of every row as stored, matching columns by name, and adds no
 partition columns: the partition stays in the key, exactly as Firehose wrote it. Files that
-carry a `tenant` column are checked against the partition's tenant before anything is written,
+carry the stored tenant column are checked against the partition's tenant before anything is written,
 so a misfiled row can never be folded into another tenant's file.
 """
 
@@ -12,17 +12,16 @@ from typing import TYPE_CHECKING, Final
 
 import duckdb
 
+from app.storage_schema import TENANT_COLUMN
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-TENANT_COLUMN: Final = "tenant"
-"""The stored column naming a row's tenant, from the OBS-7 schema."""
-
 _ROW_COUNT: Final = "SELECT coalesce(sum(num_rows), 0) FROM parquet_file_metadata(?)"
 """Sums the row counts recorded in a file list's footers."""
 
-_FOREIGN_TENANT_ROWS: Final = "SELECT count(*) FROM merged WHERE tenant IS DISTINCT FROM ?"
+_FOREIGN_TENANT_ROWS: Final = f"SELECT count(*) FROM merged WHERE {TENANT_COLUMN} IS DISTINCT FROM ?"  # noqa: S608  # nosec B608
 """Counts the merged rows whose tenant is not the partition's."""
 
 

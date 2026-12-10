@@ -34,10 +34,9 @@ from app.domains.query.filters import (
 START = datetime(2026, 12, 9, 7, 30, tzinfo=UTC)
 END = datetime(2026, 12, 9, 8, 15, tzinfo=UTC)
 CALLER = Caller(tenant_id="tenant-a")
-PIN = "(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND timestamp_unix_nano >= ? AND timestamp_unix_nano < ?)"
+PIN = '(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND "timestamp" >= ? AND "timestamp" < ?)'
 LOG_COLUMNS = (
-    "timestamp_unix_nano, service, environment, severity_number, severity_text, body, trace_id, span_id, "
-    "attributes, resource"
+    '"timestamp" AS timestamp_unix_nano, service, environment, severity, body, trace_id, span_id, attributes, resource'
 )
 
 
@@ -67,7 +66,7 @@ def test_log_search_with_no_filter_is_only_the_pin() -> None:
     compiled = compile_log_search(LogSearchRequest(time_range=_range(), limit=50), CALLER)
 
     assert compiled.sql == (
-        f"SELECT {LOG_COLUMNS} FROM logs WHERE {PIN} ORDER BY timestamp_unix_nano DESC, span_id DESC LIMIT ?"  # noqa: S608
+        f'SELECT {LOG_COLUMNS} FROM logs WHERE {PIN} ORDER BY "timestamp" DESC, span_id DESC LIMIT ?'  # noqa: S608
     )
     assert compiled.parameters == (*_pin_parameters("logs"), 50)
     assert compiled.shape == "log_search"
@@ -75,7 +74,7 @@ def test_log_search_with_no_filter_is_only_the_pin() -> None:
 
 
 def test_log_search_binds_every_filter_value() -> None:
-    """Each filter adds one parenthesised condition, and every value is bound rather than inlined."""
+    """Each filter adds one parenthesised condition, every value bound, and repeated severities once."""
     log_filter = LogFilter(
         services=("checkout", "cart"),
         environments=("production",),
@@ -90,19 +89,17 @@ def test_log_search_binds_every_filter_value() -> None:
 
     assert compiled.sql == (
         f"SELECT {LOG_COLUMNS} FROM logs WHERE {PIN} AND (service = ? OR service = ?) AND (environment = ?) "  # noqa: S608
-        "AND (severity_number BETWEEN ? AND ? OR severity_number BETWEEN ? AND ?) AND (attributes[?] = ?) "
+        "AND (severity = ? OR severity = ?) AND (attributes[?] = ?) "
         "AND (strpos(coalesce(resource[?], ''), ?) > 0) AND (strpos(lower(body), ?) > 0) "
-        "ORDER BY timestamp_unix_nano DESC, span_id DESC LIMIT ?"
+        'ORDER BY "timestamp" DESC, span_id DESC LIMIT ?'
     )
     assert compiled.parameters == (
         *_pin_parameters("logs"),
         "checkout",
         "cart",
         "production",
-        13,
-        16,
-        17,
-        20,
+        "WARN",
+        "ERROR",
         "http.route",
         "/pay",
         "host.name",
@@ -127,9 +124,9 @@ def test_trace_lookup_selects_spans_by_trace_id_oldest_first() -> None:
     compiled = compile_trace(TraceRequest(trace_id=trace_id, time_range=_range()), CALLER, now=END)
 
     assert compiled.sql == (
-        "SELECT timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, parent_span_id, "  # noqa: S608
-        f"name, status, attributes, resource FROM spans WHERE {PIN} AND (trace_id = ?) "
-        "ORDER BY timestamp_unix_nano ASC, span_id ASC LIMIT ?"
+        'SELECT "timestamp" AS timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, '  # noqa: S608
+        f"parent_span_id, name, status, attributes, resource FROM spans WHERE {PIN} AND (trace_id = ?) "
+        'ORDER BY "timestamp" ASC, span_id ASC LIMIT ?'
     )
     assert compiled.parameters == (*_pin_parameters("spans"), trace_id, 10_000)
 
@@ -156,7 +153,7 @@ def test_histogram_buckets_by_bound_width() -> None:
     compiled = compile_histogram(request, CALLER)
 
     assert compiled.sql == (
-        "SELECT timestamp_unix_nano - (timestamp_unix_nano % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608
+        'SELECT "timestamp" - ("timestamp" % ?) AS bucket_start_unix_nano, count(*) AS count '  # noqa: S608
         f"FROM logs WHERE {PIN} AND (service = ?) GROUP BY 1 ORDER BY 1"
     )
     assert compiled.parameters == (60_000_000_000, *_pin_parameters("logs"), "checkout")

@@ -1,15 +1,23 @@
-"""Fixtures for the query domain: Parquet partitions on disk, a DuckDB engine over them, and a client."""
+"""Fixtures for the query domain: Parquet partitions on disk, a DuckDB engine over them, and a client.
+
+Rows are written the way they are stored: each fixture row becomes an ingest `LogRow` or
+`SpanRow`, the Firehose sink maps it onto its stored line, and the line's stored columns are
+written as Parquet under the line's own partition keys, so the query tests fail on any drift
+between what the sink stores and what the compiler reads.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final
 
 import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
+from app.domains.ingest.firehose import FirehoseLine, log_line, span_line
+from app.domains.ingest.rows import LogRow, SpanRow, SpanStatus, partition_key
 from app.domains.query.compiler import Caller, to_unix_nano
 from app.domains.query.dependencies import (
     get_caller_resolver,
@@ -20,10 +28,11 @@ from app.domains.query.dependencies import (
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
 from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
 from app.wiring import DOMAINS, build_app
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
     from pathlib import Path
 
 BASE: Final = datetime(2026, 12, 9, 7, 0, tzinfo=UTC)
@@ -44,20 +53,6 @@ BEARER_B: Final = "token-b"
 TRACE_ID: Final = "0af7651916cd43dd8448eb211c80319c"
 """The trace both tenants have spans under."""
 
-_LOG_SCHEMA: Final = (
-    "timestamp_unix_nano BIGINT, service VARCHAR, environment VARCHAR, severity_number INTEGER, "
-    "severity_text VARCHAR, body VARCHAR, trace_id VARCHAR, span_id VARCHAR, "
-    "attributes MAP(VARCHAR, VARCHAR), resource MAP(VARCHAR, VARCHAR)"
-)
-"""The log columns, as ingest writes them."""
-
-_SPAN_SCHEMA: Final = (
-    "timestamp_unix_nano BIGINT, duration_ns BIGINT, service VARCHAR, environment VARCHAR, trace_id VARCHAR, "
-    "span_id VARCHAR, parent_span_id VARCHAR, name VARCHAR, status VARCHAR, "
-    "attributes MAP(VARCHAR, VARCHAR), resource MAP(VARCHAR, VARCHAR)"
-)
-"""The span columns, as ingest writes them."""
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Log:
@@ -68,8 +63,8 @@ class Log:
         body: The message.
         service: The service.
         environment: The environment.
-        severity_number: The OTel severity number.
-        severity_text: The severity name.
+        severity_number: The OTel severity number, 0 when unspecified.
+        severity_text: The severity as the source named it.
         trace_id: The trace id.
         span_id: The span id.
         attributes: The record attributes.
@@ -81,7 +76,7 @@ class Log:
     service: str = "checkout"
     environment: str = "production"
     severity_number: int = 9
-    severity_text: str = "INFO"
+    severity_text: str = ""
     trace_id: str = ""
     span_id: str = ""
     attributes: dict[str, str] = field(default_factory=dict)
@@ -110,7 +105,7 @@ class Span:
     parent_span_id: str = ""
     duration_ns: int = 1_000_000
     service: str = "checkout"
-    status: str = "ok"
+    status: SpanStatus = "ok"
 
 
 class Store:
@@ -125,81 +120,117 @@ class Store:
         self.root = root
         self._files = 0
 
-    def _write(
-        self, *, tenant: str, signal: Literal["logs", "spans"], arrival: datetime, schema: str, rows: list[list[object]]
-    ) -> None:
-        """Write one Parquet file into the partition for its arrival hour.
+    def _write(self, lines: list[FirehoseLine]) -> None:
+        """Write the stored columns of lines as one Parquet file under the first line's partition.
 
         Args:
-            tenant: The owning tenant.
-            signal: The signal.
-            arrival: The arrival time, which picks the partition.
-            schema: The table schema.
-            rows: The row values in schema order.
+            lines: The sink's lines, all in one partition.
         """
-        directory = self.root / f"ret=30/tenant={tenant}/signal={signal}/dt={arrival:%Y-%m-%d}/hour={arrival:%H}"
+        keys = lines[0]["partition"]
+        directory = (
+            self.root / f"ret={keys['ret']}/tenant={keys['tenant']}/signal={keys['signal']}"
+            f"/dt={keys['dt']}/hour={keys['hour']}"
+        )
         directory.mkdir(parents=True, exist_ok=True)
         self._files += 1
+        stored: list[Mapping[str, object]] = list(lines)
+        rows = [[line[column.name] for column in STORED_COLUMNS] for line in stored]
+        placeholders = ", ".join("?" for _ in STORED_COLUMNS)
         connection = duckdb.connect()
         try:
-            connection.execute(f"CREATE TABLE rows ({schema})")
-            width = len(rows[0])
-            placeholders = ", ".join("?" for _ in range(width))
+            connection.execute(f"CREATE TABLE rows ({DUCKDB_TABLE_COLUMNS})")
             connection.executemany(f"INSERT INTO rows VALUES ({placeholders})", rows)  # noqa: S608
             connection.table("rows").write_parquet(str(directory / f"part-{self._files}.parquet"))
         finally:
             connection.close()
 
     def logs(self, tenant: str, logs: list[Log], *, arrival: datetime | None = None) -> None:
-        """Write log rows, partitioned by arrival time.
+        """Write log rows as the sink stores them, partitioned by arrival time.
 
         Args:
             tenant: The owning tenant.
             logs: The rows.
             arrival: The arrival time, or None for the first row's event time.
         """
-        rows: list[list[object]] = [
+        partition = partition_key(
+            retention_days=30,
+            tenant_id=tenant,
+            signal="logs",
+            timestamp_unix_nano=to_unix_nano(arrival or logs[0].at),
+        )
+        self._write(
             [
-                to_unix_nano(log.at),
-                log.service,
-                log.environment,
-                log.severity_number,
-                log.severity_text,
-                log.body,
-                log.trace_id,
-                log.span_id,
-                log.attributes,
-                log.resource,
+                log_line(
+                    LogRow(
+                        tenant_id=tenant,
+                        project_id="project",
+                        retention_days=30,
+                        partition=partition,
+                        timestamp_unix_nano=to_unix_nano(log.at),
+                        observed_timestamp_unix_nano=to_unix_nano(log.at),
+                        service=log.service,
+                        environment=log.environment,
+                        severity_number=log.severity_number,
+                        severity_text=log.severity_text,
+                        body=log.body,
+                        trace_id=log.trace_id,
+                        span_id=log.span_id,
+                        scope_name="",
+                        scope_version="",
+                        attributes=log.attributes,
+                        resource=log.resource,
+                    )
+                )
+                for log in logs
             ]
-            for log in logs
-        ]
-        self._write(tenant=tenant, signal="logs", arrival=arrival or logs[0].at, schema=_LOG_SCHEMA, rows=rows)
+        )
 
     def spans(self, tenant: str, spans: list[Span], *, arrival: datetime | None = None) -> None:
-        """Write span rows, partitioned by arrival time.
+        """Write span rows as the sink stores them, partitioned by arrival time.
 
         Args:
             tenant: The owning tenant.
             spans: The rows.
             arrival: The arrival time, or None for the first row's start time.
         """
-        rows: list[list[object]] = [
+        partition = partition_key(
+            retention_days=30,
+            tenant_id=tenant,
+            signal="spans",
+            timestamp_unix_nano=to_unix_nano(arrival or spans[0].at),
+        )
+        self._write(
             [
-                to_unix_nano(span.at),
-                span.duration_ns,
-                span.service,
-                "production",
-                span.trace_id,
-                span.span_id,
-                span.parent_span_id,
-                span.name,
-                span.status,
-                {},
-                {"service.name": span.service},
+                span_line(
+                    SpanRow(
+                        tenant_id=tenant,
+                        project_id="project",
+                        retention_days=30,
+                        partition=partition,
+                        timestamp_unix_nano=to_unix_nano(span.at),
+                        end_timestamp_unix_nano=to_unix_nano(span.at) + span.duration_ns,
+                        duration_ns=span.duration_ns,
+                        service=span.service,
+                        environment="production",
+                        trace_id=span.trace_id,
+                        span_id=span.span_id,
+                        parent_span_id=span.parent_span_id,
+                        trace_state="",
+                        name=span.name,
+                        kind="server",
+                        status=span.status,
+                        status_message="",
+                        scope_name="",
+                        scope_version="",
+                        attributes={},
+                        resource={"service.name": span.service},
+                        events=(),
+                        links=(),
+                    )
+                )
+                for span in spans
             ]
-            for span in spans
-        ]
-        self._write(tenant=tenant, signal="spans", arrival=arrival or spans[0].at, schema=_SPAN_SCHEMA, rows=rows)
+        )
 
 
 @pytest.fixture

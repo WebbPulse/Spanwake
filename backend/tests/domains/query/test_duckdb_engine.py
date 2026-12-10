@@ -29,6 +29,7 @@ from app.domains.query.filters import (
     TraceRequest,
 )
 from app.domains.query.ports import InvalidPageTokenError, UnknownExecutionError
+from app.domains.query.router import LogEntry, SpanEntry
 from tests.domains.query.conftest import BASE, TENANT_A, TENANT_B, TRACE_ID, Log, Span
 
 if TYPE_CHECKING:
@@ -115,6 +116,41 @@ async def test_log_search_filters_orders_newest_first_and_reads_maps(
     assert [row["body"] for row in page.rows] == ["payment TIMED OUT again", "Payment timed out"]
     assert page.rows[0]["attributes"] == {"http.route": "/pay"}
     assert page.rows[0]["timestamp_unix_nano"] == to_unix_nano(BASE + timedelta(minutes=2))
+
+
+async def test_severity_filter_matches_the_stored_otel_name_whatever_the_source_called_it(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A WARN filter finds a record its source named `warning`, and returns the stored name."""
+    store.logs(
+        TENANT_A,
+        [
+            Log(at=BASE + timedelta(minutes=1), body="slow", severity_number=13, severity_text="warning"),
+            Log(at=BASE + timedelta(minutes=2), body="fine", severity_number=9, severity_text="information"),
+            Log(at=BASE + timedelta(minutes=3), body="unnumbered", severity_number=0, severity_text="notice"),
+        ],
+    )
+    warn = LogSearchRequest(time_range=HOUR, filter=LogFilter(severities=("WARN",)))
+
+    filtered = await _run(engine, compile_log_search(warn, caller_a))
+    everything = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    assert [(row["body"], row["severity"]) for row in filtered.rows] == [("slow", "WARN")]
+    assert [row["severity"] for row in everything.rows] == ["notice", "INFO", "WARN"]
+
+
+async def test_log_and_span_rows_carry_every_result_column(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Rows read from the stored shape fill every field the API returns, with nothing extra."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="hello")])
+    store.spans(TENANT_A, [Span(at=BASE + timedelta(minutes=1), span_id="a" * 16, name="checkout")])
+
+    logs = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+    spans = await _run(engine, compile_trace(TraceRequest(trace_id=TRACE_ID, time_range=HOUR), caller_a, now=BASE))
+
+    assert set(logs.rows[0]) == set(LogEntry.model_fields)
+    assert set(spans.rows[0]) == set(SpanEntry.model_fields)
 
 
 async def test_events_outside_the_range_are_excluded_even_in_a_scanned_partition(
