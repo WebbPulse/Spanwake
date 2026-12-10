@@ -79,6 +79,17 @@ def _analysis_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _projects_routers() -> Sequence[APIRouter]:
+    """Import and return the projects domain's routers.
+
+    Returns:
+        The projects domain's routers.
+    """
+    from app.domains.projects.router import build_routers  # noqa: PLC0415
+
+    return build_routers()
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -104,6 +115,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="billing",
             title="Spanwake billing",
             load_routers=_billing_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="projects",
+            title="Spanwake projects",
+            load_routers=_projects_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

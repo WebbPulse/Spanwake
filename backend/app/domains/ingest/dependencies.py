@@ -1,8 +1,8 @@
 """FastAPI dependencies for the ingest routes, the seams later tickets swap implementations at.
 
-The resolver is a process-wide in-memory fake that knows no keys, so an unconfigured
-deployment refuses every request rather than accepting data it cannot keep. The sink writes
-to Firehose when the settings name its streams, and keeps rows in memory otherwise.
+The resolver reads the project ingest keys the projects domain mints, so an unknown key is
+refused. The sink writes to Firehose when the settings name its streams, and keeps rows in
+memory otherwise; either way each accepted row is counted against its project's daily quota.
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ from typing import Annotated, Final
 from fastapi import Depends
 
 from app.domains.ingest.firehose import build_record_sink
-from app.domains.ingest.memory import InMemoryKeyResolver
 from app.domains.ingest.ports import KeyResolver, RecordSink  # noqa: TC001
+from app.domains.projects.dependencies import build_key_resolver, get_usage_ledger
+from app.domains.projects.metering import MeteredRecordSink
 from app.settings import get_settings
 
 Clock = Callable[[], int]
@@ -73,9 +74,9 @@ def get_key_resolver() -> KeyResolver:
     """Return the process-wide key resolver.
 
     Returns:
-        An in-memory resolver with no keys, until OBS-9 provides the DynamoDB one.
+        The resolver over the projects domain's ingest keys.
     """
-    return InMemoryKeyResolver()
+    return build_key_resolver()
 
 
 @lru_cache(maxsize=1)
@@ -83,9 +84,10 @@ def get_record_sink() -> RecordSink:
     """Return the process-wide record sink.
 
     Returns:
-        The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory sink.
+        The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory
+        sink, metered against the daily ingest quotas.
     """
-    return build_record_sink(get_settings())
+    return MeteredRecordSink(build_record_sink(get_settings()), get_usage_ledger())
 
 
 def get_limits() -> IngestLimits:

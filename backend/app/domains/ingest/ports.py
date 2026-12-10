@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
     from app.domains.ingest.rows import LogRow, RetentionDays, SpanRow
 
-RateLimitScope = Literal["organization", "key"]
-"""What a rate limit applies to: the whole tenant, or one key."""
+RateLimitScope = Literal["organization", "project", "key"]
+"""What a rate limit applies to: the whole tenant, one project, or one key."""
 
 RateLimitReason = Literal["quota_exceeded", "rate_limited"]
 """Why a request is being turned away."""
@@ -27,7 +27,7 @@ class RateLimit:
 
     Attributes:
         retry_after_seconds: How long the sender should wait before sending again.
-        scope: Whether the tenant's quota or a single key's burst limit was hit.
+        scope: Whether the tenant's quota, a project's quota or a single key's burst limit was hit.
         reason: Why the request is refused.
     """
 
