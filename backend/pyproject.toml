@@ -36,6 +36,7 @@ dev = [
   "pip-audit>=2.9.0",
   "mypy-boto3-dynamodb>=1.40.0",
   "hypothesis>=6.170.36",
+  "boto3-stubs[firehose]>=1.44.0",
 ]
 
 [tool.uv]
