@@ -21,7 +21,7 @@
     "test:run": "vitest run"
   },
   "dependencies": {
-    "@webbpulse/config": "0.14.0",
+    "@webbpulse/config": "0.14.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -33,7 +33,7 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.3.1",
     "@vitest/coverage-v8": "^5.1.2",
-    "@webbpulse/eslint-config": "0.13.0",
+    "@webbpulse/eslint-config": "0.14.0",
     "@webbpulse/tsconfig": "0.13.0",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
