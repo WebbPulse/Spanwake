@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  zip-gate:
-    name: Resolve the zip build
+  deploy-target:
+    name: Resolve the deploy target
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
@@ -30,45 +30,36 @@ jobs:
       contents: read
     outputs:
       environment: ${{ steps.values.outputs.environment }}
-      enabled: ${{ steps.values.outputs.enabled }}
     steps:
-      - name: Resolve the environment values
+      - name: Fail unless the environment names a deploy target
         id: values
         env:
           ENVIRONMENT: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
-          IS_PRODUCTION: ${{ github.ref_name == 'main' }}
-          STAGING_ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}
           ARTIFACT_BUCKET: ${{ vars.LAMBDA_ARTIFACT_BUCKET }}
           DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
         run: |
           set -euo pipefail
-          ENABLED=true
-          if [ "$IS_PRODUCTION" != "true" ] && [ "$STAGING_ENABLED" != "true" ]; then
-            echo "vars.STAGING_DEPLOY_ENABLED is not 'true', so this non production branch builds no zip."
-            ENABLED=false
-          fi
+          MISSING=()
           if [ -z "$ARTIFACT_BUCKET" ]; then
-            echo "::notice::vars.LAMBDA_ARTIFACT_BUCKET is not set on ${ENVIRONMENT}, so no zip is built."
-            ENABLED=false
+            MISSING+=(LAMBDA_ARTIFACT_BUCKET)
           fi
           if [ -z "$DEPLOY_ROLE_ARN" ]; then
-            echo "::notice::vars.AWS_DEPLOY_ROLE_ARN is not set on ${ENVIRONMENT}, so nothing is deployed."
-            ENABLED=false
+            MISSING+=(AWS_DEPLOY_ROLE_ARN)
           fi
-          {
-            echo "environment=${ENVIRONMENT}"
-            echo "enabled=${ENABLED}"
-          } >> "$GITHUB_OUTPUT"
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::No deploy target: ${MISSING[*]} is empty on the ${ENVIRONMENT} environment. Set it there; nothing was deployed."
+            exit 1
+          fi
+          echo "environment=${ENVIRONMENT}" >> "$GITHUB_OUTPUT"
 
   zip:
-    needs: zip-gate
-    if: needs.zip-gate.outputs.enabled == 'true'
+    needs: deploy-target
     permissions:
       contents: read
       id-token: write
     uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@84fd30388f224ceecf8317646ce03856b98f29c2
     with:
-      environment: ${{ needs.zip-gate.outputs.environment }}
+      environment: ${{ needs.deploy-target.outputs.environment }}
       artifact-name: spanwake-api
       source-paths: |
         backend/app
@@ -81,11 +72,10 @@ jobs:
 
   publish-zip:
     name: Publish the zip to the API function
-    needs: [zip-gate, zip]
-    if: needs.zip-gate.outputs.enabled == 'true'
+    needs: [deploy-target, zip]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: ${{ needs.zip-gate.outputs.environment }}
+    environment: ${{ needs.deploy-target.outputs.environment }}
     permissions:
       contents: read
       id-token: write
@@ -98,7 +88,7 @@ jobs:
 
       - name: Publish the zip and move the live alias
         env:
-          FUNCTION_NAME: spanwake-${{ needs.zip-gate.outputs.environment }}-api
+          FUNCTION_NAME: spanwake-${{ needs.deploy-target.outputs.environment }}-api
           ALIAS: live
           BUCKET: ${{ needs.zip.outputs.s3-bucket }}
           KEY: ${{ needs.zip.outputs.s3-key }}
@@ -108,8 +98,7 @@ jobs:
           GET_ERR=$(mktemp)
           if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
             if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$GET_ERR"; then
-              echo "::warning::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip, and the next deploy publishes."
-              exit 0
+              echo "::error::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip this run seeded, then rerun this deploy."
             fi
             cat "$GET_ERR" >&2
             exit 1
@@ -135,7 +124,7 @@ jobs:
 
       - name: Smoke the live alias with GET /health
         env:
-          FUNCTION_NAME: spanwake-${{ needs.zip-gate.outputs.environment }}-api
+          FUNCTION_NAME: spanwake-${{ needs.deploy-target.outputs.environment }}-api
           ALIAS: live
           SMOKE_USER_AGENT: spanwake-deploy-smoke
         run: |
@@ -156,8 +145,7 @@ jobs:
             --cli-binary-format raw-in-base64-out --payload file://event.json \
             --cli-read-timeout 60 response.json > /dev/null 2> "$INVOKE_ERR"; then
             if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$INVOKE_ERR"; then
-              echo "::warning::${FUNCTION_NAME}:${ALIAS} is not provisioned yet, or the deploy role cannot invoke it yet. The smoke is skipped."
-              exit 0
+              echo "::error::${FUNCTION_NAME}:${ALIAS} is not provisioned yet, or the deploy role cannot invoke it yet, so the smoke cannot run."
             fi
             cat "$INVOKE_ERR" >&2
             exit 1
