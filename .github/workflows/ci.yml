@@ -44,7 +44,7 @@ jobs:
   backend:
     name: Backend
     needs: changes
-    if: needs.changes.outputs.backend == 'true' && vars.CI_AWS_ROLE_ARN != ''
+    if: needs.changes.outputs.backend == 'true'
     permissions:
       contents: read
       id-token: write
@@ -72,7 +72,7 @@ jobs:
   frontend:
     name: Frontend
     needs: changes
-    if: needs.changes.outputs.frontend == 'true' && vars.CI_AWS_ROLE_ARN != ''
+    if: needs.changes.outputs.frontend == 'true'
     permissions:
       id-token: write
       contents: read
@@ -136,7 +136,7 @@ jobs:
   e2e-local:
     name: E2E on a local stack
     needs: changes
-    if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true') && vars.CI_AWS_ROLE_ARN != ''
+    if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true')
     permissions:
       contents: read
       id-token: write
