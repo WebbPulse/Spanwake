@@ -1,0 +1,54 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "checkout" } },
+          { "key": "deployment.environment", "value": { "stringValue": "staging" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "opentelemetry.instrumentation.fastapi", "version": "0.60b0" },
+          "spans": [
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "eee19b7ec3c1b174",
+              "traceState": "vendor=1",
+              "name": "POST /checkout",
+              "kind": 2,
+              "startTimeUnixNano": "1796801400000000000",
+              "endTimeUnixNano": "1796801400250000000",
+              "attributes": [{ "key": "http.response.status_code", "value": { "intValue": "500" } }],
+              "events": [
+                {
+                  "timeUnixNano": "1796801400100000000",
+                  "name": "exception",
+                  "attributes": [{ "key": "exception.type", "value": { "stringValue": "CardDeclined" } }]
+                }
+              ],
+              "links": [
+                {
+                  "traceId": "0af7651916cd43dd8448eb211c80319c",
+                  "spanId": "b7ad6b7169203331",
+                  "attributes": [{ "key": "link.reason", "value": { "stringValue": "retry" } }]
+                }
+              ],
+              "status": { "code": "STATUS_CODE_ERROR", "message": "card declined" }
+            },
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "93564f51e1abe1c2",
+              "parentSpanId": "eee19b7ec3c1b174",
+              "name": "SELECT orders",
+              "kind": "SPAN_KIND_CLIENT",
+              "startTimeUnixNano": "1796801400010000000",
+              "endTimeUnixNano": "1796801400030000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

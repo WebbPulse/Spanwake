@@ -1,0 +1,103 @@
+"""FastAPI dependencies for the ingest routes, the seams later tickets swap implementations at.
+
+The defaults are process-wide in-memory fakes. The resolver knows no keys, so an
+unconfigured deployment refuses every request rather than accepting data it cannot keep.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import TYPE_CHECKING, Final
+
+from app.domains.ingest.memory import InMemoryKeyResolver, InMemoryRecordSink
+
+if TYPE_CHECKING:
+    from app.domains.ingest.ports import KeyResolver, RecordSink
+
+Clock = Callable[[], int]
+"""Returns the current time in Unix nanoseconds."""
+
+FUNCTION_URL_MAX_BODY_BYTES: Final = 6_000_000
+"""The Lambda function URL request payload limit."""
+
+MAX_DECODED_BODY_BYTES: Final = 20 * 1024 * 1024
+"""The decoded size past which a body is refused, as a decompression bomb guard."""
+
+MAX_ITEMS_PER_REQUEST: Final = 10_000
+"""The most log records or spans one request may carry before it is refused whole."""
+
+MAX_ATTRIBUTES_PER_ITEM: Final = 128
+"""The most attributes kept on one record, span, event, link or resource; the rest are dropped."""
+
+MAX_ATTRIBUTE_VALUE_BYTES: Final = 16 * 1024
+"""The UTF-8 length past which an attribute value is truncated."""
+
+MAX_LOG_BODY_BYTES: Final = 16 * 1024
+"""The UTF-8 length past which a log body, structured bodies after JSON encoding, is truncated."""
+
+MAX_EVENTS_PER_SPAN: Final = 128
+"""The most events kept on one span; the rest are dropped."""
+
+MAX_LINKS_PER_SPAN: Final = 128
+"""The most links kept on one span; the rest are dropped."""
+
+MAX_ROW_BYTES_PER_REQUEST: Final = 64 * 1024 * 1024
+"""The most attribute and log body bytes the rows of one request may carry before it is refused whole.
+
+A resource's attributes count once for every row under it, since storage writes them on each
+row; this bounds what a small resource repeated across many rows can amplify into.
+"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IngestLimits:
+    """Size caps applied to every ingest request.
+
+    Attributes:
+        max_body_bytes: The most raw bytes accepted.
+        max_decoded_bytes: The most bytes accepted after undoing the content encoding.
+    """
+
+    max_body_bytes: int = FUNCTION_URL_MAX_BODY_BYTES
+    max_decoded_bytes: int = MAX_DECODED_BODY_BYTES
+
+
+@lru_cache(maxsize=1)
+def get_key_resolver() -> KeyResolver:
+    """Return the process-wide key resolver.
+
+    Returns:
+        An in-memory resolver with no keys, until OBS-9 provides the DynamoDB one.
+    """
+    return InMemoryKeyResolver()
+
+
+@lru_cache(maxsize=1)
+def get_record_sink() -> RecordSink:
+    """Return the process-wide record sink.
+
+    Returns:
+        An in-memory sink, until OBS-7 provides the Firehose one.
+    """
+    return InMemoryRecordSink()
+
+
+def get_limits() -> IngestLimits:
+    """Return the size caps for ingest requests.
+
+    Returns:
+        The default caps.
+    """
+    return IngestLimits()
+
+
+def get_clock() -> Clock:
+    """Return the clock that stamps rows arriving without a timestamp.
+
+    Returns:
+        The wall clock in Unix nanoseconds.
+    """
+    return time.time_ns

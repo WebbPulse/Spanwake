@@ -1,0 +1,43 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "checkout" } },
+          { "key": "deployment.environment.name", "value": { "stringValue": "production" } },
+          { "key": "host.cpu.count", "value": { "intValue": "4" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": { "name": "checkout.payments", "version": "2.1.0" },
+          "logRecords": [
+            {
+              "timeUnixNano": "1796801400000000000",
+              "observedTimeUnixNano": "1796801400250000000",
+              "severityNumber": 17,
+              "severityText": "ERROR",
+              "body": { "stringValue": "card declined" },
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "eee19b7ec3c1b174",
+              "attributes": [
+                { "key": "payment.retry", "value": { "boolValue": true } },
+                { "key": "payment.amount", "value": { "doubleValue": 12.5 } },
+                {
+                  "key": "payment.tags",
+                  "value": { "arrayValue": { "values": [{ "stringValue": "visa" }, { "intValue": 3 }] } }
+                }
+              ],
+              "someFutureField": "ignored"
+            },
+            {
+              "observedTimeUnixNano": "1796806799000000000",
+              "severityNumber": "SEVERITY_NUMBER_INFO",
+              "body": { "kvlistValue": { "values": [{ "key": "order", "value": { "stringValue": "A-17" } }] } }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
