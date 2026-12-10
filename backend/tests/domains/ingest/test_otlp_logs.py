@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
-from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue, KeyValueList
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
 
-from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM
+from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM, MAX_LOG_BODY_BYTES
 from app.domains.ingest.rows import LogRow
 from tests.domains.ingest.conftest import INGEST_KEY, RECEIVED_UNIX_NANO, fixture_bytes
 from tests.domains.ingest.otlp_messages import logs_request
@@ -158,6 +158,60 @@ def test_long_attribute_values_are_truncated(ingest_client: TestClient, sink: In
     assert first.resource["huge"] == "r" * MAX_ATTRIBUTE_VALUE_BYTES
     assert first.attributes["fits"] == "f" * 5_000
     assert first.attributes["wide"] == "a" + "\u00e9" * ((MAX_ATTRIBUTE_VALUE_BYTES - 1) // 2)
+
+
+def test_a_resource_is_flattened_once_and_shared_by_every_row_under_it(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Rows under one resource, across scopes, share one resource map rather than each holding a copy."""
+    request = logs_request()
+    resource_logs = request.resource_logs[0]
+    second_scope = resource_logs.scope_logs.add()
+    second_scope.scope.name = "checkout.ledger"
+    second_scope.log_records.append(LogRecord(body=AnyValue(string_value="posted")))
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    first, second, third = sink.logs
+    assert third.scope_name == "checkout.ledger"
+    assert first.resource is second.resource
+    assert first.resource is third.resource
+    assert dict(third.resource) == RESOURCE
+
+
+def test_long_string_bodies_are_truncated_with_a_warning(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """A string body is cut at 16 KiB of UTF-8, and the sender is warned without a rejection."""
+    request = logs_request()
+    request.resource_logs[0].scope_logs[0].log_records[0].body.string_value = "b" * 100_000
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    partial = ExportLogsServiceResponse.FromString(response.content).partial_success
+    assert partial.rejected_log_records == 0
+    assert partial.error_message == "log bodies past 16384 bytes were truncated"
+    assert sink.logs[0].body == "b" * MAX_LOG_BODY_BYTES
+    assert sink.logs[1].body == '{"order":"A-17"}'
+
+
+def test_long_structured_bodies_are_truncated_after_serialising(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """A structured body is JSON-encoded first, then cut at 16 KiB."""
+    request = logs_request()
+    body = request.resource_logs[0].scope_logs[0].log_records[1].body
+    body.CopyFrom(
+        AnyValue(kvlist_value=KeyValueList(values=[KeyValue(key="blob", value=AnyValue(string_value="x" * 50_000))]))
+    )
+
+    response = ingest_client.post("/v1/logs", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert len(sink.logs[1].body.encode()) == MAX_LOG_BODY_BYTES
+    assert sink.logs[1].body.startswith('{"blob":"xxx')
+    partial = ExportLogsServiceResponse.FromString(response.content).partial_success
+    assert partial.error_message == "log bodies past 16384 bytes were truncated"
 
 
 def test_all_zero_ids_are_stored_as_empty(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:

@@ -35,6 +35,22 @@ MAX_ATTRIBUTES_PER_ITEM: Final = 128
 MAX_ATTRIBUTE_VALUE_BYTES: Final = 16 * 1024
 """The UTF-8 length past which an attribute value is truncated."""
 
+MAX_LOG_BODY_BYTES: Final = 16 * 1024
+"""The UTF-8 length past which a log body, structured bodies after JSON encoding, is truncated."""
+
+MAX_EVENTS_PER_SPAN: Final = 128
+"""The most events kept on one span; the rest are dropped."""
+
+MAX_LINKS_PER_SPAN: Final = 128
+"""The most links kept on one span; the rest are dropped."""
+
+MAX_ROW_BYTES_PER_REQUEST: Final = 64 * 1024 * 1024
+"""The most attribute and log body bytes the rows of one request may carry before it is refused whole.
+
+A resource's attributes count once for every row under it, since storage writes them on each
+row; this bounds what a small resource repeated across many rows can amplify into.
+"""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IngestLimits:

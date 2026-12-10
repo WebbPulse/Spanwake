@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 
@@ -110,3 +110,27 @@ def flatten_attributes(attributes: Iterable[KeyValue]) -> dict[str, str]:
         attribute.key: truncate_text(any_value_to_text(attribute.value))
         for attribute in islice(attributes, MAX_ATTRIBUTES_PER_ITEM)
     }
+
+
+def text_bytes(text: str) -> int:
+    """Measure text as stored, in UTF-8 bytes.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Its UTF-8 length.
+    """
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def attribute_bytes(attributes: Mapping[str, str]) -> int:
+    """Measure a flattened attribute map as stored: every key and value in UTF-8 bytes.
+
+    Args:
+        attributes: The flattened attributes.
+
+    Returns:
+        The total UTF-8 length of the keys and values.
+    """
+    return sum(text_bytes(key) + text_bytes(value) for key, value in attributes.items())

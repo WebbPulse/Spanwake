@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import ClassVar, Final, Literal
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 Signal = Literal["logs", "spans"]
 """The storage signal a row lands under, the `signal=` partition segment."""
@@ -84,7 +87,8 @@ class LogRow:
         scope_name: The instrumentation scope that emitted it.
         scope_version: That scope's version.
         attributes: The record attributes, flattened to strings.
-        resource: The resource attributes, flattened to strings.
+        resource: The resource attributes, flattened to strings; one read-only map shared by every row under the
+            resource rather than a copy per row.
     """
 
     signal: ClassVar[Signal] = "logs"
@@ -105,7 +109,7 @@ class LogRow:
     scope_name: str
     scope_version: str
     attributes: dict[str, str]
-    resource: dict[str, str]
+    resource: Mapping[str, str]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -133,7 +137,8 @@ class SpanRow:
         scope_name: The instrumentation scope that emitted it.
         scope_version: That scope's version.
         attributes: The span attributes, flattened to strings.
-        resource: The resource attributes, flattened to strings.
+        resource: The resource attributes, flattened to strings; one read-only map shared by every row under the
+            resource rather than a copy per row.
         events: The events recorded on the span.
         links: The span's links.
     """
@@ -160,7 +165,7 @@ class SpanRow:
     scope_name: str
     scope_version: str
     attributes: dict[str, str]
-    resource: dict[str, str]
+    resource: Mapping[str, str]
     events: tuple[SpanEvent, ...]
     links: tuple[SpanLink, ...]
 

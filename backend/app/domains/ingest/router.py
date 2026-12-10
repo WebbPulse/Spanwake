@@ -206,7 +206,7 @@ async def export_logs(
     except SinkUnavailableError:
         return _sink_unavailable().render(requested or ERROR_WIRE_FORMAT)
     response = ExportLogsServiceResponse()
-    if result.reasons:
+    if result.error_message:
         response.partial_success.rejected_log_records = result.rejected
         response.partial_success.error_message = result.error_message
     return render(response, wire, status.HTTP_200_OK)
@@ -246,7 +246,7 @@ async def export_traces(
     except SinkUnavailableError:
         return _sink_unavailable().render(requested or ERROR_WIRE_FORMAT)
     response = ExportTraceServiceResponse()
-    if result.reasons:
+    if result.error_message:
         response.partial_success.rejected_spans = result.rejected
         response.partial_success.error_message = result.error_message
     return render(response, wire, status.HTTP_200_OK)

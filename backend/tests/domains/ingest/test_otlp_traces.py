@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
+from app.domains.ingest.dependencies import MAX_EVENTS_PER_SPAN, MAX_LINKS_PER_SPAN
 from app.domains.ingest.rows import SpanEvent, SpanLink, SpanRow
 from app.wiring import build_app
 from tests.domains.ingest.conftest import INGEST_KEY, fixture_bytes
@@ -167,6 +168,48 @@ def test_all_zero_parent_and_link_ids_are_stored_as_empty(ingest_client: TestCli
     assert response.status_code == 200
     assert sink.spans[1].parent_span_id == ""
     assert (sink.spans[0].links[0].trace_id, sink.spans[0].links[0].span_id) == ("", "")
+
+
+def test_events_and_links_past_the_cap_are_dropped_and_counted(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Each span keeps its first 128 events and links, and the response counts what was dropped."""
+    request = traces_request()
+    spans = request.resource_spans[0].scope_spans[0].spans
+    for span in spans:
+        span.events.extend(Span.Event(name=f"e{index}") for index in range(200))
+        span.links.extend(
+            Span.Link(trace_id=span.trace_id, span_id=span.span_id, trace_state=str(index)) for index in range(150)
+        )
+
+    response = ingest_client.post("/v1/traces", content=request.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    partial = ExportTraceServiceResponse.FromString(response.content).partial_success
+    assert partial.rejected_spans == 0
+    assert partial.error_message == (
+        "145 span events past 128 per span were dropped; 45 span links past 128 per span were dropped"
+    )
+    first, second = sink.spans
+    assert len(first.events) == len(second.events) == MAX_EVENTS_PER_SPAN
+    assert len(first.links) == len(second.links) == MAX_LINKS_PER_SPAN
+    assert first.events[0].name == "exception"
+    assert second.events[-1].name == f"e{MAX_EVENTS_PER_SPAN - 1}"
+
+
+def test_upper_case_json_ids_are_accepted_and_stored_lower_case(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """OTLP JSON hex ids are case-insensitive, so upper-case ones store the same rows."""
+    body = fixture_bytes("otlp_traces.json")
+    for hex_id in (b"5b8efff798038103d269b633813fc60c", b"eee19b7ec3c1b174", b"0af7651916cd43dd8448eb211c80319c"):
+        body = body.replace(hex_id, hex_id.upper())
+
+    response = ingest_client.post("/v1/traces", content=body, headers=JSON)
+
+    assert response.status_code == 200
+    assert response.json() == {}
+    assert sink.spans == EXPECTED_ROWS
 
 
 def test_rows_are_partitioned_by_arrival_and_keep_their_own_timestamp(

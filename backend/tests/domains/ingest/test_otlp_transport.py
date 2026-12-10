@@ -7,10 +7,16 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from google.rpc import code_pb2, status_pb2
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
 from opentelemetry.proto.logs.v1.logs_pb2 import LogRecord
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
-from app.domains.ingest.dependencies import MAX_ITEMS_PER_REQUEST, IngestLimits
+from app.domains.ingest.dependencies import (
+    MAX_ATTRIBUTE_VALUE_BYTES,
+    MAX_ATTRIBUTES_PER_ITEM,
+    MAX_ITEMS_PER_REQUEST,
+    IngestLimits,
+)
 from app.domains.ingest.ports import RateLimit, Tenancy
 from tests.domains.ingest.conftest import INGEST_KEY
 from tests.domains.ingest.otlp_messages import logs_request, traces_request
@@ -172,7 +178,7 @@ def test_an_unsupported_content_encoding_is_415(ingest_client: TestClient) -> No
         (b'{"resourceLogs": [], "big": ' + b"1" * 5000 + b"}", "application/json", ""),
         (b"[" * DEEP_ARRAY_DEPTH + b"]" * DEEP_ARRAY_DEPTH, "application/json", ""),
         (b'{"a":' * DEEP_OBJECT_DEPTH + b"1" + b"}" * DEEP_OBJECT_DEPTH, "application/json", ""),
-        (_logs_json(f'{{"traceId":"{TRACE_ID.upper()}"}}'), "application/json", ""),
+        (_logs_json(f'{{"traceId":"{TRACE_ID.upper()[:-2]}"}}'), "application/json", ""),
         (_logs_json(f'{{"traceId":"{TRACE_ID[:8]} {TRACE_ID[8:]}"}}'), "application/json", ""),
         (_logs_json(f'{{"traceId":"{TRACE_ID}\\n"}}'), "application/json", ""),
         (_logs_json('{"traceId":"abcd"}'), "application/json", ""),
@@ -189,7 +195,7 @@ def test_an_unsupported_content_encoding_is_415(ingest_client: TestClient) -> No
         "over-long-int",
         "json-too-deep",
         "rewrite-too-deep",
-        "upper-case-id",
+        "short-upper-case-id",
         "whitespace-id",
         "trailing-newline-id",
         "short-trace-id",
@@ -291,3 +297,56 @@ def test_exactly_the_item_cap_is_accepted(ingest_client: TestClient, sink: InMem
 
     assert response.status_code == 200
     assert len(sink.logs) == MAX_ITEMS_PER_REQUEST
+
+
+def _widest_resource() -> list[KeyValue]:
+    """Build the largest resource the per-item caps still keep whole: 128 attributes of 16 KiB.
+
+    Returns:
+        The resource attributes, about 2 MiB.
+    """
+    return [
+        KeyValue(key=f"r{index}", value=AnyValue(string_value="r" * MAX_ATTRIBUTE_VALUE_BYTES))
+        for index in range(MAX_ATTRIBUTES_PER_ITEM)
+    ]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_wide_resource_repeated_across_many_rows_is_refused_whole_with_413(
+    ingest_client: TestClient, sink: InMemoryRecordSink, route: str
+) -> None:
+    """A 2 MiB resource over 10,000 rows would carry 20 GiB of attributes, so the byte budget refuses it."""
+    if route == "/v1/logs":
+        logs = logs_request()
+        logs.resource_logs[0].resource.attributes.extend(_widest_resource())
+        logs.resource_logs[0].scope_logs[0].log_records.extend(LogRecord() for _ in range(MAX_ITEMS_PER_REQUEST - 2))
+        body = logs.SerializeToString()
+    else:
+        traces = traces_request()
+        traces.resource_spans[0].resource.attributes.extend(_widest_resource())
+        template = traces.resource_spans[0].scope_spans[0].spans[1]
+        traces.resource_spans[0].scope_spans[0].spans.extend(
+            Span(trace_id=template.trace_id, span_id=template.span_id, start_time_unix_nano=1)
+            for _ in range(MAX_ITEMS_PER_REQUEST - 2)
+        )
+        body = traces.SerializeToString()
+    assert len(body) < 3 * 1024 * 1024
+
+    response = ingest_client.post(route, content=body, headers=PROTOBUF)
+
+    assert response.status_code == 413
+    assert _status(response.content).code == code_pb2.INVALID_ARGUMENT
+    assert "attribute and body bytes" in _status(response.content).message
+    assert sink.logs == []
+    assert sink.spans == []
+
+
+def test_a_wide_resource_over_few_rows_is_accepted(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """The same 2 MiB resource is within budget when only a handful of rows carry it."""
+    logs = logs_request()
+    logs.resource_logs[0].resource.attributes.extend(_widest_resource())
+
+    response = ingest_client.post("/v1/logs", content=logs.SerializeToString(), headers=PROTOBUF)
+
+    assert response.status_code == 200
+    assert len(sink.logs) == 2
