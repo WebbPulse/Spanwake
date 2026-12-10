@@ -364,7 +364,7 @@ def compile_log_search(
     where, partitions, start, end = _pinned(caller, "logs", request.time_range, window or PartitionWindow())
     _log_filter(where, dialect, request.filter)
     sql = (
-        f"SELECT {_LOG_COLUMNS} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608
+        f"SELECT {_LOG_COLUMNS} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         "ORDER BY timestamp_unix_nano DESC, span_id DESC LIMIT ?"
     )
     return CompiledQuery(
@@ -405,7 +405,7 @@ def compile_trace(
     where, partitions, start, end = _pinned(caller, "spans", time_range, window or PartitionWindow())
     where.add("trace_id = ?", request.trace_id)
     sql = (
-        f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608
+        f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         "ORDER BY timestamp_unix_nano ASC, span_id ASC LIMIT ?"
     )
     return CompiledQuery(
@@ -450,7 +450,7 @@ def compile_histogram(
     _log_filter(where, dialect, request.filter)
     width_nanos = width // timedelta(microseconds=1) * NANOS_PER_MICROSECOND
     sql = (
-        "SELECT timestamp_unix_nano - (timestamp_unix_nano % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608
+        "SELECT timestamp_unix_nano - (timestamp_unix_nano % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608  # nosec B608
         f"FROM logs WHERE {' AND '.join(where.clauses)} GROUP BY 1 ORDER BY 1"
     )
     return CompiledQuery(
