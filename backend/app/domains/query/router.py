@@ -1,0 +1,564 @@
+"""The query API: start a log search, trace lookup or histogram, then poll it and page its results.
+
+Every route authenticates a bearer token to one tenant, and every statement it runs is
+compiled pinned to that tenant. A query id belonging to another tenant answers the same 404
+as an unknown one.
+"""
+
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Annotated, Final, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from pydantic import BaseModel, Field
+
+from app.domains.query.compiler import (
+    Caller,
+    CompiledQuery,
+    PartitionWindow,
+    QueryRejectedError,
+    QueryShape,
+    compile_histogram,
+    compile_log_search,
+    compile_trace,
+)
+from app.domains.query.dependencies import (
+    Clock,
+    get_caller_resolver,
+    get_clock,
+    get_partition_window,
+    get_query_engine,
+    get_query_registry,
+    get_scan_meter,
+)
+from app.domains.query.filters import HistogramRequest, LogSearchRequest, TraceRequest
+from app.domains.query.ports import (
+    TERMINAL_STATES,
+    CallerResolver,
+    Cell,
+    EngineUnavailableError,
+    InvalidPageTokenError,
+    QueryEngine,
+    QueryRecord,
+    QueryRegistry,
+    QueryState,
+    QueryStatus,
+    ScanMeter,
+    UnknownExecutionError,
+)
+
+router = APIRouter(prefix="/v1/query", tags=["query"])
+
+BEARER_SCHEME: Final = "bearer"
+"""The Authorization scheme a query token is sent under, lower-cased."""
+
+QUERY_ID_PATTERN: Final = r"^[0-9a-f]{32}$"
+"""A public query id: 32 lower-case hex characters."""
+
+MAX_PAGE_SIZE: Final = 1_000
+"""The most rows one results page may hold."""
+
+DEFAULT_PAGE_SIZE: Final = 100
+"""The page size used when the client names none."""
+
+QueryId = Annotated[str, Path(pattern=QUERY_ID_PATTERN)]
+"""A query id path parameter."""
+
+
+class QueryAccepted(BaseModel):
+    """A started query.
+
+    Attributes:
+        query_id: The id to poll and page with.
+        shape: The query shape.
+        state: Its state when the response was sent.
+    """
+
+    query_id: str
+    shape: QueryShape
+    state: QueryState
+
+
+class QueryStatusResponse(BaseModel):
+    """A query's state and cost.
+
+    Attributes:
+        query_id: The query id.
+        shape: The query shape.
+        state: Where it is.
+        bytes_scanned: The bytes the engine read or billed.
+        error: Why it failed, when it did.
+    """
+
+    query_id: str
+    shape: QueryShape
+    state: QueryState
+    bytes_scanned: int
+    error: str | None = None
+
+
+class LogEntry(BaseModel):
+    """One log record in search results.
+
+    Attributes:
+        timestamp_unix_nano: When the event happened.
+        service: The emitting service.
+        environment: The deployment environment, or empty.
+        severity_number: The OTel severity number.
+        severity_text: The severity as the source named it.
+        body: The message.
+        trace_id: The correlated trace id, or empty.
+        span_id: The correlated span id, or empty.
+        attributes: The record attributes.
+        resource: The resource attributes.
+    """
+
+    timestamp_unix_nano: int
+    service: str
+    environment: str
+    severity_number: int
+    severity_text: str
+    body: str
+    trace_id: str
+    span_id: str
+    attributes: dict[str, str]
+    resource: dict[str, str]
+
+
+class SpanEntry(BaseModel):
+    """One span of a trace.
+
+    Attributes:
+        timestamp_unix_nano: When the span started.
+        duration_ns: How long it ran.
+        service: The emitting service.
+        environment: The deployment environment, or empty.
+        trace_id: The trace id.
+        span_id: The span id.
+        parent_span_id: The parent span id, or empty for a root.
+        name: The operation name.
+        status: The status code.
+        attributes: The span attributes.
+        resource: The resource attributes.
+    """
+
+    timestamp_unix_nano: int
+    duration_ns: int
+    service: str
+    environment: str
+    trace_id: str
+    span_id: str
+    parent_span_id: str
+    name: str
+    status: str
+    attributes: dict[str, str]
+    resource: dict[str, str]
+
+
+class HistogramBucket(BaseModel):
+    """One histogram bucket; buckets with no matching records are omitted.
+
+    Attributes:
+        bucket_start_unix_nano: The bucket's start.
+        count: The matching records in it.
+    """
+
+    bucket_start_unix_nano: int
+    count: int
+
+
+class LogSearchResults(BaseModel):
+    """A page of log search results, newest first.
+
+    Attributes:
+        shape: Always `log_search`.
+        items: The records.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["log_search"] = "log_search"
+    items: list[LogEntry]
+    next_page_token: str | None = None
+
+
+class TraceResults(BaseModel):
+    """A page of a trace's spans, oldest first.
+
+    Attributes:
+        shape: Always `trace`.
+        items: The spans.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["trace"] = "trace"
+    items: list[SpanEntry]
+    next_page_token: str | None = None
+
+
+class HistogramResults(BaseModel):
+    """A page of histogram buckets, oldest first.
+
+    Attributes:
+        shape: Always `histogram`.
+        items: The buckets.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["histogram"] = "histogram"
+    items: list[HistogramBucket]
+    next_page_token: str | None = None
+
+
+QueryResults = Annotated[LogSearchResults | TraceResults | HistogramResults, Field(discriminator="shape")]
+"""A results page, its model picked by the query shape."""
+
+
+async def current_caller(
+    request: Request,
+    resolver: Annotated[CallerResolver, Depends(get_caller_resolver)],
+) -> Caller:
+    """Authenticate the request's bearer token to a tenant.
+
+    Args:
+        request: The incoming request.
+        resolver: The caller resolver.
+
+    Returns:
+        The caller.
+
+    Raises:
+        HTTPException: 401 when the token is missing or unknown.
+    """
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    caller = await resolver.resolve(token.strip()) if scheme.lower() == BEARER_SCHEME and token.strip() else None
+    if caller is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A valid bearer token is required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return caller
+
+
+CurrentCaller = Annotated[Caller, Depends(current_caller)]
+"""The authenticated caller."""
+
+Engine = Annotated[QueryEngine, Depends(get_query_engine)]
+"""The query engine."""
+
+Registry = Annotated[QueryRegistry, Depends(get_query_registry)]
+"""The query registry."""
+
+Meter = Annotated[ScanMeter, Depends(get_scan_meter)]
+"""The scan meter."""
+
+Window = Annotated[PartitionWindow, Depends(get_partition_window)]
+"""The partition window."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class QueryContext:
+    """The ports every query route works through.
+
+    Attributes:
+        engine: The query engine.
+        registry: The query registry.
+        meter: The scan meter.
+        window: The partition window.
+    """
+
+    engine: QueryEngine
+    registry: QueryRegistry
+    meter: ScanMeter
+    window: PartitionWindow
+
+
+def query_context(engine: Engine, registry: Registry, meter: Meter, window: Window) -> QueryContext:
+    """Gather the query ports into one dependency.
+
+    Args:
+        engine: The query engine.
+        registry: The query registry.
+        meter: The scan meter.
+        window: The partition window.
+
+    Returns:
+        The context.
+    """
+    return QueryContext(engine=engine, registry=registry, meter=meter, window=window)
+
+
+Context = Annotated[QueryContext, Depends(query_context)]
+"""The query ports."""
+
+_REJECTED: Final = {status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "The query exceeds the caller's limits."}}
+"""Documented responses for a rejected query."""
+
+_UNAVAILABLE: Final = {status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "No query engine can take the query."}}
+"""Documented responses for an unavailable engine."""
+
+
+def _rejected(error: QueryRejectedError) -> HTTPException:
+    """Turn a compiler rejection into a 422.
+
+    Args:
+        error: The rejection.
+
+    Returns:
+        The HTTP error.
+    """
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error))
+
+
+def _unavailable() -> HTTPException:
+    """Build the 503 for an engine that cannot take queries.
+
+    Returns:
+        The HTTP error.
+    """
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The query engine is unavailable.")
+
+
+def _not_found() -> HTTPException:
+    """Build the 404 for an unknown query, or one another tenant owns.
+
+    Returns:
+        The HTTP error.
+    """
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such query.")
+
+
+async def _start(compiled: CompiledQuery, engine: QueryEngine, registry: QueryRegistry) -> QueryAccepted:
+    """Start a compiled statement and record who owns it.
+
+    Args:
+        compiled: The statement.
+        engine: The query engine.
+        registry: The query registry.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 503 when the engine cannot take it.
+    """
+    try:
+        execution_id = await engine.start(compiled)
+    except EngineUnavailableError as error:
+        raise _unavailable() from error
+    query_id = uuid.uuid4().hex
+    await registry.register(
+        QueryRecord(query_id=query_id, tenant_id=compiled.tenant_id, shape=compiled.shape, execution_id=execution_id)
+    )
+    return QueryAccepted(query_id=query_id, shape=compiled.shape, state="queued")
+
+
+async def _owned(query_id: str, caller: Caller, registry: QueryRegistry) -> QueryRecord:
+    """Find a query the caller owns.
+
+    Args:
+        query_id: The public query id.
+        caller: The authenticated caller.
+        registry: The query registry.
+
+    Returns:
+        The record.
+
+    Raises:
+        HTTPException: 404 when it is unknown or belongs to another tenant.
+    """
+    record = await registry.get(query_id)
+    if record is None or record.tenant_id != caller.tenant_id:
+        raise _not_found()
+    return record
+
+
+async def _poll(record: QueryRecord, engine: QueryEngine, meter: ScanMeter) -> QueryStatus:
+    """Poll an execution, metering its scan once it has finished.
+
+    Args:
+        record: The owned query.
+        engine: The query engine.
+        meter: The scan meter.
+
+    Returns:
+        The status.
+
+    Raises:
+        HTTPException: 404 when the engine has lost the execution, 503 when it is unavailable.
+    """
+    try:
+        current = await engine.poll(record.execution_id)
+    except UnknownExecutionError as error:
+        raise _not_found() from error
+    except EngineUnavailableError as error:
+        raise _unavailable() from error
+    if current.state in TERMINAL_STATES:
+        await meter.record(
+            tenant_id=record.tenant_id,
+            query_id=record.query_id,
+            shape=record.shape,
+            bytes_scanned=current.bytes_scanned,
+        )
+    return current
+
+
+def _results(
+    shape: QueryShape, rows: Sequence[dict[str, Cell]], next_token: str | None
+) -> LogSearchResults | TraceResults | HistogramResults:
+    """Validate engine rows into the shape's result model.
+
+    Args:
+        shape: The query shape.
+        rows: The engine's rows.
+        next_token: The next page token.
+
+    Returns:
+        The results page.
+    """
+    if shape == "log_search":
+        return LogSearchResults(items=[LogEntry.model_validate(row) for row in rows], next_page_token=next_token)
+    if shape == "trace":
+        return TraceResults(items=[SpanEntry.model_validate(row) for row in rows], next_page_token=next_token)
+    return HistogramResults(items=[HistogramBucket.model_validate(row) for row in rows], next_page_token=next_token)
+
+
+@router.post("/logs", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_log_search(body: LogSearchRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a filtered log search over a time range, newest first.
+
+    Args:
+        body: The search.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the search exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_log_search(body, caller, dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/traces", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_trace_lookup(
+    body: TraceRequest,
+    caller: CurrentCaller,
+    context: Context,
+    clock: Annotated[Clock, Depends(get_clock)],
+) -> QueryAccepted:
+    """Start a lookup of every span in one trace.
+
+    Args:
+        body: The lookup.
+        caller: The authenticated caller.
+        context: The query ports.
+        clock: The clock ending the default lookback.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_trace(body, caller, now=clock(), dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/histograms", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_histogram(body: HistogramRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a count of matching log records per time bucket.
+
+    Args:
+        body: The histogram.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits or holds too many buckets.
+    """
+    try:
+        compiled = compile_histogram(body, caller, dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.get("/{query_id}", responses={status.HTTP_404_NOT_FOUND: {"description": "No such query."}})
+async def query_status(query_id: QueryId, caller: CurrentCaller, context: Context) -> QueryStatusResponse:
+    """Report a query's state and the bytes it scanned.
+
+    Args:
+        query_id: The query id.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The status.
+    """
+    record = await _owned(query_id, caller, context.registry)
+    current = await _poll(record, context.engine, context.meter)
+    return QueryStatusResponse(
+        query_id=query_id,
+        shape=record.shape,
+        state=current.state,
+        bytes_scanned=current.bytes_scanned,
+        error=current.error,
+    )
+
+
+@router.get(
+    "/{query_id}/results",
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "The page token is not valid."},
+        status.HTTP_404_NOT_FOUND: {"description": "No such query."},
+        status.HTTP_409_CONFLICT: {"description": "The query has not succeeded."},
+    },
+)
+async def query_results(
+    query_id: QueryId,
+    caller: CurrentCaller,
+    context: Context,
+    page_token: Annotated[str | None, Query(max_length=1024)] = None,
+    page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+) -> QueryResults:
+    """Read one page of a succeeded query's results.
+
+    Args:
+        query_id: The query id.
+        caller: The authenticated caller.
+        context: The query ports.
+        page_token: The previous page's `next_page_token`, or None for the first page.
+        page_size: The most items to return.
+
+    Returns:
+        The page, its model picked by the query shape.
+
+    Raises:
+        HTTPException: 409 before the query succeeds, 400 for a bad page token.
+    """
+    record = await _owned(query_id, caller, context.registry)
+    current = await _poll(record, context.engine, context.meter)
+    if current.state != "succeeded":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"The query is {current.state}.")
+    try:
+        page = await context.engine.page(record.execution_id, token=page_token, size=page_size)
+    except InvalidPageTokenError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The page token is not valid.") from error
+    except UnknownExecutionError as error:
+        raise _not_found() from error
+    except EngineUnavailableError as error:
+        raise _unavailable() from error
+    return _results(record.shape, page.rows, page.next_token)

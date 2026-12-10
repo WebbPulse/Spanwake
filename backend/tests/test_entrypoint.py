@@ -6,10 +6,20 @@ from app.lambda_api import API, build
 
 
 def test_entrypoint_builds_every_route() -> None:
-    """The deployed build carries the root, health and OTLP ingest routes."""
+    """The deployed build carries the root, health, OTLP ingest and query routes."""
     paths = set(build().openapi()["paths"])
 
-    assert paths == {"/", "/health", "/v1/logs", "/v1/traces"}
+    assert paths == {
+        "/",
+        "/health",
+        "/v1/logs",
+        "/v1/traces",
+        "/v1/query/logs",
+        "/v1/query/traces",
+        "/v1/query/histograms",
+        "/v1/query/{query_id}",
+        "/v1/query/{query_id}/results",
+    }
 
 
 def test_entrypoint_service_name() -> None:
