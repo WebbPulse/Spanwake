@@ -529,7 +529,7 @@ def compile_error_counts(
     where, partitions, start, end = _pinned(caller, "spans", request.time_range, window or PartitionWindow())
     _span_filter(where, dialect, request.filter)
     sql = (
-        f"SELECT service, count_if(status = '{ERROR_STATUS}') AS error_count, count(*) AS span_count "  # noqa: S608
+        f"SELECT service, count_if(status = '{ERROR_STATUS}') AS error_count, count(*) AS span_count "  # noqa: S608  # nosec B608
         f"FROM spans WHERE {' AND '.join(where.clauses)} "
         "GROUP BY service ORDER BY error_count DESC, service ASC LIMIT ?"
     )
@@ -570,7 +570,7 @@ def compile_latency(
         f"{_quantile(dialect, 'duration_ns', quantile)} AS {column}" for quantile, column in LATENCY_QUANTILES
     )
     sql = (
-        f"SELECT service, name AS operation, count(*) AS span_count, {quantiles} "  # noqa: S608
+        f"SELECT service, name AS operation, count(*) AS span_count, {quantiles} "  # noqa: S608  # nosec B608
         f"FROM spans WHERE {' AND '.join(where.clauses)} "
         "GROUP BY service, name ORDER BY p99_ns DESC, service ASC, operation ASC LIMIT ?"
     )
