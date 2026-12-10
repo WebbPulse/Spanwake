@@ -14,7 +14,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/health",
         "/v1/logs",
         "/v1/traces",
-        "/api/{project_id}/envelope/",
+        "/api/{project_id}/envelope",
         "/v1/query/logs",
         "/v1/query/traces",
         "/v1/query/histograms",

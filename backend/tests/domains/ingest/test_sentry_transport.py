@@ -501,3 +501,11 @@ def test_concatenated_gzip_members_and_members_larger_than_a_chunk_decode(
 
     assert response.status_code == 200
     assert [row.body for row in sink.logs] == ["hello", "last"]
+
+
+def test_the_schema_names_the_envelope_route_without_its_trailing_slash() -> None:
+    """The gateway refuses slashed route keys, so only the unslashed form is documented."""
+    paths = build_app([DOMAINS["ingest"]]).openapi()["paths"]
+
+    assert "/api/{project_id}/envelope" in paths
+    assert "/api/{project_id}/envelope/" not in paths

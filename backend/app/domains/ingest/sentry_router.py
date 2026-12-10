@@ -43,8 +43,11 @@ from app.domains.ingest.sentry_items import EnvelopeTooLargeError, MappedEnvelop
 
 router = APIRouter(tags=["sentry"])
 
-ENVELOPE_PATH: Final = "/api/{project_id}/envelope/"
-"""The route Sentry SDKs post envelopes to."""
+ENVELOPE_PATH: Final = "/api/{project_id}/envelope"
+"""The envelope route as the OpenAPI document and the gateway's route keys name it."""
+
+SDK_ENVELOPE_PATH: Final = f"{ENVELOPE_PATH}/"
+"""The slashed form Sentry SDKs post to, served by the same handler but kept out of the schema."""
 
 AUTH_HEADER: Final = "x-sentry-auth"
 """The header Sentry SDKs authenticate with."""
@@ -288,6 +291,7 @@ async def _store(sink: RecordSink, mapped: MappedEnvelope) -> None:
         ) from error
 
 
+@router.post(SDK_ENVELOPE_PATH, include_in_schema=False)
 @router.post(ENVELOPE_PATH, response_class=JSONResponse, responses=_RESPONSES)
 async def ingest_envelope(
     project_id: str,
