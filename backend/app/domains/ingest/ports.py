@@ -45,12 +45,36 @@ class Tenancy:
         project_id: The project the key was issued for.
         retention_days: The tenant's retention tier, which leads the partition key.
         rate_limit: Set when the tenant or key is over its limit, None otherwise.
+        sentry_project_id: The numeric project id the key's Sentry DSN carries, or None
+            when the key is not a DSN key.
     """
 
     tenant_id: str
     project_id: str
     retention_days: RetentionDays
     rate_limit: RateLimit | None = None
+    sentry_project_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ClientOutcome:
+    """A count of items a Sentry SDK dropped before sending, from one client report.
+
+    Attributes:
+        tenant_id: The reporting tenant.
+        project_id: The reporting project.
+        timestamp_unix_nano: When the client reported it, or when it arrived.
+        reason: Why the client dropped them, such as `queue_overflow` or `sample_rate`.
+        category: What was dropped, such as `error` or `transaction`.
+        quantity: How many were dropped.
+    """
+
+    tenant_id: str
+    project_id: str
+    timestamp_unix_nano: int
+    reason: str
+    category: str
+    quantity: int
 
 
 class SinkUnavailableError(Exception):
@@ -94,5 +118,16 @@ class RecordSink(Protocol):
 
         Raises:
             SinkUnavailableError: When the rows could not be accepted.
+        """
+        ...
+
+    async def record_outcomes(self, outcomes: Sequence[ClientOutcome]) -> None:
+        """Count items clients report having dropped.
+
+        Args:
+            outcomes: The counts, one per reason and category.
+
+        Raises:
+            SinkUnavailableError: When the counts could not be accepted.
         """
         ...

@@ -41,8 +41,9 @@ def _ingest_routers() -> Sequence[APIRouter]:
         The ingest domain's routers.
     """
     from app.domains.ingest.router import router  # noqa: PLC0415
+    from app.domains.ingest.sentry_router import router as sentry_router  # noqa: PLC0415
 
-    return [router]
+    return [router, sentry_router]
 
 
 def _query_routers() -> Sequence[APIRouter]:
@@ -92,6 +93,22 @@ def _add_routing_middleware(app: FastAPI, domains: Sequence[composition.Domain])
     app.add_middleware(TrailingSlashMiddleware, router=app.router)
 
 
+def _add_sentry_cors(app: FastAPI, domains: Sequence[composition.Domain]) -> None:
+    """Add the Sentry envelope CORS middleware outermost, where apps serve the ingest domain.
+
+    Outermost, so an envelope preflight from any origin is answered before the
+    application's own CORS middleware can refuse it.
+
+    Args:
+        app: The application being built.
+        domains: The domains it serves.
+    """
+    if any(domain.name == "ingest" for domain in domains):
+        from app.domains.ingest.sentry_cors import SentryCorsMiddleware  # noqa: PLC0415
+
+        app.add_middleware(SentryCorsMiddleware)
+
+
 def build_app(
     domains: Sequence[composition.Domain] | None = None,
     *,
@@ -115,7 +132,7 @@ def build_app(
         settings=resolved,
         title=title,
         service_name="spanwake-api",
-        after_routers=[_add_routing_middleware],
+        after_routers=[_add_routing_middleware, _add_sentry_cors],
         instrument=True,
         version=VERSION,
         redirect_slashes=False,

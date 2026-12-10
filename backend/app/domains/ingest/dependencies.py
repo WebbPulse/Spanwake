@@ -11,14 +11,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final
+from typing import Annotated, Final
+
+from fastapi import Depends
 
 from app.domains.ingest.firehose import build_record_sink
 from app.domains.ingest.memory import InMemoryKeyResolver
+from app.domains.ingest.ports import KeyResolver, RecordSink  # noqa: TC001
 from app.settings import get_settings
-
-if TYPE_CHECKING:
-    from app.domains.ingest.ports import KeyResolver, RecordSink
 
 Clock = Callable[[], int]
 """Returns the current time in Unix nanoseconds."""
@@ -104,3 +104,40 @@ def get_clock() -> Clock:
         The wall clock in Unix nanoseconds.
     """
     return time.time_ns
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IngestServices:
+    """Everything an ingest route needs, resolved from the individual dependencies.
+
+    Attributes:
+        resolver: The key resolver.
+        sink: Where rows and outcomes go.
+        limits: The size caps.
+        clock: The clock for items without a timestamp.
+    """
+
+    resolver: KeyResolver
+    sink: RecordSink
+    limits: IngestLimits
+    clock: Clock
+
+
+def get_services(
+    resolver: Annotated[KeyResolver, Depends(get_key_resolver)],
+    sink: Annotated[RecordSink, Depends(get_record_sink)],
+    limits: Annotated[IngestLimits, Depends(get_limits)],
+    clock: Annotated[Clock, Depends(get_clock)],
+) -> IngestServices:
+    """Bundle the ingest dependencies, each of which tests can still override alone.
+
+    Args:
+        resolver: The key resolver.
+        sink: Where rows and outcomes go.
+        limits: The size caps.
+        clock: The clock for items without a timestamp.
+
+    Returns:
+        The bundle.
+    """
+    return IngestServices(resolver=resolver, sink=sink, limits=limits, clock=clock)

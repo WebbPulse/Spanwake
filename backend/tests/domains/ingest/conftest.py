@@ -30,6 +30,17 @@ RECEIVED_UNIX_NANO: Final = 1_796_810_400_000_000_000
 TENANCY: Final = Tenancy(tenant_id="01TENANT", project_id="01PROJECT", retention_days=90)
 """The tenancy `INGEST_KEY` resolves to."""
 
+DSN_KEY: Final = "0123456789abcdef0123456789abcdef"
+"""The DSN public key the resolver knows."""
+
+SENTRY_PROJECT: Final = 4507
+"""The numeric project id `DSN_KEY`'s DSN carries."""
+
+SENTRY_TENANCY: Final = Tenancy(
+    tenant_id="01TENANT", project_id="01PROJECT", retention_days=90, sentry_project_id=SENTRY_PROJECT
+)
+"""The tenancy `DSN_KEY` resolves to."""
+
 
 def fixture_bytes(name: str) -> bytes:
     """Read a fixture body.
@@ -45,12 +56,12 @@ def fixture_bytes(name: str) -> bytes:
 
 @pytest.fixture
 def resolver() -> InMemoryKeyResolver:
-    """Provide a resolver that knows `INGEST_KEY`.
+    """Provide a resolver that knows `INGEST_KEY` and `DSN_KEY`.
 
     Returns:
         The resolver, which tests may add keys to.
     """
-    return InMemoryKeyResolver({INGEST_KEY: TENANCY})
+    return InMemoryKeyResolver({INGEST_KEY: TENANCY, DSN_KEY: SENTRY_TENANCY})
 
 
 @pytest.fixture
