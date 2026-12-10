@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from mypy_boto3_firehose.client import FirehoseClient
     from mypy_boto3_firehose.type_defs import RecordTypeDef
 
-    from app.domains.ingest.ports import RecordSink
+    from app.domains.ingest.ports import ClientOutcome, RecordSink
     from app.domains.ingest.rows import Signal
     from app.settings import Settings
 
@@ -428,6 +428,24 @@ class FirehoseRecordSink:
             FirehoseDeliveryError: When records are still refused after every retry.
         """
         await self._write(SpanRow.signal, [span_line(row) for row in rows])
+
+    async def record_outcomes(self, outcomes: Sequence[ClientOutcome]) -> None:
+        """Log client outcome counts, which have no delivery stream yet, without calling Firehose.
+
+        Args:
+            outcomes: The counts, one per reason and category.
+        """
+        for outcome in outcomes:
+            logger.info(
+                "Sentry client outcome",
+                extra={
+                    "tenant_id": outcome.tenant_id,
+                    "project_id": outcome.project_id,
+                    "reason": outcome.reason,
+                    "category": outcome.category,
+                    "quantity": outcome.quantity,
+                },
+            )
 
     async def _write(self, signal: Signal, lines: Sequence[FirehoseLine]) -> None:
         """Encode, pack and send lines to one signal's stream.

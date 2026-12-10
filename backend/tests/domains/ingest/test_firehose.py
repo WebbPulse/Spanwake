@@ -29,7 +29,7 @@ from app.domains.ingest.firehose import (
     span_line,
 )
 from app.domains.ingest.memory import InMemoryRecordSink
-from app.domains.ingest.ports import SinkUnavailableError
+from app.domains.ingest.ports import ClientOutcome, SinkUnavailableError
 from app.domains.ingest.rows import LogRow, SpanRow, partition_key
 from app.settings import Settings
 from tests.domains.ingest.conftest import RECEIVED_UNIX_NANO
@@ -381,6 +381,26 @@ def test_no_rows_make_no_call(sink: FirehoseRecordSink) -> None:
     """An empty batch sends nothing; the stubber would refuse an unexpected call."""
     asyncio.run(sink.write_logs([]))
     asyncio.run(sink.write_spans([]))
+
+
+def test_client_outcomes_are_logged_without_a_firehose_call(
+    sink: FirehoseRecordSink, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Outcomes have no stream yet, so each is logged and the stubber sees no call."""
+    outcome = ClientOutcome(
+        tenant_id="01TENANT",
+        project_id="01PROJECT",
+        timestamp_unix_nano=1,
+        reason="invalid",
+        category="log_item",
+        quantity=3,
+    )
+
+    with caplog.at_level("INFO", logger="app.domains.ingest.firehose"):
+        asyncio.run(sink.record_outcomes([outcome]))
+
+    [record] = [record for record in caplog.records if record.getMessage() == "Sentry client outcome"]
+    assert (record.__dict__["category"], record.__dict__["quantity"]) == ("log_item", 3)
 
 
 def test_only_refused_records_are_retried(
