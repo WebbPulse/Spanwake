@@ -4,10 +4,12 @@
 `span` items (v2 containers, or v1 single spans in the transaction-child shape) and `log`
 items map field for field, and `client_report` becomes outcome counts. Every other item type
 is accepted and dropped. Items are untrusted JSON, so every field is narrowed before use and
-an item that cannot be stored is counted as rejected.
+an item that cannot be stored is counted as rejected, and recorded as an `invalid` outcome in
+its Sentry data category. A `log` entry needs a trace id, as Sentry's log protocol requires.
 
 The OTLP caps apply to every row: attributes per item, value and body lengths, and the row
-byte budget per request, which counts each row's resource. A transaction's tags and event id
+byte budget per request, which counts each row's resource, and at most
+`MAX_ITEMS_PER_REQUEST` rows and rejected entries per envelope. A transaction's tags and event id
 go on its root span only, and it keeps at most `MAX_SPANS_PER_TRANSACTION` children, so one
 small item cannot multiply into many large rows. Rows are partitioned by arrival time.
 """
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -23,7 +26,12 @@ from itertools import chain, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
-from app.domains.ingest.dependencies import MAX_ATTRIBUTES_PER_ITEM, MAX_LOG_BODY_BYTES, MAX_ROW_BYTES_PER_REQUEST
+from app.domains.ingest.dependencies import (
+    MAX_ATTRIBUTES_PER_ITEM,
+    MAX_ITEMS_PER_REQUEST,
+    MAX_LOG_BODY_BYTES,
+    MAX_ROW_BYTES_PER_REQUEST,
+)
 from app.domains.ingest.otlp import UNKNOWN_SERVICE
 from app.domains.ingest.ports import ClientOutcome
 from app.domains.ingest.rows import (
@@ -125,8 +133,23 @@ LATEST_NANOS: Final = int((datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC) - EPOC
 """The last timestamp a Sentry item may claim."""
 
 
+REJECTED_REASON: Final = "invalid"
+"""The outcome reason recorded for entries that could not be stored, as Relay names it."""
+
+CATEGORY_BY_ITEM_TYPE: Final = MappingProxyType(
+    {
+        "event": "error",
+        "transaction": "transaction",
+        "span": "span",
+        "log": "log_item",
+        "client_report": "internal",
+    }
+)
+"""The Sentry data category an unparseable item of each stored type is counted in."""
+
+
 class EnvelopeTooLargeError(Exception):
-    """The envelope's rows would carry more bytes than the per-request row byte budget."""
+    """The envelope's rows would carry more bytes than the row byte budget, or be too many."""
 
 
 @dataclass(slots=True)
@@ -136,16 +159,49 @@ class MappedEnvelope:
     Attributes:
         logs: Log rows from `event` and `log` items.
         spans: Span rows from `transaction` and `span` items.
-        outcomes: Counts from `client_report` items.
-        rejected: Items or entries that could not be stored.
+        outcomes: Counts from `client_report` items, then the rejected entries.
+        rejections: How many items or entries could not be stored, by Sentry data category.
+        entries: The rows and rejected entries counted so far.
         row_bytes: The attribute, resource and body bytes the rows carry so far.
     """
 
     logs: list[LogRow] = field(default_factory=list[LogRow])
     spans: list[SpanRow] = field(default_factory=list[SpanRow])
     outcomes: list[ClientOutcome] = field(default_factory=list[ClientOutcome])
-    rejected: int = 0
+    rejections: Counter[str] = field(default_factory=Counter[str])
+    entries: int = 0
     row_bytes: int = 0
+
+    @property
+    def rejected(self) -> int:
+        """How many items or entries could not be stored, in every category."""
+        return self.rejections.total()
+
+    def count_entry(self) -> None:
+        """Count one row or rejected entry against the per-envelope cap.
+
+        Raises:
+            EnvelopeTooLargeError: When the envelope holds more than `MAX_ITEMS_PER_REQUEST`.
+        """
+        self.entries += 1
+        if self.entries > MAX_ITEMS_PER_REQUEST:
+            message = (
+                f"The envelope carries more than {MAX_ITEMS_PER_REQUEST} logs, spans and events; "
+                "send fewer per envelope."
+            )
+            raise EnvelopeTooLargeError(message)
+
+    def reject(self, category: str) -> None:
+        """Count one item or entry that cannot be stored.
+
+        Args:
+            category: The Sentry data category it belongs to.
+
+        Raises:
+            EnvelopeTooLargeError: When the envelope holds more than `MAX_ITEMS_PER_REQUEST`.
+        """
+        self.count_entry()
+        self.rejections[category] += 1
 
     def charge(self, attributes: Mapping[str, str], resource: Mapping[str, str], body: str = "") -> None:
         """Count one row's stored bytes against the per-request budget.
@@ -226,10 +282,12 @@ def map_envelope(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) 
         received_unix_nano: When it arrived.
 
     Returns:
-        The rows and outcomes, and how many entries were rejected.
+        The rows, the client report outcomes followed by one `invalid` outcome per category
+        with rejected entries, and how many entries were rejected.
 
     Raises:
-        EnvelopeTooLargeError: When the rows would carry more than the row byte budget.
+        EnvelopeTooLargeError: When the rows would carry more than the row byte budget, or the
+            rows and rejected entries number more than `MAX_ITEMS_PER_REQUEST`.
     """
     origin = _Origin(
         tenancy=tenancy,
@@ -240,6 +298,17 @@ def map_envelope(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) 
     result = MappedEnvelope()
     for item in envelope.items:
         _map_item(item, origin, result)
+    result.outcomes.extend(
+        ClientOutcome(
+            tenant_id=tenancy.tenant_id,
+            project_id=tenancy.project_id,
+            timestamp_unix_nano=received_unix_nano,
+            reason=REJECTED_REASON,
+            category=category,
+            quantity=quantity,
+        )
+        for category, quantity in result.rejections.items()
+    )
     return result
 
 
@@ -250,40 +319,49 @@ def _map_item(item: EnvelopeItem, origin: _Origin, result: MappedEnvelope) -> No
         item: The envelope item.
         origin: What the envelope's rows share.
         result: Where rows, outcomes and rejections go.
+
+    Raises:
+        EnvelopeTooLargeError: When the envelope passes its row or row byte cap.
     """
-    if item.type not in {"event", "transaction", "span", "log", "client_report"}:
+    category = CATEGORY_BY_ITEM_TYPE.get(item.type)
+    if category is None:
         return
     payload = _load(item.payload)
     if payload is None:
-        result.rejected += 1
+        result.reject(category)
         return
     match item.type:
         case "event":
-            _append_log(result, _event_row(payload, origin))
+            _append_log(result, _event_row(payload, origin), category)
         case "transaction":
             _transaction_rows(payload, origin, result)
         case "span" if item.content_type == SPAN_V2_CONTENT_TYPE:
             for entry in _entries(payload):
-                _append_span(result, _span_v2_fields(entry, origin), origin)
+                _append_span(result, _span_v2_fields(entry, origin), origin, category)
         case "span":
-            _append_span(result, _span_v1_fields(payload, origin), origin)
+            _append_span(result, _span_v1_fields(payload, origin), origin, category)
         case "log":
             for entry in _entries(payload):
-                _append_log(result, _log_row(entry, origin))
+                _append_log(result, _log_row(entry, origin), category)
         case _:
             result.outcomes.extend(_client_outcomes(payload, origin))
 
 
-def _append_log(result: MappedEnvelope, row: LogRow | None) -> None:
+def _append_log(result: MappedEnvelope, row: LogRow | None, category: str) -> None:
     """Keep a log row, or count it as rejected.
 
     Args:
         result: Where the row or rejection goes.
         row: The row, or None for an entry that cannot be stored.
+        category: The Sentry data category a rejection is counted in.
+
+    Raises:
+        EnvelopeTooLargeError: When the envelope passes its row or row byte cap.
     """
     if row is None:
-        result.rejected += 1
+        result.reject(category)
     else:
+        result.count_entry()
         result.charge(row.attributes, row.resource, row.body)
         result.logs.append(row)
 
@@ -369,6 +447,9 @@ def _transaction_rows(event: dict[str, object], origin: _Origin, result: MappedE
         event: The transaction payload.
         origin: What the envelope's rows share.
         result: Where the spans and rejections go.
+
+    Raises:
+        EnvelopeTooLargeError: When the envelope passes its row or row byte cap.
     """
     trace = _object(_object(event.get("contexts")).get("trace"))
     resource = MappingProxyType(_event_resource(event))
@@ -384,11 +465,17 @@ def _transaction_rows(event: dict[str, object], origin: _Origin, result: MappedE
         result,
         _legacy_span_fields(root, _event_id_attribute(event), _text_map(trace.get("data")), resource, scope),
         origin,
+        CATEGORY_BY_ITEM_TYPE["transaction"],
     )
     for entry in islice(_list(event.get("spans")), MAX_SPANS_PER_TRANSACTION):
         child = _object(entry)
         child.setdefault("trace_id", trace.get("trace_id"))
-        _append_span(result, _legacy_span_fields(child, {}, _text_map(child.get("data")), resource, scope), origin)
+        _append_span(
+            result,
+            _legacy_span_fields(child, {}, _text_map(child.get("data")), resource, scope),
+            origin,
+            CATEGORY_BY_ITEM_TYPE["span"],
+        )
 
 
 def _span_v1_fields(span: dict[str, object], origin: _Origin) -> _SpanFields | None:
@@ -490,17 +577,22 @@ def _span_v2_fields(span: dict[str, object], origin: _Origin) -> _SpanFields | N
     )
 
 
-def _append_span(result: MappedEnvelope, fields: _SpanFields | None, origin: _Origin) -> None:
+def _append_span(result: MappedEnvelope, fields: _SpanFields | None, origin: _Origin, category: str) -> None:
     """Build a span row from narrowed fields, or count the span as rejected.
 
     Args:
         result: Where the row or rejection goes.
         fields: The narrowed fields, or None for a span that cannot be stored.
         origin: What the envelope's rows share.
+        category: The Sentry data category a rejection is counted in.
+
+    Raises:
+        EnvelopeTooLargeError: When the envelope passes its row or row byte cap.
     """
     if fields is None:
-        result.rejected += 1
+        result.reject(category)
         return
+    result.count_entry()
     result.charge(fields.attributes, fields.resource)
     result.spans.append(
         SpanRow(
@@ -539,11 +631,11 @@ def _log_row(log: dict[str, object], origin: _Origin) -> LogRow | None:
         origin: What the envelope's rows share.
 
     Returns:
-        The row, or None when its ids are malformed.
+        The row, or None when its trace id is missing or either id is malformed.
     """
     trace_id = _hex_id(log.get("trace_id"), TRACE_ID_HEX)
     span_id = _hex_id(log.get("span_id"), SPAN_ID_HEX)
-    if trace_id is None or span_id is None:
+    if not trace_id or span_id is None:
         return None
     severity = log.get("severity_number")
     if not isinstance(severity, int) or isinstance(severity, bool) or severity not in SEVERITY_RANGE:
@@ -781,11 +873,11 @@ def _load(payload: bytes) -> dict[str, object] | None:
         payload: The raw payload.
 
     Returns:
-        The object, or None when the payload is not a JSON object.
+        The object, or None when the payload is not a JSON object or nests too deeply to parse.
     """
     try:
         value: object = json.loads(payload)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     return _object(value) if isinstance(value, dict) else None
 

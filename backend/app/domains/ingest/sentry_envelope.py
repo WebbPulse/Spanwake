@@ -2,7 +2,8 @@
 
 An envelope is a JSON header line followed by items, each a JSON header line and a payload.
 A payload is `length` bytes when the item header says so, and runs to the next newline
-otherwise. Items are separated by exactly one newline; only the end of the body may be blank.
+otherwise. Items are separated by exactly one newline; only the end of the body may be blank. Parsing
+is linear in the body and reads at most `MAX_ENVELOPE_ITEMS` items.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
+
+from app.domains.ingest.dependencies import MAX_ITEMS_PER_REQUEST
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -25,9 +28,16 @@ AUTH_SCHEME_PATTERN: Final = re.compile(r"sentry\s+", re.IGNORECASE)
 KEY_PARAMETER: Final = "sentry_key"
 """The parameter naming the DSN public key, in the auth header and the query string."""
 
+MAX_ENVELOPE_ITEMS: Final = MAX_ITEMS_PER_REQUEST
+"""The most items one envelope may carry before it is refused whole."""
+
 
 class MalformedEnvelopeError(Exception):
     """The body is not a well-formed envelope."""
+
+
+class TooManyItemsError(Exception):
+    """The envelope carries more than `MAX_ENVELOPE_ITEMS` items."""
 
 
 class AuthMismatchError(Exception):
@@ -93,11 +103,16 @@ def parse_envelope(body: bytes) -> Envelope:
     Raises:
         MalformedEnvelopeError: When a header is not a JSON object, a payload is short or is
             not followed by a newline, or a blank line sits between items.
+        TooManyItemsError: When the envelope carries more than `MAX_ENVELOPE_ITEMS` items.
     """
     header_line, position = _line(body, 0)
     headers = _json_object(header_line)
     items: list[EnvelopeItem] = []
-    while position < len(body) and body[position:].strip():
+    content_end = len(body.rstrip())
+    while position < content_end:
+        if len(items) == MAX_ENVELOPE_ITEMS:
+            message = f"The envelope carries more than {MAX_ENVELOPE_ITEMS} items."
+            raise TooManyItemsError(message)
         item_line, position = _line(body, position)
         item_headers = _json_object(item_line)
         length = item_headers.get("length")
@@ -168,11 +183,11 @@ def _json_object(line: bytes) -> dict[str, object]:
         The object.
 
     Raises:
-        MalformedEnvelopeError: When the line is not a JSON object.
+        MalformedEnvelopeError: When the line is not a JSON object or nests too deeply to parse.
     """
     try:
         value: object = json.loads(line)
-    except (UnicodeDecodeError, ValueError) as error:
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         message = "An envelope header is not JSON."
         raise MalformedEnvelopeError(message) from error
     if not isinstance(value, dict):
@@ -209,12 +224,15 @@ def dsn_reference(headers: Mapping[str, object]) -> DsnReference | None:
         headers: The envelope header.
 
     Returns:
-        The reference, or None when there is no usable `dsn`.
+        The reference, or None when there is no usable `dsn`, including one that is not a URL.
     """
     dsn = headers.get("dsn")
     if not isinstance(dsn, str):
         return None
-    parts = urlsplit(dsn)
+    try:
+        parts = urlsplit(dsn)
+    except ValueError:
+        return None
     if not parts.username:
         return None
     project = parts.path.rstrip("/").rpartition("/")[2]

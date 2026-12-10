@@ -5,7 +5,14 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
-from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM, MAX_LOG_BODY_BYTES
+import pytest
+
+from app.domains.ingest.dependencies import (
+    MAX_ATTRIBUTE_VALUE_BYTES,
+    MAX_ATTRIBUTES_PER_ITEM,
+    MAX_ITEMS_PER_REQUEST,
+    MAX_LOG_BODY_BYTES,
+)
 from app.domains.ingest.ports import ClientOutcome
 from app.domains.ingest.rows import LogRow, SpanRow
 from tests.domains.ingest.conftest import DSN_KEY, RECEIVED_UNIX_NANO, SENTRY_PROJECT, fixture_bytes
@@ -28,6 +35,30 @@ LOG_PARTITION: Final = "ret=90/tenant=01TENANT/signal=logs/dt=2026-12-09/hour=10
 
 SPAN_PARTITION: Final = "ret=90/tenant=01TENANT/signal=spans/dt=2026-12-09/hour=10"
 """Where span rows from the fixtures land: the hour they arrived."""
+
+TRACE_ID: Final = "0af7651916cd43dd8448eb211c80319c"
+"""A valid trace id, which every log entry needs."""
+
+
+def _invalid(category: str, quantity: int) -> ClientOutcome:
+    """Build the outcome recorded for entries of one category that could not be stored.
+
+    Args:
+        category: The Sentry data category.
+        quantity: How many entries were rejected.
+
+    Returns:
+        The outcome.
+    """
+    return ClientOutcome(
+        tenant_id="01TENANT",
+        project_id="01PROJECT",
+        timestamp_unix_nano=RECEIVED_UNIX_NANO,
+        reason="invalid",
+        category=category,
+        quantity=quantity,
+    )
+
 
 EXCEPTION_VALUES: Final = [
     {
@@ -214,7 +245,7 @@ def test_an_error_event_becomes_a_log_row_and_its_client_report_is_counted(
 def test_transactions_spans_and_logs_map_and_other_items_are_dropped(
     ingest_client: TestClient, sink: InMemoryRecordSink
 ) -> None:
-    """Every storable item maps; malformed entries and unsupported item types are dropped."""
+    """Every storable item maps; malformed entries are counted as invalid and unsupported types dropped."""
     response = ingest_client.post(
         ENVELOPE_URL,
         content=fixture_bytes("sentry_mixed.envelope"),
@@ -225,7 +256,7 @@ def test_transactions_spans_and_logs_map_and_other_items_are_dropped(
     assert response.json() == {"id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"}
     assert sink.spans == [ROOT_SPAN, CHILD_SPAN, V2_SPAN]
     assert sink.logs == [LOG_ITEM_ROW]
-    assert sink.outcomes == []
+    assert sink.outcomes == [_invalid("span", 1), _invalid("log_item", 1)]
 
 
 def test_a_message_event_uses_its_formatted_message_and_defaults(
@@ -273,7 +304,7 @@ def test_event_timestamps_may_be_rfc3339_text(ingest_client: TestClient, sink: I
 def test_unstorable_items_are_dropped_without_failing_the_envelope(
     ingest_client: TestClient, sink: InMemoryRecordSink
 ) -> None:
-    """Bad ids, missing start times and non-JSON payloads drop only their own item."""
+    """Bad ids, missing start times and non-JSON payloads drop only their own item, counted as invalid."""
     envelope = (
         b"{}\n"
         b'{"type":"event"}\nnot json\n'
@@ -290,7 +321,7 @@ def test_unstorable_items_are_dropped_without_failing_the_envelope(
 
     assert response.status_code == 200
     assert sink.logs == []
-    assert sink.outcomes == []
+    assert sink.outcomes == [_invalid("error", 2), _invalid("transaction", 1)]
     [span] = sink.spans
     assert (span.status, span.attributes, span.end_timestamp_unix_nano) == (
         "error",
@@ -387,7 +418,7 @@ def test_v2_span_and_log_attributes_are_capped(ingest_client: TestClient, sink: 
     status_code = _post(
         ingest_client,
         ('{"type":"span","content_type":"application/vnd.sentry.items.span.v2+json"}', {"items": [span]}),
-        ('{"type":"log"}', {"items": [{"body": "x", "attributes": typed}]}),
+        ('{"type":"log"}', {"items": [{"trace_id": TRACE_ID, "body": "x", "attributes": typed}]}),
     )
 
     assert status_code == 200
@@ -402,7 +433,7 @@ def test_event_and_log_bodies_and_resources_are_truncated(ingest_client: TestCli
     status_code = _post(
         ingest_client,
         ('{"type":"event"}', {"message": long_text, "release": long_text}),
-        ('{"type":"log"}', {"items": [{"body": long_text}]}),
+        ('{"type":"log"}', {"items": [{"trace_id": TRACE_ID, "body": long_text}]}),
     )
 
     assert status_code == 200
@@ -469,9 +500,9 @@ def test_a_log_severity_number_outside_the_otel_range_falls_back_to_its_level(
 ) -> None:
     """Only severity numbers 1 to 24 are kept; anything else uses the level."""
     entries = [
-        {"body": "low", "level": "warn", "severity_number": 0},
-        {"body": "high", "level": "error", "severity_number": 99},
-        {"body": "kept", "level": "error", "severity_number": 24},
+        {"trace_id": TRACE_ID, "body": "low", "level": "warn", "severity_number": 0},
+        {"trace_id": TRACE_ID, "body": "high", "level": "error", "severity_number": 99},
+        {"trace_id": TRACE_ID, "body": "kept", "level": "error", "severity_number": 24},
     ]
 
     assert _post(ingest_client, ('{"type":"log"}', {"items": entries})) == 200
@@ -488,3 +519,54 @@ def test_span_kind_matches_whole_op_segments(ingest_client: TestClient, sink: In
     assert _post(ingest_client, ('{"type":"transaction"}', payload)) == 200
 
     assert [row.kind for row in sink.spans[1:]] == ["client", "client", "internal", "client", "client", "internal"]
+
+
+def test_log_entries_without_a_trace_id_are_rejected_as_invalid(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Sentry's log protocol requires a trace id, so entries without one are counted, not stored."""
+    entries = [{"body": "orphan"}, {"trace_id": "", "body": "blank"}, {"trace_id": TRACE_ID, "body": "kept"}]
+
+    assert _post(ingest_client, ('{"type":"log"}', {"items": entries})) == 200
+
+    assert [row.body for row in sink.logs] == ["kept"]
+    assert sink.outcomes == [_invalid("log_item", 2)]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [{}, {"trace_id": TRACE_ID, "body": "x"}],
+    ids=["rejected-entries", "stored-entries"],
+)
+def test_more_entries_than_the_request_cap_are_refused_whole_with_413(
+    ingest_client: TestClient, sink: InMemoryRecordSink, entry: dict[str, object]
+) -> None:
+    """Stored rows and rejected entries both count toward the cap, and nothing is kept past it."""
+    entries = [entry] * (MAX_ITEMS_PER_REQUEST + 1)
+
+    assert _post(ingest_client, ('{"type":"log"}', {"items": entries})) == 413
+
+    assert (sink.logs, sink.outcomes) == ([], [])
+
+
+def test_entries_up_to_the_request_cap_are_stored(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """Exactly `MAX_ITEMS_PER_REQUEST` rows and rejections together are accepted."""
+    entries = [{"trace_id": TRACE_ID, "body": "x"}] * (MAX_ITEMS_PER_REQUEST - 1) + [{}]
+
+    assert _post(ingest_client, ('{"type":"log"}', {"items": entries})) == 200
+
+    assert len(sink.logs) == MAX_ITEMS_PER_REQUEST - 1
+    assert sink.outcomes == [_invalid("log_item", 1)]
+
+
+def test_a_payload_nested_too_deeply_to_parse_is_rejected_as_invalid(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """A payload that exhausts the JSON parser's recursion drops only its own item."""
+    envelope = b'{}\n{"type":"event"}\n' + b"[" * 100_000 + b'\n{"type":"event"}\n{"message":"kept"}\n'
+
+    response = ingest_client.post(ENVELOPE_URL, content=envelope, headers=AUTH)
+
+    assert response.status_code == 200
+    assert [row.body for row in sink.logs] == ["kept"]
+    assert sink.outcomes == [_invalid("error", 1)]

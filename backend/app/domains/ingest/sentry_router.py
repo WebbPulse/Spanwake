@@ -32,6 +32,7 @@ from app.domains.ingest.sentry_envelope import (
     AuthMismatchError,
     Envelope,
     MalformedEnvelopeError,
+    TooManyItemsError,
     agreed_key,
     auth_header_key,
     dsn_reference,
@@ -139,8 +140,8 @@ async def _read_envelope(request: Request, limits: IngestLimits) -> Envelope:
         The parsed envelope.
 
     Raises:
-        SentryError: A 413 over the caps, a 415 for an unsupported encoding, or a 400
-            for a corrupt encoding or malformed envelope.
+        SentryError: A 413 over the size caps or the item cap, a 415 for an unsupported
+            encoding, or a 400 for a corrupt encoding or malformed envelope.
     """
     try:
         raw = await read_capped_body(request, limits.max_body_bytes)
@@ -148,6 +149,8 @@ async def _read_envelope(request: Request, limits: IngestLimits) -> Envelope:
         return parse_envelope(body)
     except BodyTooLargeError as error:
         raise SentryError(status.HTTP_413_CONTENT_TOO_LARGE, "The envelope is too large.") from error
+    except TooManyItemsError as error:
+        raise SentryError(status.HTTP_413_CONTENT_TOO_LARGE, str(error)) from error
     except UnsupportedEncodingError as error:
         detail = f"Content-Encoding {error} is not supported; use gzip, deflate, br or identity."
         raise SentryError(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail) from error
@@ -241,7 +244,7 @@ def _check_dsn(envelope: Envelope, key: str | None, project: int) -> str | None:
 
 
 def _map(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) -> MappedEnvelope:
-    """Map the envelope's items to rows under the row byte budget.
+    """Map the envelope's items to rows and outcomes under the row and row byte caps.
 
     Args:
         envelope: The parsed envelope.
@@ -252,7 +255,7 @@ def _map(envelope: Envelope, tenancy: Tenancy, received_unix_nano: int) -> Mappe
         What the items became.
 
     Raises:
-        SentryError: A 413 when the rows would carry more bytes than the budget.
+        SentryError: A 413 when the rows would be too many or carry more bytes than the budget.
     """
     try:
         return map_envelope(envelope, tenancy, received_unix_nano)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
+import time
 import zlib
 from typing import TYPE_CHECKING, Final
 
@@ -10,8 +12,10 @@ import brotli
 import pytest
 from fastapi.testclient import TestClient
 
+from app.domains.ingest.body import MAX_COMPRESSED_MEMBERS
 from app.domains.ingest.dependencies import IngestLimits, get_key_resolver, get_record_sink
 from app.domains.ingest.ports import RateLimit, Tenancy
+from app.domains.ingest.sentry_envelope import MAX_ENVELOPE_ITEMS, parse_envelope
 from app.settings import get_settings
 from app.wiring import DOMAINS, build_app
 from tests.domains.ingest.conftest import DSN_KEY, SENTRY_PROJECT, fixture_bytes
@@ -426,3 +430,74 @@ def test_a_wide_resource_repeated_across_many_rows_is_refused_whole_with_413(
 
     assert response.status_code == 413
     assert sink.spans == []
+
+
+def test_a_header_nested_too_deeply_to_parse_is_a_bad_request(ingest_client: TestClient) -> None:
+    """An envelope header that exhausts the JSON parser's recursion is malformed, not a server error."""
+    response = ingest_client.post(ENVELOPE_URL, content=b"[" * 100_000 + b"\n", headers=_auth(DSN_KEY))
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(("headers", "status_code"), [(_auth(DSN_KEY), 200), ({}, 403)], ids=["header-key", "no-key"])
+def test_a_dsn_that_is_not_a_url_is_ignored(
+    ingest_client: TestClient, headers: dict[str, str], status_code: int
+) -> None:
+    """A `dsn` urlsplit cannot parse carries no key, so only another carrier can authenticate."""
+    body = b'{"dsn":"https://abc@[::1/1"}\n{"type":"event"}\n{"message":"hello"}\n'
+
+    response = ingest_client.post(ENVELOPE_URL, content=body, headers=headers)
+
+    assert response.status_code == status_code
+
+
+def test_an_envelope_with_more_items_than_the_cap_is_413(ingest_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """Item headers past `MAX_ENVELOPE_ITEMS` refuse the envelope whole, even for types that are not stored."""
+    body = BARE_EVENT + b'{"type":"attachment"}\n\n' * MAX_ENVELOPE_ITEMS
+
+    response = ingest_client.post(ENVELOPE_URL, content=body, headers=_auth(DSN_KEY))
+
+    assert response.status_code == 413
+    assert sink.logs == []
+
+
+def test_envelope_parsing_is_linear_in_the_body() -> None:
+    """Ten thousand items in a 10 MB body parse in well under a second, not in time quadratic in the body."""
+    body = b"{}\n" + (b'{"type":"attachment"}\n' + b"x" * 1_000 + b"\n") * MAX_ENVELOPE_ITEMS
+
+    started = time.perf_counter()
+    envelope = parse_envelope(body)
+    elapsed = time.perf_counter() - started
+
+    assert len(envelope.items) == MAX_ENVELOPE_ITEMS
+    assert elapsed < 1
+
+
+def test_a_body_of_many_gzip_members_is_413(ingest_client: TestClient) -> None:
+    """More concatenated gzip members than `MAX_COMPRESSED_MEMBERS` are refused before decoding goes on."""
+    body = gzip.compress(BARE_EVENT) + gzip.compress(b"") * MAX_COMPRESSED_MEMBERS
+
+    response = ingest_client.post(ENVELOPE_URL, content=body, headers={**_auth(DSN_KEY), "Content-Encoding": "gzip"})
+
+    assert response.status_code == 413
+
+
+def test_concatenated_gzip_members_and_members_larger_than_a_chunk_decode(
+    ingest_client: TestClient, sink: InMemoryRecordSink
+) -> None:
+    """Members up to the cap decode in order, including one whose compressed size spans many chunks."""
+    noise = hashlib.shake_256(b"noise").digest(300_000)
+    attachment = b'{"type":"attachment","length":300000}\n' + noise + b"\n"
+    members = [
+        gzip.compress(BARE_EVENT),
+        gzip.compress(attachment),
+        *[gzip.compress(b"")] * (MAX_COMPRESSED_MEMBERS - 3),
+        gzip.compress(b'{"type":"event"}\n{"message":"last"}\n'),
+    ]
+
+    response = ingest_client.post(
+        ENVELOPE_URL, content=b"".join(members), headers={**_auth(DSN_KEY), "Content-Encoding": "gzip"}
+    )
+
+    assert response.status_code == 200
+    assert [row.body for row in sink.logs] == ["hello", "last"]
