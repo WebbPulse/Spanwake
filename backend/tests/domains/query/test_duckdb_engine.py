@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.domains.ingest.rows import SpanEvent, SpanLink
 from app.domains.query.compiler import (
     Caller,
     PartitionWindow,
@@ -423,3 +424,106 @@ async def test_engine_errors_fail_the_query_without_leaking_detail(
 
     assert status.state == "failed"
     assert status.error == "The engine could not run the query."
+
+
+async def test_log_search_narrows_to_the_requested_projects(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A project filter keeps only that project's rows within the tenant, and each row names its project."""
+    store.logs(
+        TENANT_A,
+        [
+            Log(at=BASE + timedelta(minutes=1), body="web", project_id="web"),
+            Log(at=BASE + timedelta(minutes=2), body="api", project_id="api"),
+        ],
+    )
+    request = LogSearchRequest(time_range=HOUR, filter=LogFilter(projects=("web",)))
+
+    page = await _run(engine, compile_log_search(request, caller_a))
+
+    assert [(row["project_id"], row["body"]) for row in page.rows] == [("web", "web")]
+    assert LogEntry.model_validate(page.rows[0]).scope_name == ""
+
+
+async def test_span_aggregates_narrow_to_the_requested_projects(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Error counts filtered to a project count only that project's spans."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="a" * 16, name="GET /", project_id="web", status="error"),
+            Span(at=BASE + timedelta(minutes=2), span_id="b" * 16, name="GET /", project_id="api", status="error"),
+            Span(at=BASE + timedelta(minutes=3), span_id="c" * 16, name="GET /", project_id="api"),
+        ],
+    )
+    request = ErrorCountsRequest(time_range=HOUR, filter=SpanFilter(projects=("api",)))
+
+    page = await _run(engine, compile_error_counts(request, caller_a))
+
+    assert [(row["error_count"], row["span_count"]) for row in page.rows] == [(1, 2)]
+
+
+async def test_trace_returns_kind_status_message_events_and_links(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A stored span reads back with its kind, status message, trace state, scope, events and links intact."""
+    event = SpanEvent(
+        timestamp_unix_nano=to_unix_nano(BASE + timedelta(minutes=5)),
+        name="exception",
+        attributes={"exception.type": "Timeout"},
+    )
+    link = SpanLink(trace_id="1" * 32, span_id="2" * 16, trace_state="rojo=1", attributes={"link.kind": "retry"})
+    store.spans(
+        TENANT_A,
+        [
+            Span(
+                at=BASE + timedelta(minutes=5),
+                span_id="d" * 16,
+                name="POST /pay",
+                kind="client",
+                status="error",
+                status_message="deadline exceeded",
+                trace_state="congo=t61",
+                events=(event,),
+                links=(link,),
+            )
+        ],
+    )
+
+    page = await _run(engine, compile_trace(TraceRequest(trace_id=TRACE_ID, time_range=HOUR), caller_a, now=BASE))
+    span = SpanEntry.model_validate(page.rows[0])
+
+    assert (span.project_id, span.kind, span.status_message, span.trace_state) == (
+        "project",
+        "client",
+        "deadline exceeded",
+        "congo=t61",
+    )
+    assert (span.scope_name, span.scope_version) == ("checkout.http", "1.4.0")
+    assert [(item.timestamp_unix_nano, item.name, item.attributes) for item in span.events] == [
+        (event.timestamp_unix_nano, "exception", {"exception.type": "Timeout"})
+    ]
+    assert [(item.trace_id, item.span_id, item.trace_state, item.attributes) for item in span.links] == [
+        (link.trace_id, link.span_id, "rojo=1", {"link.kind": "retry"})
+    ]
+
+
+async def test_partitions_stored_before_the_new_columns_stay_readable(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Files with only the original 14 columns read back with the new columns empty, alone or beside new files."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="old")], legacy=True)
+    store.spans(TENANT_A, [Span(at=BASE + timedelta(minutes=1), span_id="e" * 16, name="old")], legacy=True)
+
+    logs = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+    spans = await _run(engine, compile_trace(TraceRequest(trace_id=TRACE_ID, time_range=HOUR), caller_a, now=BASE))
+
+    assert [(row["body"], row["project_id"], row["scope_name"]) for row in logs.rows] == [("old", "", "")]
+    old_span = SpanEntry.model_validate(spans.rows[0])
+    assert (old_span.project_id, old_span.kind, old_span.events, old_span.links) == ("", "unspecified", [], [])
+
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=2), body="new")])
+    mixed = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    assert [(row["body"], row["project_id"]) for row in mixed.rows] == [("new", "project"), ("old", "")]

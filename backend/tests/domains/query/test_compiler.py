@@ -36,7 +36,16 @@ END = datetime(2026, 12, 9, 8, 15, tzinfo=UTC)
 CALLER = Caller(tenant_id="tenant-a")
 PIN = '(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND "timestamp" >= ? AND "timestamp" < ?)'
 LOG_COLUMNS = (
-    '"timestamp" AS timestamp_unix_nano, service, environment, severity, body, trace_id, span_id, attributes, resource'
+    "\"timestamp\" AS timestamp_unix_nano, coalesce(project_id, '') AS project_id, service, environment, severity, "
+    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
+    "attributes, resource"
+)
+SPAN_COLUMNS = (
+    "\"timestamp\" AS timestamp_unix_nano, duration_ns, coalesce(project_id, '') AS project_id, service, environment, "
+    "trace_id, span_id, parent_span_id, coalesce(trace_state, '') AS trace_state, name, "
+    "coalesce(kind, 'unspecified') AS kind, status, coalesce(status_message, '') AS status_message, "
+    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, attributes, resource, "
+    "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links"
 )
 
 
@@ -124,11 +133,29 @@ def test_trace_lookup_selects_spans_by_trace_id_oldest_first() -> None:
     compiled = compile_trace(TraceRequest(trace_id=trace_id, time_range=_range()), CALLER, now=END)
 
     assert compiled.sql == (
-        'SELECT "timestamp" AS timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, '  # noqa: S608
-        f"parent_span_id, name, status, attributes, resource FROM spans WHERE {PIN} AND (trace_id = ?) "
+        f"SELECT {SPAN_COLUMNS} FROM spans WHERE {PIN} AND (trace_id = ?) "  # noqa: S608
         'ORDER BY "timestamp" ASC, span_id ASC LIMIT ?'
     )
     assert compiled.parameters == (*_pin_parameters("spans"), trace_id, 10_000)
+
+
+def test_trace_lookup_binds_its_projects_after_the_trace_id() -> None:
+    """A trace lookup narrowed to projects matches any of them, each bound."""
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    request = TraceRequest(trace_id=trace_id, time_range=_range(), projects=("web", "api"))
+    compiled = compile_trace(request, CALLER, now=END)
+
+    assert f"WHERE {PIN} AND (trace_id = ?) AND (project_id = ? OR project_id = ?) ORDER BY" in compiled.sql
+    assert compiled.parameters == (*_pin_parameters("spans"), trace_id, "web", "api", 10_000)
+
+
+def test_log_search_binds_projects_before_the_other_filters() -> None:
+    """A log search narrowed to projects matches any of them, right after the pin."""
+    log_filter = LogFilter(projects=("web",), services=("checkout",))
+    compiled = compile_log_search(LogSearchRequest(time_range=_range(), filter=log_filter), CALLER)
+
+    assert f"WHERE {PIN} AND (project_id = ?) AND (service = ?) ORDER BY" in compiled.sql
+    assert compiled.parameters == (*_pin_parameters("logs"), "web", "checkout", 1000)
 
 
 def test_trace_lookup_without_a_range_looks_back_a_day_from_now() -> None:
@@ -175,6 +202,7 @@ def test_error_counts_group_spans_by_service_most_errors_first() -> None:
 def test_error_counts_bind_every_span_filter_value() -> None:
     """Each span filter adds one parenthesised condition after the pin, with every value bound."""
     span_filter = SpanFilter(
+        projects=("web",),
         services=("checkout", "cart"),
         environments=("production",),
         operations=("GET /pay",),
@@ -182,10 +210,14 @@ def test_error_counts_bind_every_span_filter_value() -> None:
     )
     compiled = compile_error_counts(ErrorCountsRequest(time_range=_range(), filter=span_filter), CALLER)
 
-    assert f"WHERE {PIN} AND (service = ? OR service = ?) AND (environment = ?) AND (name = ?) " in compiled.sql
+    assert (
+        f"WHERE {PIN} AND (project_id = ?) AND (service = ? OR service = ?) AND (environment = ?) AND (name = ?) "
+        in compiled.sql
+    )
     assert "AND (attributes[?] = ?) GROUP BY service" in compiled.sql
     assert compiled.parameters == (
         *_pin_parameters("spans"),
+        "web",
         "checkout",
         "cart",
         "production",

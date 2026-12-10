@@ -1,8 +1,9 @@
 """The normalised log and span rows every ingest protocol produces, and their partition key.
 
-The columns follow the storage schema in OBS-7: timestamp, tenant, service, environment,
-severity, body, trace and span ids, name, duration, status, and attribute and resource maps.
-Attribute values are flattened to strings so both maps are one Parquet `map<string, string>`
+The fields follow the storage schema in `app.storage_schema`: timestamp, tenant and project,
+service, environment, severity, body, trace and span ids, name, duration, kind, status and its
+message, trace state, instrumentation scope, attribute and resource maps, and span events and
+links. Attribute values are flattened to strings so both maps are one Parquet `map<string, string>`
 column; non-string values carry their JSON encoding.
 """
 

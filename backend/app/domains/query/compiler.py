@@ -93,16 +93,20 @@ _TIMESTAMP: Final = '"timestamp"'
 """The stored event time column, quoted because `timestamp` is also a type keyword."""
 
 _LOG_COLUMNS: Final = (
-    f"{_TIMESTAMP} AS timestamp_unix_nano, service, environment, severity, body, trace_id, span_id, "
+    f"{_TIMESTAMP} AS timestamp_unix_nano, coalesce(project_id, '') AS project_id, service, environment, severity, "
+    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
     "attributes, resource"
 )
-"""The log columns a search returns."""
+"""The log columns a search returns; columns older files lack read as empty."""
 
 _SPAN_COLUMNS: Final = (
-    f"{_TIMESTAMP} AS timestamp_unix_nano, duration_ns, service, environment, trace_id, span_id, parent_span_id, "
-    "name, status, attributes, resource"
+    f"{_TIMESTAMP} AS timestamp_unix_nano, duration_ns, coalesce(project_id, '') AS project_id, service, environment, "
+    "trace_id, span_id, parent_span_id, coalesce(trace_state, '') AS trace_state, name, "
+    "coalesce(kind, 'unspecified') AS kind, status, coalesce(status_message, '') AS status_message, "
+    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, attributes, resource, "
+    "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links"
 )
-"""The span columns a trace lookup returns."""
+"""The span columns a trace lookup returns; columns older files lack read as empty, and events and links as `[]`."""
 
 _PIN: Final = f"tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND {_TIMESTAMP} >= ? AND {_TIMESTAMP} < ?"
 """The conjunction every statement's WHERE clause starts with."""
@@ -318,6 +322,7 @@ def _span_filter(where: _Where, dialect: Dialect, span_filter: SpanFilter) -> No
         dialect: The target dialect.
         span_filter: The filter.
     """
+    _any_of(where, "project_id", span_filter.projects)
     _any_of(where, "service", span_filter.services)
     _any_of(where, "environment", span_filter.environments)
     _any_of(where, "name", span_filter.operations)
@@ -333,6 +338,7 @@ def _log_filter(where: _Where, dialect: Dialect, log_filter: LogFilter) -> None:
         dialect: The target dialect.
         log_filter: The filter.
     """
+    _any_of(where, "project_id", log_filter.projects)
     _any_of(where, "service", log_filter.services)
     _any_of(where, "environment", log_filter.environments)
     _any_of(where, "severity", tuple(dict.fromkeys(log_filter.severities)))
@@ -434,6 +440,7 @@ def compile_trace(
     time_range = request.time_range or TimeRange(start=now - lookback, end=now)
     where, partitions, start, end = _pinned(caller, "spans", time_range, window or PartitionWindow())
     where.add("trace_id = ?", request.trace_id)
+    _any_of(where, "project_id", request.projects)
     sql = (
         f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         f"ORDER BY {_TIMESTAMP} ASC, span_id ASC LIMIT ?"

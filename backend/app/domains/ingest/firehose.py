@@ -26,7 +26,7 @@ from webbpulse.logging import get_logger
 
 from app.domains.ingest.memory import InMemoryRecordSink
 from app.domains.ingest.ports import SinkUnavailableError
-from app.domains.ingest.rows import LogRow, SpanRow, severity_text_for
+from app.domains.ingest.rows import LogRow, SpanEvent, SpanLink, SpanRow, severity_text_for
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -103,6 +103,14 @@ class StoredRow(TypedDict):
         status: The span status code, empty for logs.
         attributes: The record or span attributes, flattened to strings.
         resource: The resource attributes, flattened to strings.
+        project_id: The owning project within the tenant.
+        trace_state: The span's W3C trace state, empty for logs.
+        kind: The span kind, such as `server`, empty for logs.
+        status_message: The span status description, empty for logs and spans without one.
+        scope_name: The instrumentation scope that emitted the row.
+        scope_version: That scope's version.
+        events: The span's events as a JSON array of `StoredEvent`, empty for logs.
+        links: The span's links as a JSON array of `StoredLink`, empty for logs.
     """
 
     timestamp: int
@@ -119,6 +127,44 @@ class StoredRow(TypedDict):
     status: str
     attributes: Mapping[str, str]
     resource: Mapping[str, str]
+    project_id: str
+    trace_state: str
+    kind: str
+    status_message: str
+    scope_name: str
+    scope_version: str
+    events: str
+    links: str
+
+
+class StoredEvent(TypedDict):
+    """One span event inside the `events` column's JSON array.
+
+    Attributes:
+        timestamp_unix_nano: When the event happened.
+        name: The event name, such as `exception`.
+        attributes: The event attributes, flattened to strings.
+    """
+
+    timestamp_unix_nano: int
+    name: str
+    attributes: Mapping[str, str]
+
+
+class StoredLink(TypedDict):
+    """One span link inside the `links` column's JSON array.
+
+    Attributes:
+        trace_id: The linked trace id.
+        span_id: The linked span id.
+        trace_state: The linked span's W3C trace state.
+        attributes: The link attributes, flattened to strings.
+    """
+
+    trace_id: str
+    span_id: str
+    trace_state: str
+    attributes: Mapping[str, str]
 
 
 class FirehoseLine(StoredRow):
@@ -171,6 +217,54 @@ def partition_fields(partition: str) -> PartitionFields:
     )
 
 
+def _json_column(value: Sequence[StoredEvent] | Sequence[StoredLink]) -> str:
+    """Encode a nested value as the compact JSON text one string column holds.
+
+    Args:
+        value: The value.
+
+    Returns:
+        The JSON text.
+    """
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def encode_events(events: Iterable[SpanEvent]) -> str:
+    """Encode span events as the `events` column's JSON array.
+
+    Args:
+        events: The events, in recorded order.
+
+    Returns:
+        The JSON array, `[]` when there are none.
+    """
+    return _json_column(
+        [
+            StoredEvent(timestamp_unix_nano=event.timestamp_unix_nano, name=event.name, attributes=event.attributes)
+            for event in events
+        ]
+    )
+
+
+def encode_links(links: Iterable[SpanLink]) -> str:
+    """Encode span links as the `links` column's JSON array.
+
+    Args:
+        links: The links, in recorded order.
+
+    Returns:
+        The JSON array, `[]` when there are none.
+    """
+    return _json_column(
+        [
+            StoredLink(
+                trace_id=link.trace_id, span_id=link.span_id, trace_state=link.trace_state, attributes=link.attributes
+            )
+            for link in links
+        ]
+    )
+
+
 def log_line(row: LogRow) -> FirehoseLine:
     """Map a log row onto the stored columns and its partition keys.
 
@@ -195,6 +289,14 @@ def log_line(row: LogRow) -> FirehoseLine:
         status="",
         attributes=row.attributes,
         resource=row.resource,
+        project_id=row.project_id,
+        trace_state="",
+        kind="",
+        status_message="",
+        scope_name=row.scope_name,
+        scope_version=row.scope_version,
+        events="",
+        links="",
         partition=partition_fields(row.partition),
     )
 
@@ -223,6 +325,14 @@ def span_line(row: SpanRow) -> FirehoseLine:
         status=row.status,
         attributes=row.attributes,
         resource=row.resource,
+        project_id=row.project_id,
+        trace_state=row.trace_state,
+        kind=row.kind,
+        status_message=row.status_message,
+        scope_name=row.scope_name,
+        scope_version=row.scope_version,
+        events=encode_events(row.events),
+        links=encode_links(row.links),
         partition=partition_fields(row.partition),
     )
 

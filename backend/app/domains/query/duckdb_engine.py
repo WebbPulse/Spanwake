@@ -23,16 +23,23 @@ from app.domains.query.ports import (
     ResultPage,
     UnknownExecutionError,
 )
+from app.storage_schema import DUCKDB_TYPES, STORED_COLUMNS
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery, Dialect
     from app.domains.query.ports import Cell
 
+_STORED_SHAPE: Final = ", ".join(
+    f'CAST(NULL AS {DUCKDB_TYPES[column.type]}) AS "{column.name}"' for column in STORED_COLUMNS
+)
+"""A null of every stored column, which gives the relation the full schema even when every file predates a column."""
+
 _READ_PARQUET: Final = (
+    f"SELECT {_STORED_SHAPE} WHERE false UNION ALL BY NAME "  # noqa: S608  # nosec B608
     "SELECT * FROM read_parquet(?, hive_partitioning = true, union_by_name = true, "
     "hive_types = {'ret': VARCHAR, 'tenant': VARCHAR, 'signal': VARCHAR, 'dt': VARCHAR, 'hour': VARCHAR})"
 )
-"""Reads a file list with every partition column kept as text."""
+"""Reads a file list with every partition column kept as text, and a stored column a file lacks as null."""
 
 _GLOB: Final = "SELECT file FROM glob(?)"
 """Expands one glob to the files that exist."""
