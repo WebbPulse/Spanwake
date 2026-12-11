@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from webbpulse.http import InvalidCursor
 
 from app.domains.ingest.rows import SpanEvent, SpanLink
 from app.domains.query.compiler import (
@@ -29,9 +30,10 @@ from app.domains.query.filters import (
     TimeRange,
     TraceRequest,
 )
+from app.domains.query.page_tokens import PageTokenCodec
 from app.domains.query.ports import InvalidPageTokenError, UnknownExecutionError
 from app.domains.query.router import LogEntry, SpanEntry
-from tests.domains.query.conftest import BASE, TENANT_A, TENANT_B, TRACE_ID, Log, Span
+from tests.domains.query.conftest import BASE, PAGE_TOKEN_KEY, TENANT_A, TENANT_B, TRACE_ID, Log, Span
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery
@@ -392,16 +394,81 @@ async def test_pages_walk_every_row_once(store: Store, engine: DuckDBQueryEngine
     assert pages == 3
 
 
+async def test_page_tokens_are_not_raw_offsets(store: Store, engine: DuckDBQueryEngine, caller_a: Caller) -> None:
+    """The next token is signed, not the bare offset of the next row."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    page = await engine.page(execution_id, token=None, size=2)
+
+    assert page.next_token is not None
+    assert not page.next_token.isdigit()
+
+
 @pytest.mark.parametrize("token", ["-1", "abc", "99", "1.5", ""])
-async def test_bad_page_tokens_are_refused(
+async def test_unsigned_page_tokens_are_refused(
     store: Store, engine: DuckDBQueryEngine, caller_a: Caller, token: str
 ) -> None:
-    """A token that is not an offset inside the result is refused."""
+    """A token the engine did not sign, including a bare offset, is refused."""
     store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
     execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
 
-    with pytest.raises(InvalidPageTokenError):
+    with pytest.raises(InvalidCursor):
         await engine.page(execution_id, token=token, size=10)
+
+
+async def test_tampered_page_tokens_are_refused(store: Store, engine: DuckDBQueryEngine, caller_a: Caller) -> None:
+    """Changing one character of an issued token makes it invalid."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+    token = (await engine.page(execution_id, token=None, size=1)).next_token
+    assert token is not None
+
+    tampered = token[:4] + ("A" if token[4] != "A" else "B") + token[5:]
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(execution_id, token=tampered, size=1)
+
+
+async def test_page_tokens_from_another_execution_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A token issued for one execution does not page another, even of the same statement."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    query = compile_log_search(LogSearchRequest(time_range=HOUR), caller_a)
+    first = await engine.start(query)
+    second = await engine.start(query)
+    token = (await engine.page(first, token=None, size=1)).next_token
+    assert token is not None
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(second, token=token, size=1)
+
+
+async def test_page_tokens_signed_under_another_key_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A well-formed token for the right execution but signed under another key is refused."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    forged = PageTokenCodec(PAGE_TOKEN_KEY + "-other").encode(execution_id, 0)
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(execution_id, token=forged, size=10)
+
+
+async def test_signed_offsets_past_the_rows_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A correctly signed token pointing past the last row is refused."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    past = PageTokenCodec(PAGE_TOKEN_KEY).encode(execution_id, 99)
+
+    with pytest.raises(InvalidPageTokenError):
+        await engine.page(execution_id, token=past, size=10)
 
 
 async def test_unknown_executions_are_refused(engine: DuckDBQueryEngine) -> None:
