@@ -194,7 +194,7 @@ jobs:
 
   standards:
     name: Standards
-    uses: WebbPulse/.github/.github/workflows/standards.yml@f1abd15f83d8ebc0137a58f0c103283cd3ceb67c # v3.51.0
+    uses: WebbPulse/.github/.github/workflows/standards.yml@v3
     permissions:
       contents: read
 
@@ -206,7 +206,7 @@ jobs:
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
-        uses: WebbPulse/.github/actions/all-needs-passed@f1abd15f83d8ebc0137a58f0c103283cd3ceb67c # v3.51.0
+        uses: WebbPulse/.github/actions/all-needs-passed@v3
         with:
           needs-json: ${{ toJSON(needs) }}
           required-when-changed: |
