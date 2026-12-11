@@ -29,7 +29,7 @@ locals {
 
 module "api_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
-  version = "2.54.0"
+  version = "2.64.0"
 
   name = local.prefix
 
