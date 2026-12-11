@@ -57,7 +57,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@84fd30388f224ceecf8317646ce03856b98f29c2
+    uses: WebbPulse/.github/.github/workflows/python-lambda-zip.yml@v3
     with:
       environment: ${{ needs.deploy-target.outputs.environment }}
       artifact-name: spanwake-api
@@ -65,7 +65,7 @@ jobs:
         backend/app
         backend/run.sh
       handler: run.sh
-      import-target: app.lambda_api
+      import-targets: app.lambda_api
       lockfile: backend/uv.lock
       seed-bootstrap-key: lambda/spanwake-api/bootstrap.zip
       aws-region: us-west-2
