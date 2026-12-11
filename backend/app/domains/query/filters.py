@@ -30,7 +30,7 @@ TRACE_ID_PATTERN: Final = r"^[0-9a-f]{32}$"
 """A trace id as ingest stores it: 32 lower-case hex characters."""
 
 MAX_FILTER_VALUES: Final = 20
-"""The most values one service, environment or severity list may hold."""
+"""The most values one project, service, environment or severity list may hold."""
 
 MAX_ATTRIBUTE_FILTERS: Final = 10
 """The most attribute filters one query may carry."""
@@ -42,7 +42,7 @@ DEFAULT_SEARCH_LIMIT: Final = 1_000
 """The row cap a log search uses when the client names none."""
 
 FilterValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
-"""A service, environment or operation name to match exactly."""
+"""A project id, service, environment or operation name to match exactly."""
 
 AttributeKey = Annotated[str, StringConstraints(pattern=ATTRIBUTE_KEY_PATTERN)]
 """An attribute or resource key, held to the allowlist pattern."""
@@ -110,6 +110,7 @@ class LogFilter(_Model):
     """Conditions a log record must meet, all of them; each list matches any of its values.
 
     Attributes:
+        projects: Project ids to keep, or empty for every project of the tenant.
         services: Service names to keep, or empty for every service.
         environments: Deployment environments to keep, or empty for every environment.
         severities: Severity bands to keep, or empty for every severity.
@@ -117,6 +118,7 @@ class LogFilter(_Model):
         text: Free text the body must contain, case-insensitively, or None.
     """
 
+    projects: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     services: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     environments: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     severities: tuple[Severity, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
@@ -144,10 +146,12 @@ class TraceRequest(_Model):
     Attributes:
         trace_id: The trace to fetch.
         time_range: Where to look, or None for the default lookback ending now.
+        projects: Project ids to keep spans from, or empty for every project of the tenant.
     """
 
     trace_id: TraceId
     time_range: TimeRange | None = None
+    projects: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
 
 
 class HistogramRequest(_Model):
@@ -168,12 +172,14 @@ class SpanFilter(_Model):
     """Conditions a span must meet, all of them; each list matches any of its values.
 
     Attributes:
+        projects: Project ids to keep, or empty for every project of the tenant.
         services: Service names to keep, or empty for every service.
         environments: Deployment environments to keep, or empty for every environment.
         operations: Span names to keep, or empty for every operation.
         attributes: Attribute comparisons, every one of which must hold.
     """
 
+    projects: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     services: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     environments: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
     operations: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)

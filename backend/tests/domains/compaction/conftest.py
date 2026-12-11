@@ -12,7 +12,7 @@ from app.domains.compaction.local import InMemoryTenantTombstones, LocalObjectSt
 from app.domains.compaction.planning import CompactionPolicy, Partition
 from app.domains.compaction.ports import ObjectStoreError
 from app.domains.compaction.service import Compactor
-from app.storage_schema import DUCKDB_TABLE_COLUMNS
+from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -79,6 +79,14 @@ def log_rows(tenant: str, count: int, *, start: int = 0) -> list[Row]:
             "",
             {"http.route": f"/orders/{index}"},
             {"service.name": "checkout"},
+            "project-a",
+            "",
+            "",
+            "",
+            "checkout.logger",
+            "1.0.0",
+            "",
+            "",
         )
         for index in range(start, start + count)
     ]
@@ -132,7 +140,7 @@ class Bucket:
         connection = duckdb.connect()
         try:
             connection.execute(f"CREATE TABLE rows ({DUCKDB_TABLE_COLUMNS})")
-            connection.executemany(f"INSERT INTO rows VALUES ({', '.join('?' for _ in range(14))})", rows)  # noqa: S608
+            connection.executemany(f"INSERT INTO rows VALUES ({', '.join('?' for _ in STORED_COLUMNS)})", rows)  # noqa: S608
             connection.table("rows").write_parquet(str(path))
         finally:
             connection.close()

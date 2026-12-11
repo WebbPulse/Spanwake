@@ -5,13 +5,14 @@ compiled pinned to that tenant. A query id belonging to another tenant answers t
 as an unknown one.
 """
 
+import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.domains.query.compiler import (
     Caller,
@@ -111,25 +112,61 @@ class LogEntry(BaseModel):
 
     Attributes:
         timestamp_unix_nano: When the event happened.
+        project_id: The owning project, or empty for rows stored before projects were.
         service: The emitting service.
         environment: The deployment environment, or empty.
         severity: The OTel severity name, such as `WARN`, or the source's own name when it gave no number.
         body: The message.
         trace_id: The correlated trace id, or empty.
         span_id: The correlated span id, or empty.
+        scope_name: The instrumentation scope that emitted it, or empty.
+        scope_version: That scope's version, or empty.
         attributes: The record attributes.
         resource: The resource attributes.
     """
 
     timestamp_unix_nano: int
+    project_id: str = ""
     service: str
     environment: str
     severity: str
     body: str
     trace_id: str
     span_id: str
+    scope_name: str = ""
+    scope_version: str = ""
     attributes: dict[str, str]
     resource: dict[str, str]
+
+
+class SpanEventEntry(BaseModel):
+    """One event recorded on a span.
+
+    Attributes:
+        timestamp_unix_nano: When the event happened.
+        name: The event name, such as `exception`.
+        attributes: The event attributes.
+    """
+
+    timestamp_unix_nano: int
+    name: str
+    attributes: dict[str, str]
+
+
+class SpanLinkEntry(BaseModel):
+    """One link from a span to another span.
+
+    Attributes:
+        trace_id: The linked trace id.
+        span_id: The linked span id.
+        trace_state: The linked span's W3C trace state.
+        attributes: The link attributes.
+    """
+
+    trace_id: str
+    span_id: str
+    trace_state: str
+    attributes: dict[str, str]
 
 
 class SpanEntry(BaseModel):
@@ -138,28 +175,59 @@ class SpanEntry(BaseModel):
     Attributes:
         timestamp_unix_nano: When the span started.
         duration_ns: How long it ran.
+        project_id: The owning project, or empty for rows stored before projects were.
         service: The emitting service.
         environment: The deployment environment, or empty.
         trace_id: The trace id.
         span_id: The span id.
         parent_span_id: The parent span id, or empty for a root.
+        trace_state: The W3C trace state, or empty.
         name: The operation name.
+        kind: The span kind, such as `server`.
         status: The status code.
+        status_message: The status description, or empty.
+        scope_name: The instrumentation scope that emitted it, or empty.
+        scope_version: That scope's version, or empty.
         attributes: The span attributes.
         resource: The resource attributes.
+        events: The events recorded on the span, stored as a JSON array.
+        links: The span's links, stored as a JSON array.
     """
 
     timestamp_unix_nano: int
     duration_ns: int
+    project_id: str = ""
     service: str
     environment: str
     trace_id: str
     span_id: str
     parent_span_id: str
+    trace_state: str = ""
     name: str
+    kind: str = "unspecified"
     status: str
+    status_message: str = ""
+    scope_name: str = ""
+    scope_version: str = ""
     attributes: dict[str, str]
     resource: dict[str, str]
+    events: list[SpanEventEntry] = Field(default_factory=list)
+    links: list[SpanLinkEntry] = Field(default_factory=list)
+
+    @field_validator("events", "links", mode="before")
+    @classmethod
+    def _decode_json_column(cls, value: object) -> object:
+        """Parse an events or links column, which the store holds as JSON text.
+
+        Args:
+            value: The stored JSON text, or an already decoded list.
+
+        Returns:
+            The decoded value, left for the field's own validation.
+        """
+        if isinstance(value, str):
+            return json.loads(value)
+        return value
 
 
 class HistogramBucket(BaseModel):
