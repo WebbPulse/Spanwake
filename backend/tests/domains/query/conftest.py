@@ -28,6 +28,7 @@ from app.domains.query.dependencies import (
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
 from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.domains.query.page_tokens import PageTokenCodec
 from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
 from app.wiring import DOMAINS, build_app
 
@@ -49,6 +50,9 @@ BEARER_A: Final = "token-a"
 
 BEARER_B: Final = "token-b"
 """`TENANT_B`'s bearer token."""
+
+PAGE_TOKEN_KEY: Final = "test-page-token-key"  # noqa: S105
+"""The key the test engine signs page tokens under."""
 
 TRACE_ID: Final = "0af7651916cd43dd8448eb211c80319c"
 """The trace both tenants have spans under."""
@@ -299,7 +303,7 @@ def engine(store: Store) -> DuckDBQueryEngine:
     Returns:
         The engine.
     """
-    return DuckDBQueryEngine(str(store.root), threads=2)
+    return DuckDBQueryEngine(str(store.root), page_tokens=PageTokenCodec(PAGE_TOKEN_KEY), threads=2)
 
 
 @pytest.fixture

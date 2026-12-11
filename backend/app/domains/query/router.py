@@ -13,6 +13,7 @@ from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
+from webbpulse.http import InvalidCursor
 
 from app.domains.query.compiler import (
     Caller,
@@ -742,7 +743,7 @@ async def query_results(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"The query is {current.state}.")
     try:
         page = await context.engine.page(record.execution_id, token=page_token, size=page_size)
-    except InvalidPageTokenError as error:
+    except (InvalidCursor, InvalidPageTokenError) as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The page token is not valid.") from error
     except UnknownExecutionError as error:
         raise _not_found() from error

@@ -388,6 +388,30 @@ def test_bad_page_tokens_are_refused(query_client: TestClient) -> None:
     assert _results_status(query_client, query_id, page_token=forged) == status.HTTP_400_BAD_REQUEST
 
 
+def test_tampered_page_tokens_are_refused(query_client: TestClient, store: Store) -> None:
+    """An issued page token with one character changed gets 400."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+    token = _page(query_client, query_id, page_size=1).next_page_token
+    assert token is not None
+
+    tampered = token[:4] + ("A" if token[4] != "A" else "B") + token[5:]
+
+    assert _results_status(query_client, query_id, page_token=tampered) == status.HTTP_400_BAD_REQUEST
+
+
+def test_page_tokens_from_another_query_are_refused(query_client: TestClient, store: Store) -> None:
+    """A page token issued for one query gets 400 on another, even one with the same filters."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    first = _start(query_client, "logs", {"time_range": HOUR})
+    second = _start(query_client, "logs", {"time_range": HOUR})
+    token = _page(query_client, first, page_size=1).next_page_token
+    assert token is not None
+
+    assert _results_status(query_client, second, page_token=token, page_size=1) == status.HTTP_400_BAD_REQUEST
+    assert _results_status(query_client, first, page_token=token, page_size=1) == status.HTTP_200_OK
+
+
 def test_results_of_a_failed_query_are_a_conflict(query_client: TestClient, store: Store) -> None:
     """Results of a query that did not succeed get 409, and the status carries only the generic error."""
     store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
