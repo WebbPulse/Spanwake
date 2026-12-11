@@ -48,6 +48,7 @@ module "api_lambda" {
     SERVICE_NAME          = "spanwake-api"
     DYNAMODB_TABLE_PREFIX = local.prefix
     CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
+    PROJECTS_INGEST_HOST  = local.ingest_host
   }
 
   api_role = {
