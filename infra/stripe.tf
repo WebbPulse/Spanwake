@@ -1,28 +1,35 @@
 variable "stripe_billing_enabled" {
-  description = "Whether this workspace manages Spanwake's Stripe objects. Set as a workspace variable alongside the key, not in env/*.tfvars, so it is true only where the workspace holds a Stripe key for the mode its environment needs: staging takes a test-mode key; production stays false until OWN-6 activates the account for live mode and the staging billing flow passes."
+  description = "Whether this workspace manages Spanwake's Stripe objects. Set as a workspace variable, not in env/*.tfvars, and only where the account holds the Terraform restricted key in the SecureString named by stripe_api_key_parameter_name: the stripe provider reads it with an ephemeral resource, so a missing parameter fails the plan. Staging takes a test-mode key; production stays false until OWN-6 activates the account for live mode and the staging billing flow passes. When false, the run reads no parameter and declares no Stripe objects."
   type        = bool
   default     = false
 }
 
-variable "stripe_api_key" {
-  description = "Restricted Stripe key the stripe provider authenticates with, for Spanwake's account acct_1UkxmEEXB4lm6YP1: test mode on staging, live mode on production. Set only as a sensitive workspace variable, never in a tfvars file or the repo. Null falls back to the STRIPE_API_KEY environment variable, so a sensitive env variable on the workspace works too."
+variable "stripe_api_key_parameter_name" {
+  description = "Name of the SSM SecureString holding the restricted Stripe key the stripe provider authenticates with, for Spanwake's account acct_1UkxmEEXB4lm6YP1: test mode on staging, live mode on production. Put out of band through stdin from the Spanwake 1Password vault, never by Terraform. Read only when stripe_billing_enabled is true. Null names it /spanwake/stripe/terraform-api-key."
   type        = string
   default     = null
-  nullable    = true
-  sensitive   = true
 
   validation {
-    condition     = var.stripe_api_key == null || can(regex("^(rk|sk)_(test|live)_[A-Za-z0-9]+$", coalesce(var.stripe_api_key, "rk_test_x")))
-    error_message = "stripe_api_key must be a Stripe restricted or secret key, rk_ or sk_ then test_ or live_."
+    condition     = var.stripe_api_key_parameter_name == null || can(regex("^/[A-Za-z0-9_./-]{1,1010}$", coalesce(var.stripe_api_key_parameter_name, "/x")))
+    error_message = "stripe_api_key_parameter_name must be an absolute SSM parameter name such as /spanwake/stripe/terraform-api-key."
   }
 }
 
+ephemeral "aws_ssm_parameter" "stripe_api_key" {
+  count = var.stripe_billing_enabled ? 1 : 0
+
+  arn             = "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.stripe_api_key_parameter_name}"
+  with_decryption = true
+}
+
 provider "stripe" {
-  api_key = var.stripe_api_key
+  api_key = one(ephemeral.aws_ssm_parameter.stripe_api_key[*].value)
 }
 
 locals {
   stripe_account_id = "acct_1UkxmEEXB4lm6YP1"
+
+  stripe_api_key_parameter_name = coalesce(var.stripe_api_key_parameter_name, "/${local.project}/stripe/terraform-api-key")
 
   stripe_webhook_secret_parameter_name = "/${local.project}/${var.environment}/stripe/webhook-signing-secret"
 }
