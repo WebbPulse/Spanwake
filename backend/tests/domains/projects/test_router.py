@@ -5,14 +5,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.domains.projects.dependencies import get_org_context
 from app.wiring import DOMAINS, build_app
 from tests.domains.ingest.otlp_messages import logs_request
-from tests.domains.projects.conftest import INGEST_HOST, ORG_ID, OTHER_ORG_ID
+from tests.domains.projects.conftest import INGEST_HOST, ORG_ID, OTHER_ORG_ID, org_context
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb.service_resource import Table
+    from webbpulse.tenancy import OrgContext, OrgId, OrgRole
 
 PROJECTS = f"/v1/orgs/{ORG_ID}/projects"
 OTLP_HEADERS = {"Content-Type": "application/x-protobuf"}
@@ -49,6 +52,36 @@ def _create_key(client: TestClient, project_id: object, body: dict[str, object] 
     assert response.status_code == 201, response.text
     created: dict[str, object] = response.json()
     return created
+
+
+def _sign_in(client: TestClient, role: OrgRole, member_of: OrgId = ORG_ID) -> None:
+    """Make the caller a member of `member_of` alone, holding `role`.
+
+    Args:
+        client: The test client.
+        role: The caller's role.
+        member_of: The one org the caller belongs to.
+    """
+    app = client.app
+    assert isinstance(app, FastAPI)
+
+    def signed_in(org_id: str) -> OrgContext:
+        """Resolve the caller's membership in the org the path names.
+
+        Args:
+            org_id: The org the path names.
+
+        Returns:
+            The membership.
+
+        Raises:
+            HTTPException: 404 for any org but `member_of`.
+        """
+        if org_id != member_of:
+            raise HTTPException(status_code=404)
+        return org_context(role, member_of)
+
+    app.dependency_overrides[get_org_context] = signed_in
 
 
 def test_management_routes_refuse_until_sign_in_is_wired(aws_credentials: None) -> None:
@@ -145,3 +178,53 @@ def test_a_key_cannot_carry_scopes_beyond_ingest(projects_client: TestClient) ->
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("role", ["member", "viewer"])
+def test_only_owners_and_admins_mint_rotate_or_revoke_keys(projects_client: TestClient, role: OrgRole) -> None:
+    """A member or viewer is refused creating, rotating and revoking an existing project's keys."""
+    _sign_in(projects_client, "owner")
+    project = _create_project(projects_client)
+    keys = f"{PROJECTS}/{project['project_id']}/api-keys"
+    created = _create_key(projects_client, project["project_id"])
+    _sign_in(projects_client, role)
+
+    minted = projects_client.post(keys, json={"name": "ci", "scopes": ["ingest:write"]})
+    rotated = projects_client.post(f"{keys}/{created['key_id']}/rotate", json={})
+    revoked = projects_client.delete(f"{keys}/{created['key_id']}")
+
+    assert minted.status_code == 403, minted.text
+    assert rotated.status_code == 403, rotated.text
+    assert revoked.status_code == 403, revoked.text
+    _sign_in(projects_client, "owner")
+    listed = projects_client.get(keys).json()
+    assert [key["key_id"] for key in listed] == [created["key_id"]]
+
+
+def test_another_orgs_project_is_not_found_under_the_callers_own_org(projects_client: TestClient) -> None:
+    """An owner naming another org's project under their own org path cannot list, mint, rotate or revoke its keys."""
+    _sign_in(projects_client, "owner", OTHER_ORG_ID)
+    other_projects = f"/v1/orgs/{OTHER_ORG_ID}/projects"
+    response = projects_client.post(other_projects, json={"name": "theirs"})
+    assert response.status_code == 201, response.text
+    other_project_id = response.json()["project_id"]
+    response = projects_client.post(
+        f"{other_projects}/{other_project_id}/api-keys", json={"name": "ci", "scopes": ["ingest:write"]}
+    )
+    assert response.status_code == 201, response.text
+    other_key_id = response.json()["key_id"]
+    _sign_in(projects_client, "owner")
+    keys = f"{PROJECTS}/{other_project_id}/api-keys"
+
+    listed = projects_client.get(keys)
+    minted = projects_client.post(keys, json={"name": "ci", "scopes": ["ingest:write"]})
+    rotated = projects_client.post(f"{keys}/{other_key_id}/rotate", json={})
+    revoked = projects_client.delete(f"{keys}/{other_key_id}")
+
+    assert listed.status_code == 404, listed.text
+    assert minted.status_code == 404, minted.text
+    assert rotated.status_code == 404, rotated.text
+    assert revoked.status_code == 404, revoked.text
+    _sign_in(projects_client, "owner", OTHER_ORG_ID)
+    remaining = projects_client.get(f"{other_projects}/{other_project_id}/api-keys").json()
+    assert [key["key_id"] for key in remaining] == [other_key_id]
