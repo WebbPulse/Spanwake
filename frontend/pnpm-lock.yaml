@@ -217,8 +217,8 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
       '@webbpulse/eslint-config':
-        specifier: 0.14.0
-        version: 0.14.0(eslint@10.16.0)(typescript@6.0.3)
+        specifier: 0.17.0
+        version: 0.17.0(eslint@10.16.0)(prettier@3.10.2)(typescript@6.0.3)
       '@webbpulse/tsconfig':
         specifier: 0.13.0
         version: 0.13.0
@@ -802,10 +802,11 @@ packages:
   '@webbpulse/config@0.14.1':
     resolution: {integrity: sha512-V6Sir4xsuSLu3Sv9+Xq8UnYM1O2ix4RYXqz6Pt6AB/lim4ayOqOl/+1nKoVRn+ekx4Jkx6m6WXye4+W9F+i2xQ==}
 
-  '@webbpulse/eslint-config@0.14.0':
-    resolution: {integrity: sha512-cJkl1SaAsf8qhX4ipkGnxc3y+XCcFzW3AujzQx+IaquFCTop6fWImiJ5nwXZadlv7gQRoy8Wj9aUiy0CVFkJ1Q==}
+  '@webbpulse/eslint-config@0.17.0':
+    resolution: {integrity: sha512-7YSB0IHJYQ8aqjYlxgiWB2/G1QuAgLfB5coNrEYOJNJBUTRCepe1sjqXXvB1bjCTl07lWPf6vfBJ9law1W3vdg==}
     peerDependencies:
       eslint: ^9.0.0 || ^10.0.0
+      prettier: ^3.0.0
 
   '@webbpulse/tsconfig@0.13.0':
     resolution: {integrity: sha512-vgPuaHKXn0+dWC3KAEsvak+V30PaneAMPMMj5KF+GaeFsW2UV8s1p2JFS4RjCXLUt8/LtgiaMr3am04JcQUdRg==}
@@ -2208,16 +2209,21 @@ snapshots:
 
   '@webbpulse/config@0.14.1': {}
 
-  '@webbpulse/eslint-config@0.14.0(eslint@10.16.0)(typescript@6.0.3)':
+  '@webbpulse/eslint-config@0.17.0(eslint@10.16.0)(prettier@3.10.2)(typescript@6.0.3)':
     dependencies:
       '@eslint-community/eslint-plugin-eslint-comments': 4.8.1(eslint@10.16.0)
       '@eslint/js': 10.0.1(eslint@10.16.0)
       eslint: 10.16.0
       eslint-config-prettier: 10.1.9(eslint@10.16.0)
       eslint-plugin-jsdoc: 65.7.5(eslint@10.16.0)(typescript@6.0.3)
+      eslint-plugin-prettier: 5.5.7(eslint-config-prettier@10.1.9(eslint@10.16.0))(eslint@10.16.0)(prettier@3.10.2)
+      eslint-plugin-react-hooks: 7.1.1(eslint@10.16.0)
+      eslint-plugin-react-refresh: 0.5.8(eslint@10.16.0)
       globals: 17.15.0
+      prettier: 3.10.2
       typescript-eslint: 8.75.0(eslint@10.16.0)(typescript@6.0.3)
     transitivePeerDependencies:
+      - '@types/eslint'
       - '@typescript/native'
       - supports-color
       - typescript
