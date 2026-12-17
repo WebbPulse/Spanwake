@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from app.domains.projects.models import DailyUsage
+from webbpulse.dynamodb import decode_start_key, encode_start_key
+from webbpulse.pagination import PageResult
+
+from app.domains.projects.models import PROJECT_PAGE_SIZE, DailyUsage
 
 if TYPE_CHECKING:
     from datetime import date
@@ -42,18 +45,38 @@ class InMemoryProjectStore:
         """
         return self.projects.get((org_id, project_id))
 
-    async def list(self, org_id: str) -> list[Project]:
-        """List an org's projects, oldest first.
+    async def list(
+        self, org_id: str, *, cursor: str | None = None, limit: int = PROJECT_PAGE_SIZE
+    ) -> PageResult[Project, str]:
+        """Read one page of an org's projects, oldest first, with cursors in the DynamoDB store's format.
 
         Args:
             org_id: The org.
+            cursor: The `next_cursor` of the page before, or None for the first page.
+            limit: The most projects the page holds.
 
         Returns:
-            The projects.
+            The page's projects and the cursor for the next page, None at the end.
+
+        Raises:
+            InvalidStartKey: When `cursor` was not issued for this org's project list.
         """
-        return sorted(
-            (project for (owner, _), project in self.projects.items() if owner == org_id),
+        start = decode_start_key(cursor, scope=org_id)
+        after = str(start["project_id"]) if start else ""
+        owned = sorted(
+            (
+                project
+                for (owner, _), project in self.projects.items()
+                if owner == org_id and project.project_id > after
+            ),
             key=lambda project: project.project_id,
+        )
+        page = owned[:limit]
+        return PageResult(
+            items=page,
+            next_cursor=encode_start_key({"project_id": page[-1].project_id}, scope=org_id)
+            if len(owned) > limit
+            else None,
         )
 
     async def next_sentry_project_id(self) -> int:
