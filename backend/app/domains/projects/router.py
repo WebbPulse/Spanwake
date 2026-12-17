@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Final
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from webbpulse.dynamodb import new_ulid, now_iso
+from webbpulse.dynamodb import InvalidStartKey, new_ulid, now_iso
+from webbpulse.http import CursorPage
 from webbpulse.identity import api_key_routes
 from webbpulse.identity.api_keys import KeyFormat
 from webbpulse.logging import get_logger
@@ -20,7 +21,7 @@ from webbpulse.tenancy import OrgContext  # noqa: TC002
 
 from app.domains.projects.dependencies import get_api_key_store, get_org_context, get_project_store
 from app.domains.projects.dsn import dsn_template, otlp_endpoint
-from app.domains.projects.models import INGEST_SCOPE, INGEST_SCOPES, Project
+from app.domains.projects.models import INGEST_SCOPE, INGEST_SCOPES, PROJECT_PAGE_SIZE, Project
 from app.domains.projects.ports import ProjectStore  # noqa: TC001
 from app.domains.projects.resolver import INGEST_KEY_FORMATS
 from app.domains.projects.settings import get_projects_settings
@@ -155,18 +156,31 @@ async def create_project(
 async def list_projects(
     ctx: Annotated[OrgContext, Depends(get_org_context)],
     store: Annotated[ProjectStore, Depends(get_project_store)],
-) -> list[ProjectView]:
-    """List the org's projects.
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=PROJECT_PAGE_SIZE)] = PROJECT_PAGE_SIZE,
+) -> CursorPage[ProjectView]:
+    """Read one page of the org's projects, oldest first.
 
     Args:
         ctx: The caller's membership.
         store: The project store.
+        cursor: The `next_cursor` of the page before, or None for the first page.
+        limit: The most projects the page holds.
 
     Returns:
-        The projects, oldest first.
+        The page's projects and the cursor for the next page, None at the end.
+
+    Raises:
+        HTTPException: 400 when `cursor` was not issued for this org's project list.
     """
     _require(ctx, "org:read")
-    return [ProjectView.of(project) for project in await store.list(str(ctx.org_id))]
+    try:
+        page = await store.list(str(ctx.org_id), cursor=cursor, limit=limit)
+    except InvalidStartKey as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The cursor is not valid.") from error
+    return CursorPage[ProjectView](
+        items=[ProjectView.of(project) for project in page.items], next_cursor=page.next_cursor
+    )
 
 
 @projects_router.get("/{project_id}")

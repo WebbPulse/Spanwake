@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
+from app.domains.projects.models import PROJECT_PAGE_SIZE
+
 if TYPE_CHECKING:
     from datetime import date
+
+    from webbpulse.pagination import PageResult
 
     from app.domains.projects.models import DailyUsage, OrgLimits, Project
 
@@ -33,14 +37,21 @@ class ProjectStore(Protocol):
         """
         ...
 
-    async def list(self, org_id: str) -> list[Project]:
-        """List an org's projects, oldest first.
+    async def list(
+        self, org_id: str, *, cursor: str | None = None, limit: int = PROJECT_PAGE_SIZE
+    ) -> PageResult[Project, str]:
+        """Read one page of an org's projects, oldest first.
 
         Args:
             org_id: The org.
+            cursor: The `next_cursor` of the page before, or None for the first page.
+            limit: The most projects the page holds.
 
         Returns:
-            The projects.
+            The page's projects and the cursor for the next page, None at the end.
+
+        Raises:
+            InvalidStartKey: When `cursor` was not issued for this org's project list.
         """
         ...
 

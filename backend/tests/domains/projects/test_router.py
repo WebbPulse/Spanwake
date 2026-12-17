@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from webbpulse.dynamodb import encode_start_key
 
 from app.domains.projects.dependencies import get_org_context
 from app.wiring import DOMAINS, build_app
@@ -102,8 +103,31 @@ def test_a_new_project_gets_a_numeric_sentry_id_and_its_addresses(projects_clien
     assert first["dsn_template"] == f"https://{{public_key}}@{INGEST_HOST}/1"
     assert first["otlp_endpoint"] == f"https://{INGEST_HOST}"
     listed = projects_client.get(PROJECTS).json()
-    assert [project["name"] for project in listed] == ["checkout", "search"]
+    assert [project["name"] for project in listed["items"]] == ["checkout", "search"]
+    assert listed["next_cursor"] is None
     assert projects_client.get(f"{PROJECTS}/{first['project_id']}").json() == first
+
+
+def test_the_project_list_answers_one_page_and_a_cursor_for_the_next(projects_client: TestClient) -> None:
+    """A page holds at most `limit` projects, oldest first, and its cursor reads the rest."""
+    for name in ("checkout", "search", "billing"):
+        _create_project(projects_client, name)
+
+    first = projects_client.get(PROJECTS, params={"limit": 2}).json()
+    assert [project["name"] for project in first["items"]] == ["checkout", "search"]
+    assert first["next_cursor"] is not None
+
+    second = projects_client.get(PROJECTS, params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert [project["name"] for project in second["items"]] == ["billing"]
+    assert second["next_cursor"] is None
+
+
+def test_a_project_cursor_from_another_org_or_garbage_is_refused(projects_client: TestClient) -> None:
+    """A cursor not issued for this org's list answers 400 rather than another org's projects."""
+    foreign = encode_start_key({"PK": f"ORG#{OTHER_ORG_ID}", "SK": "PROJECT#01A"}, scope=f"ORG#{OTHER_ORG_ID}")
+
+    assert projects_client.get(PROJECTS, params={"cursor": foreign}).status_code == 400
+    assert projects_client.get(PROJECTS, params={"cursor": "not-a-cursor"}).status_code == 400
 
 
 def test_an_unknown_project_is_not_found(projects_client: TestClient) -> None:

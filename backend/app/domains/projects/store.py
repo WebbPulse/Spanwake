@@ -13,10 +13,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Final, cast, get_args
 
 from boto3.dynamodb.conditions import Attr, Key
-from webbpulse.dynamodb import ttl_in
+from webbpulse.dynamodb import decode_start_key, encode_start_key, ttl_in
+from webbpulse.pagination import PageResult
 
 from app.domains.ingest.rows import RetentionDays
-from app.domains.projects.models import DailyUsage, OrgLimits, Project
+from app.domains.projects.models import PROJECT_PAGE_SIZE, DailyUsage, OrgLimits, Project
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -181,18 +182,33 @@ class DynamoProjectStore:
         item = await asyncio.to_thread(self._repo.get, {"PK": org_pk(org_id), "SK": f"{PROJECT_PREFIX}{project_id}"})
         return None if item is None else _project_from_item(item)
 
-    async def list(self, org_id: str) -> list[Project]:
-        """List an org's projects, oldest first, since their ids are ULIDs.
+    async def list(
+        self, org_id: str, *, cursor: str | None = None, limit: int = PROJECT_PAGE_SIZE
+    ) -> PageResult[Project, str]:
+        """Read one page of an org's projects, oldest first, since their ids are ULIDs.
+
+        The cursor is scoped to the org's partition, so a cursor from one org's list is
+        refused under another's.
 
         Args:
             org_id: The org.
+            cursor: The `next_cursor` of the page before, or None for the first page.
+            limit: The most projects the page holds.
 
         Returns:
-            The projects.
+            The page's projects and the cursor for the next page, None at the end.
+
+        Raises:
+            InvalidStartKey: When `cursor` was not issued for this org's project list.
         """
-        condition = Key("PK").eq(org_pk(org_id)) & Key("SK").begins_with(PROJECT_PREFIX)
-        items = await asyncio.to_thread(lambda: list(self._repo.iter_query(condition)))
-        return [_project_from_item(item) for item in items]
+        partition = org_pk(org_id)
+        start = decode_start_key(cursor, scope=partition)
+        condition = Key("PK").eq(partition) & Key("SK").begins_with(PROJECT_PREFIX)
+        page = await asyncio.to_thread(self._repo.query, condition, limit=limit, start_key=start)
+        return PageResult(
+            items=[_project_from_item(item) for item in page.items],
+            next_cursor=encode_start_key(page.last_evaluated_key, scope=partition),
+        )
 
     async def next_sentry_project_id(self) -> int:
         """Allocate the next numeric Sentry project id from the global counter.

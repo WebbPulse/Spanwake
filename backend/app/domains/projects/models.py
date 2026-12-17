@@ -14,6 +14,9 @@ INGEST_SCOPE: Final = "ingest:write"
 INGEST_SCOPES: Final[frozenset[str]] = frozenset({INGEST_SCOPE})
 """Every scope an ingest key may carry."""
 
+PROJECT_PAGE_SIZE: Final = 100
+"""The most projects one list page holds."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Project:
