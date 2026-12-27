@@ -1,22 +1,16 @@
 locals {
-  ingest_route = { integration = "api", authorization_type = "NONE" }
-}
+  ingest_route   = { integration = "api", authorization_type = "NONE" }
+  health_route   = { integration = "api", authorization_type = "NONE" }
+  public_route   = { integration = "api", require_identity_jwt = false }
+  identity_route = { integration = "api", require_identity_jwt = false }
 
-module "api" {
-  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "2.95.2"
+  declared_routes = {
+    "GET /health" = local.health_route
+    "GET /"       = local.public_route
 
-  name = "${local.prefix}-api"
-
-  integrations = {
-    api = module.api_lambda.http_api_integration
-  }
-
-  default_integration = null
-
-  routes = {
-    "GET /health" = { integration = "api", authorization_type = "NONE" }
-    "GET /"       = { integration = "api" }
+    "GET /api/auth/{proxy+}"    = local.identity_route
+    "POST /api/auth/{proxy+}"   = local.identity_route
+    "DELETE /api/auth/{proxy+}" = local.identity_route
 
     "POST /v1/query/logs"                                                   = { integration = "api" }
     "POST /v1/query/traces"                                                 = { integration = "api" }
@@ -44,6 +38,33 @@ module "api" {
     "POST /v1/traces"    = local.ingest_route
     "POST /api/{proxy+}" = local.ingest_route
   }
+
+  api_routes = {
+    for key, route in local.declared_routes : key => {
+      integration          = route.integration
+      authorization_type   = try(route.authorization_type, null)
+      require_identity_jwt = try(route.require_identity_jwt, try(route.authorization_type, null) == null)
+    }
+  }
+}
+
+module "api" {
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
+  version = "2.95.2"
+
+  name = "${local.prefix}-api"
+
+  integrations = {
+    api = module.api_lambda.http_api_integration
+  }
+
+  default_integration = null
+
+  routes = local.api_routes
+
+  identity_jwt = local.identity_jwt_native_enforced ? local.identity_jwt_settings : null
+
+  identity_jwt_depends_on = [module.api_lambda.alias_arn, module.api_lambda.version, module.identity.active_signing_key_arn, aws_iam_role_policy.api_identity.id]
 
   authorizer_id = local.staging_gate_enabled ? module.staging_access_gate[0].http_api_authorizer_id : null
 

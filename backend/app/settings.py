@@ -20,12 +20,15 @@ class Settings(BaseServiceSettings):
             `<prefix>-spans`; empty keeps ingested rows in memory.
         telemetry_bucket_name: The bucket holding stored telemetry, which compaction rewrites; empty where
             no bucket exists.
+        identity_enabled: Whether the API serves the console's sign-in under `/api/auth`. Off until the
+            identity tables, signing keys and `IDENTITY_*` variables exist.
     """
 
     dynamodb_table_prefix: str = "spanwake-local"
     dynamodb_endpoint_url: str | None = None
     ingest_firehose_stream_prefix: str = ""
     telemetry_bucket_name: str = ""
+    identity_enabled: bool = False
 
 
 @lru_cache(maxsize=1)

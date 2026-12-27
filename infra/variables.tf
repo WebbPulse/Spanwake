@@ -148,3 +148,22 @@ variable "staging_access_users" {
     error_message = "staging_access_users lists an address twice; the gate creates one Cognito user per address."
   }
 }
+
+variable "identity_jwt_enabled" {
+  description = "Whether a verified identity access token is required on every console route: the HTTP API's native JWT authorizer in production, the staging access gate's identity check on staging. API Gateway fetches <issuer>/.well-known/openid-configuration during CreateAuthorizer, so the authorizer is ordered after the function, identity module and role policy it needs. Set false only to get past an apply whose CreateAuthorizer raced the first deploy, then set it back; while false those routes reach the app, whose claims dependency refuses every request with 401."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "ses_verified_recipients" {
+  description = "Addresses to verify as SES recipients while the account is in the SES sandbox, so sign-up and reset mail reaches them. Empty once the account has production access."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for address in var.ses_verified_recipients : can(regex("^[^@[:space:]]+@[^@[:space:]]+$", address))])
+    error_message = "ses_verified_recipients must be email addresses."
+  }
+}

@@ -102,3 +102,28 @@ output "e2e_gate_cookie_domain" {
   description = "Domain the gate's signed cookies are scoped to, set as the E2E_GATE_COOKIE_DOMAIN environment variable. Null when the gate is off"
   value       = one(module.staging_access_gate[*].cookie_domain)
 }
+
+output "identity_issuer" {
+  description = "The identity issuer, byte for byte the iss claim of every console access token."
+  value       = local.identity_issuer
+}
+
+output "identity_audience" {
+  description = "The aud claim the console API's authorizer requires."
+  value       = local.identity_audience
+}
+
+output "identity_jwt_authorizer_id" {
+  description = "Id of the HTTP API's native JWT authorizer; null on staging, where the access gate verifies the token, and while identity_jwt_enabled is false."
+  value       = module.api.identity_jwt_authorizer_id
+}
+
+output "identity_table_names" {
+  description = "Names of the identity module's DynamoDB tables, keyed by logical name."
+  value       = module.identity.table_names
+}
+
+output "e2e_identity_route_keys" {
+  description = "JSON list of the API route keys that require an identity access token, for the e2e suite to probe."
+  value       = jsonencode(module.api.identity_jwt_route_keys)
+}
