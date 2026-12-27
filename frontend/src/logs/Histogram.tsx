@@ -72,7 +72,7 @@ function barAt(bars: readonly HistogramBar[], percent: number): number | null {
  * dragging across the chart narrows the search to that span.
  *
  * @param props - The bars, their total, the range and the brush handler.
- * @returns The chart figure.
+ * @returns The chart figure, or null when there are no bars to draw.
  */
 export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
   const readoutId = useId();
@@ -83,6 +83,10 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
     bars.some((bar) => bar.segments.some((segment) => segment.band === band))
   );
   const activeBar = active === null ? undefined : bars[active];
+
+  if (bands.length === 0) {
+    return null;
+  }
 
   /**
    * Converts a pointer position to a percentage of the plot's width.
@@ -151,9 +155,6 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
    * @param event - The key press.
    */
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
-    if (bars.length === 0) {
-      return;
-    }
     const last = bars.length - 1;
     const moves: Readonly<Record<string, number>> = {
       ArrowLeft: Math.max(0, (active ?? 1) - 1),
@@ -262,22 +263,19 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
         >
           {activeBar !== undefined
             ? describeBar(activeBar)
-            : bands.length > 0 &&
-              'Point at a bar or use the arrow keys to read it. Drag across the chart to zoom in.'}
+            : 'Point at a bar or use the arrow keys to read it. Drag across the chart to zoom in.'}
         </span>
-        {bands.length > 0 && (
-          <ul className="sw-histogram__legend" aria-label="Severities">
-            {bands.map((band) => (
-              <li key={band}>
-                <span
-                  className={`sw-histogram__swatch sw-histogram__seg--${bandClass(band)}`}
-                  aria-hidden="true"
-                />
-                {band}
-              </li>
-            ))}
-          </ul>
-        )}
+        <ul className="sw-histogram__legend" aria-label="Severities">
+          {bands.map((band) => (
+            <li key={band}>
+              <span
+                className={`sw-histogram__swatch sw-histogram__seg--${bandClass(band)}`}
+                aria-hidden="true"
+              />
+              {band}
+            </li>
+          ))}
+        </ul>
       </figcaption>
     </figure>
   );

@@ -142,7 +142,15 @@ export function LogSearchPage({
           });
         }}
       />
-      <div className="sw-volume" aria-live="polite">
+      <div
+        className={
+          histogram.status === 'ready'
+            ? 'sw-volume'
+            : 'sw-volume sw-volume--reserved'
+        }
+        data-testid="log-volume"
+        aria-live="polite"
+      >
         {histogram.status === 'loading' && (
           <Loading label="Loading log volume" />
         )}

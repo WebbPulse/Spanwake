@@ -99,6 +99,14 @@ describe('Histogram', () => {
     expect(onBrush).not.toHaveBeenCalled();
   });
 
+  it('draws no plot, axis or caption without bars', () => {
+    const { container } = render(
+      <Histogram bars={[]} total={0} range={RANGE} onBrush={vi.fn()} />
+    );
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it('shows a legend of the severities drawn and labels the axis', () => {
     renderChart();
 
