@@ -11,6 +11,4 @@ module "staging_access_gate" {
 
   http_api_id       = module.api.api_id
   http_api_attached = true
-
-  ci_reader_parameters = ["origin_verify"]
 }
