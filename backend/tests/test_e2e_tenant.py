@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
-from webbpulse.e2e import browser
+from webbpulse.e2e import browser, suite
 from webbpulse.e2e.client import E2EClient
+from webbpulse.e2e.ephemeral import Credentials
 
 from e2e import cleanup, conftest
 from e2e import tenant as module
@@ -205,6 +209,56 @@ def test_the_admin_token_is_short_lived(identity: StagingIdentity) -> None:
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     assert claims["roles"] == ["admin"]
     assert claims["exp"] - claims["iat"] <= 120
+
+
+@pytest.mark.parametrize(("read_only", "mint_enabled"), [(True, True), (True, False), (False, False)])
+def test_a_run_that_may_not_write_mints_nothing(
+    request: pytest.FixtureRequest, *, read_only: bool, mint_enabled: bool
+) -> None:
+    masked: list[str] = []
+    env = SimpleNamespace(read_only=read_only, mint_enabled=mint_enabled)
+    assert inspect.unwrap(conftest.admin_mint_token)(env, masked.append, request) == ""
+    assert masked == []
+
+
+def test_the_shared_suites_admin_token_covers_a_run_and_is_masked(kms: FakeKms) -> None:
+    masked: list[str] = []
+    env = SimpleNamespace(
+        read_only=False, mint_enabled=True, kms_key_id="key", environment="staging", issuer="i", audience="a"
+    )
+    session = SimpleNamespace(client=lambda _name: kms)
+    request = SimpleNamespace(getfixturevalue=lambda _name: session)
+    token = inspect.unwrap(conftest.admin_mint_token)(env, masked.append, request)
+    payload = token.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    assert claims["exp"] - claims["iat"] == 3600
+    assert masked == [token]
+
+
+def test_the_shared_users_credentials_are_masked() -> None:
+    masked: list[str] = []
+    user = Credentials(email="e2e@e2e.invalid", password="the-password", ephemeral=True)  # noqa: S106
+    session = SimpleNamespace(access_token="access", refresh_token="refresh", refresh_cookies={"name": "cookie"})  # noqa: S106
+    assert inspect.unwrap(conftest.credentials)(user, masked.append) is user
+    assert inspect.unwrap(conftest.user_session)(session, masked.append) is session
+    assert masked == ["the-password", "access", "refresh", "cookie"]
+
+
+def test_only_the_totp_case_is_skipped(request: pytest.FixtureRequest) -> None:
+    """Every other shared case, signed in or not, is left for the plugin to run."""
+    names = ["test_logout_ends_the_session", conftest.TOTP_CASE, "test_sign_in_and_out_through_the_ui"]
+    items: list[pytest.Item] = [
+        pytest.Function.from_parent(request.node.parent, name=name, callobj=lambda: None) for name in names
+    ]
+    conftest.pytest_collection_modifyitems(items)
+    assert [item.name for item in items if item.get_closest_marker("skip")] == [conftest.TOTP_CASE]
+    assert hasattr(suite.TestIdentity, conftest.TOTP_CASE)
+
+
+def test_totp_is_still_switched_off() -> None:
+    """Switching TOTP on fails here, so the skipped shared case comes back with it."""
+    identity = Path(__file__).resolve().parents[2] / "infra" / "identity.tf"
+    assert re.search(r'IDENTITY_TOTP_ENABLED\s*=\s*"false"', identity.read_text())
 
 
 def test_opening_and_removing_leaves_nothing(api: FakeApi, account: RunAccount) -> None:

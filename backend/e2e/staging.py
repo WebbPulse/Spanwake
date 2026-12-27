@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 STAGING: Final = "staging"
 """The one environment that may hold throwaway users."""
 
+SUITE_ADMIN_TOKEN_SECONDS: Final = 3600
+"""How long the shared suite's own admin token lives, which has to cover a whole run."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class StagingIdentity:
@@ -56,8 +59,11 @@ class StagingIdentity:
         """
         return KmsSigner(self.kms, self.key_id)
 
-    def mint_admin(self) -> str:
-        """Mint an admin token that lives just long enough to create or delete the run's user.
+    def mint_admin(self, *, expires_in: int = ADMIN_TOKEN_SECONDS) -> str:
+        """Mint an admin token, by default one that lives just long enough to create or delete a user.
+
+        Args:
+            expires_in: The token's lifetime in seconds.
 
         Returns:
             The token.
@@ -73,6 +79,6 @@ class StagingIdentity:
                 issuer=self.issuer,
                 audience=self.audience,
                 subject="e2e-admin",
-                expires_in=ADMIN_TOKEN_SECONDS,
+                expires_in=expires_in,
                 extra_claims={"roles": ["admin"]},
             )
