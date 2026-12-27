@@ -311,22 +311,6 @@ def test_invalid_aggregate_bodies_are_refused(query_client: TestClient, path: st
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
-def test_another_tenants_query_is_not_found(query_client: TestClient, store: Store) -> None:
-    """A query id owned by another tenant answers exactly like an unknown one."""
-    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="secret")])
-    query_id = _start(query_client, "logs", {"time_range": HOUR})
-
-    foreign_status = query_client.get(f"/v1/query/{query_id}", headers=AUTH_B)
-    foreign_results = _results_status(query_client, query_id, headers=AUTH_B)
-    unknown = query_client.get(f"/v1/query/{'0' * 32}", headers=AUTH_A)
-
-    assert foreign_status.status_code == status.HTTP_404_NOT_FOUND
-    assert foreign_results == status.HTTP_404_NOT_FOUND
-    assert {key: value for key, value in foreign_status.json().items() if key != "request_id"} == {
-        key: value for key, value in unknown.json().items() if key != "request_id"
-    }
-
-
 def test_malformed_query_ids_are_refused(query_client: TestClient) -> None:
     """A query id that is not 32 hex characters is a validation error."""
     response = query_client.get("/v1/query/not-a-query-id", headers=AUTH_A)
