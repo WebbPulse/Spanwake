@@ -95,42 +95,15 @@ jobs:
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
 
   infra:
-    name: Terraform format and lint
+    name: Terraform lint
     needs: changes
     if: needs.changes.outputs.infra == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       contents: read
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: 1.16.0
-          terraform_wrapper: false
-
-      - name: Check formatting
-        run: terraform fmt -check -recursive -diff infra
-
-      - name: Set up TFLint
-        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
-        with:
-          tflint_version: v0.66.0
-
-      - name: Install TFLint plugins
-        working-directory: infra
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: tflint --init
-
-      - name: Lint Terraform
-        working-directory: infra
-        run: tflint --format compact
+    uses: WebbPulse/.github/.github/workflows/terraform-lint.yml@v3
+    with:
+      working-directories: infra
+      terraform-version: "1.16.0"
 
   e2e-local:
     name: E2E on a local stack
