@@ -30,23 +30,6 @@ locals {
   stripe_account_id = "acct_1UkxmEEXB4lm6YP1"
 
   stripe_api_key_parameter_name = coalesce(var.stripe_api_key_parameter_name, "/${local.project}/stripe/terraform-api-key")
-
-  stripe_webhook_secret_parameter_name = "/${local.project}/${var.environment}/stripe/webhook-signing-secret"
-}
-
-resource "aws_ssm_parameter" "stripe_webhook_secret" {
-  count = var.stripe_billing_enabled ? 1 : 0
-
-  name        = local.stripe_webhook_secret_parameter_name
-  description = "Stripe webhook signing secret for ${local.prefix}, put out of band from the endpoint registered in the Stripe dashboard. Terraform seeds a placeholder and ignores the value."
-  type        = "SecureString"
-  tier        = "Standard"
-  key_id      = "alias/aws/ssm"
-  value       = "set-out-of-band"
-
-  lifecycle {
-    ignore_changes = [value]
-  }
 }
 
 module "stripe_billing" {
@@ -204,6 +187,6 @@ output "stripe_portal_configuration_id" {
 }
 
 output "stripe_webhook_secret_parameter_name" {
-  description = "SSM SecureString holding the Stripe webhook signing secret, which the webhook handler reads with decryption. Null when stripe_billing_enabled is false."
-  value       = one(aws_ssm_parameter.stripe_webhook_secret[*].name)
+  description = "SSM SecureString holding the Stripe webhook signing secret, which the webhook handler reads with decryption. Created out of band from the Spanwake 1Password vault, never by Terraform. Null when stripe_billing_enabled is false."
+  value       = module.tenant_foundation.stripe_webhook_secret_parameter_name
 }
