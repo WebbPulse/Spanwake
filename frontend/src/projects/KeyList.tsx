@@ -86,7 +86,8 @@ export function KeyList({
                 {revoked && <span className="sw-tag">Revoked</span>}
               </div>
               {servesDsn(key) && (
-                <code className="sw-key__dsn" aria-label="Masked DSN">
+                <code className="sw-key__dsn">
+                  <span className="sw-visually-hidden">Masked DSN: </span>
                   {maskedDsn(project.dsnTemplate, key)}
                 </code>
               )}

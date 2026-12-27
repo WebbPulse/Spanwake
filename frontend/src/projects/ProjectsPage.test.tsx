@@ -154,9 +154,9 @@ describe('ProjectsPage', () => {
       'https://ingest.example.test'
     );
     const keys = await screen.findByRole('list', { name: 'Ingest keys' });
-    expect(within(keys).getByLabelText('Masked DSN')).toHaveTextContent(
-      'https://feedfa••••••••@ingest.example.test/42'
-    );
+    expect(
+      within(keys).getByText('Masked DSN:').parentElement
+    ).toHaveTextContent('https://feedfa••••••••@ingest.example.test/42');
     expect(document.body).not.toHaveTextContent(FAKE_SECRET);
   });
 

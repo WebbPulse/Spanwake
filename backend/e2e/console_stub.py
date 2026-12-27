@@ -34,7 +34,7 @@ SEVERITIES: Final = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL")
 SHAPES: Final[dict[str, str]] = {"logs": "log_search", "histograms": "histogram", "traces": "trace"}
 
 
-@dataclass(frozen=True)
+@dataclass
 class ApiStub:
     """How the stubbed API answers.
 

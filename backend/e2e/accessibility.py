@@ -33,9 +33,11 @@ FOCUS_PROBLEM_SCRIPT: Final = """() => {
   const reach = Math.max(0, width + parseFloat(style.outlineOffset));
   const box = shown.getBoundingClientRect();
   for (let parent = shown.parentElement; parent !== null; parent = parent.parentElement) {
-    if (getComputedStyle(parent).overflowX === 'visible') continue;
+    if (getComputedStyle(parent).overflow === 'visible') continue;
     const clip = parent.getBoundingClientRect();
-    if (box.left - reach < clip.left || box.right + reach > clip.right) {
+    const across = box.left - reach < clip.left || box.right + reach > clip.right;
+    const down = box.top - reach < clip.top || box.bottom + reach > clip.bottom;
+    if (across || down) {
       return `${name} has its focus outline clipped by .${parent.className}`;
     }
   }

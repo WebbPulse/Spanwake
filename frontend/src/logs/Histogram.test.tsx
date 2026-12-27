@@ -90,6 +90,17 @@ describe('Histogram', () => {
     expect(screen.queryByTestId('histogram-brush')).not.toBeInTheDocument();
   });
 
+  it('narrows the range to the bucket being read on Enter', () => {
+    const { onBrush, plot } = renderChart();
+
+    fireEvent.keyDown(plot, { key: 'Enter' });
+    expect(onBrush).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+    fireEvent.keyDown(plot, { key: 'Enter' });
+    expect(onBrush).toHaveBeenCalledWith(START_MS, START_MS + 5 * 60_000);
+  });
+
   it('treats a click as a pointer, not a zoom', () => {
     const { onBrush, plot } = renderChart();
 
@@ -114,7 +125,7 @@ describe('Histogram', () => {
       'ERRORWARNINFO'
     );
     expect(screen.getByRole('group')).toHaveAccessibleName(
-      '11 logs over the selected range. Use the arrow keys to read each bucket.'
+      '11 logs over the selected range. Use the arrow keys to read each bucket and Enter to zoom in on it.'
     );
   });
 });

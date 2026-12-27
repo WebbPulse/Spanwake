@@ -6,7 +6,7 @@
 
 import { useId, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { TimeRangeBody } from '../api/client';
-import { formatCount } from '../format';
+import { formatCount, nanosToMillis } from '../format';
 import {
   axisTicks,
   describeBar,
@@ -68,8 +68,9 @@ function barAt(bars: readonly HistogramBar[], percent: number): number | null {
 
 /**
  * Draws log volume over the searched range as bars stacked by severity, with
- * a time axis. Hovering or moving with the arrow keys reads a bucket out, and
- * dragging across the chart narrows the search to that span.
+ * a time axis. Hovering or moving with the arrow keys reads a bucket out.
+ * Dragging across the chart narrows the search to that span, and Enter narrows
+ * it to the bucket being read.
  *
  * @param props - The bars, their total, the range and the brush handler.
  * @returns The chart figure, or null when there are no bars to draw.
@@ -150,7 +151,8 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
   }
 
   /**
-   * Moves the read-out bar with the arrow, Home and End keys.
+   * Moves the read-out bar with the arrow, Home and End keys, and narrows the
+   * search to that bar on Enter.
    *
    * @param event - The key press.
    */
@@ -166,6 +168,12 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
     if (next !== undefined) {
       event.preventDefault();
       setActive(next);
+    } else if (event.key === 'Enter' && activeBar !== undefined) {
+      event.preventDefault();
+      onBrush(
+        Math.round(nanosToMillis(activeBar.startUnixNano)),
+        Math.round(nanosToMillis(activeBar.endUnixNano))
+      );
     } else if (event.key === 'Escape') {
       setActive(null);
     }
@@ -180,7 +188,7 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
         className="sw-histogram__plot"
         role="group"
         tabIndex={0}
-        aria-label={`${formatCount(total)} logs over the selected range. Use the arrow keys to read each bucket.`}
+        aria-label={`${formatCount(total)} logs over the selected range. Use the arrow keys to read each bucket and Enter to zoom in on it.`}
         aria-describedby={readoutId}
         data-testid="histogram-plot"
         onPointerDown={onPointerDown}
@@ -263,7 +271,7 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
         >
           {activeBar !== undefined
             ? describeBar(activeBar)
-            : 'Point at a bar or use the arrow keys to read it. Drag across the chart to zoom in.'}
+            : 'Point at a bar or use the arrow keys to read it. Drag across the chart, or press Enter on a bar, to zoom in.'}
         </span>
         <ul className="sw-histogram__legend" aria-label="Severities">
           {bands.map((band) => (
