@@ -116,6 +116,7 @@ class Span:
         service: The service.
         status: The status code.
         project_id: The owning project.
+        environment: The deployment environment.
         kind: The span kind.
         status_message: The status description.
         trace_state: The W3C trace state.
@@ -132,6 +133,7 @@ class Span:
     service: str = "checkout"
     status: SpanStatus = "ok"
     project_id: str = PROJECT
+    environment: str = "production"
     kind: SpanKind = "server"
     status_message: str = ""
     trace_state: str = ""
@@ -247,7 +249,7 @@ class Store:
                         end_timestamp_unix_nano=to_unix_nano(span.at) + span.duration_ns,
                         duration_ns=span.duration_ns,
                         service=span.service,
-                        environment="production",
+                        environment=span.environment,
                         trace_id=span.trace_id,
                         span_id=span.span_id,
                         parent_span_id=span.parent_span_id,
