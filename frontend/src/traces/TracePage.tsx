@@ -9,7 +9,8 @@ import { useMemo, useState } from 'react';
 import { readAllPages } from '../api/client';
 import { useAsyncResult, useQueryClient, type AsyncTask } from '../api/hooks';
 import type { LogEntry, SpanEntry } from '../api/schemas';
-import { formatCount, formatDuration, formatTimestamp } from '../format';
+import { formatCount, formatDuration } from '../format';
+import { Timestamp } from '../ui/Timestamp';
 import { LogDetail } from '../logs/LogDetail';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import { RouteLink } from '../navigation/RouteLink';
@@ -123,7 +124,7 @@ export function TracePage({
             {formatCount(layout.services.length)}{' '}
             {layout.services.length === 1 ? 'service' : 'services'} ·{' '}
             {formatDuration(layout.durationNs)} · started{' '}
-            {formatTimestamp(layout.startUnixNano)}
+            <Timestamp unixNano={layout.startUnixNano} />
           </p>
         )}
       </header>
@@ -374,9 +375,10 @@ function TraceLogList({ logs, label }: TraceLogListProps) {
               setOpen(open === index ? null : index);
             }}
           >
-            <time className="sw-log__time">
-              {formatTimestamp(entry.timestampUnixNano)}
-            </time>
+            <Timestamp
+              className="sw-log__time"
+              unixNano={entry.timestampUnixNano}
+            />
             <span className={`sw-sev sw-sev--${entry.severity.toLowerCase()}`}>
               {entry.severity}
             </span>

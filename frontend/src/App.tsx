@@ -78,9 +78,11 @@ export function App({ client, projects }: AppProps) {
               <LogSearchPage search={route.search} navigate={navigate} />
             )}
           </main>
-          <footer className="sw-footer" data-testid="console-api">
-            API: {appConfig.apiBaseUrl}
-          </footer>
+          {import.meta.env.DEV && (
+            <footer className="sw-footer" data-testid="console-api">
+              API: {appConfig.apiBaseUrl}
+            </footer>
+          )}
         </div>
       </ProjectsClientContext>
     </QueryClientContext>
