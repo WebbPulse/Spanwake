@@ -119,10 +119,24 @@ class RunAccount:
 
 
 @dataclass(frozen=True, kw_only=True)
+class Profile:
+    """What `GET /v1/me` says about the signed-in user.
+
+    Attributes:
+        email: Their address.
+        orgs: Their role in each of their orgs, by org id.
+    """
+
+    email: str
+    orgs: dict[str, str]
+
+
+@dataclass(frozen=True, kw_only=True)
 class Tenant:
     """What a journey needs of the run's org.
 
     Attributes:
+        email: The owner's address.
         org_id: The org.
         project_id: Its one project.
         key_id: The ingest key's id.
@@ -130,6 +144,7 @@ class Tenant:
         ingest: A client carrying the ingest key.
     """
 
+    email: str
     org_id: str
     project_id: str
     key_id: str
@@ -147,6 +162,22 @@ class Tenant:
         """
         with guarded("POST /v1/logs"):
             return self.ingest.post("/v1/logs", json=body)
+
+    def profile(self) -> Profile:
+        """Read the signed-in user's own profile and orgs.
+
+        Returns:
+            The profile.
+
+        Raises:
+            TenantError: When the profile route does not answer 200.
+        """
+        with guarded("GET /v1/me"):
+            response = self.api.get("/v1/me")
+            _require(response, "GET /v1/me", HTTPStatus.OK)
+            body = response.json()
+            orgs = {str(org["org_id"]): str(org["role"]) for org in body["orgs"]}
+            return Profile(email=str(body["email"]), orgs=orgs)
 
     def ingested_bytes(self) -> int:
         """Read what the org has ingested this month.
@@ -254,6 +285,7 @@ def open_tenant(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin
         secret = str(key.json()["secret"])
         mask(secret)
         return Tenant(
+            email=account.email,
             org_id=org_id,
             project_id=project_id,
             key_id=str(key.json()["key_id"]),

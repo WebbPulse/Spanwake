@@ -60,9 +60,6 @@ extend-exclude = ["build", "dist", "htmlcov", ".venv", "venv"]
 [tool.ruff.lint.isort]
 known-first-party = ["app", "e2e"]
 
-[tool.ruff.lint.extend-per-file-ignores]
-"e2e/test_*.py" = ["S101"]
-
 [tool.bandit]
 exclude_dirs = [".venv", "venv", "__pycache__", ".pytest_cache", ".ruff_cache"]
 
