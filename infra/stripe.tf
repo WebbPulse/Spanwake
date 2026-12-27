@@ -38,11 +38,11 @@ resource "aws_ssm_parameter" "stripe_webhook_secret" {
   count = var.stripe_billing_enabled ? 1 : 0
 
   name        = local.stripe_webhook_secret_parameter_name
-  description = "Stripe webhook signing secret for ${local.prefix}. The stripe-billing module writes the value when it creates the endpoint; Terraform seeds a placeholder and ignores the value."
+  description = "Stripe webhook signing secret for ${local.prefix}, put out of band from the endpoint registered in the Stripe dashboard. Terraform seeds a placeholder and ignores the value."
   type        = "SecureString"
   tier        = "Standard"
   key_id      = "alias/aws/ssm"
-  value       = "set-by-stripe-billing"
+  value       = "set-out-of-band"
 
   lifecycle {
     ignore_changes = [value]
@@ -51,16 +51,13 @@ resource "aws_ssm_parameter" "stripe_webhook_secret" {
 
 module "stripe_billing" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/stripe-billing"
-  version = "2.64.0"
+  version = "2.95.2"
   count   = var.stripe_billing_enabled ? 1 : 0
 
   product           = local.project
   environment       = var.environment
   stripe_account_id = local.stripe_account_id
   live_mode         = var.environment == "production"
-
-  stripe_webhook_url                   = "${module.api.api_url}/billing/stripe/webhook"
-  stripe_webhook_secret_parameter_name = aws_ssm_parameter.stripe_webhook_secret[0].name
 
   products = {
     plan = {
