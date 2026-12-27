@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 
+import { isWebbPulseErrorBody } from '@webbpulse/api-client';
 import {
   array,
   isRecord,
@@ -281,6 +282,9 @@ export function resultsPageDecoder<T>(
  *   structured `detail`, otherwise null.
  */
 export function errorDetail(body: unknown): string | null {
+  if (isWebbPulseErrorBody(body)) {
+    return body.message;
+  }
   if (!isRecord(body)) {
     return null;
   }

@@ -5,7 +5,7 @@ import {
 } from '@webbpulse/vitest-config/pending';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, type QueryClient } from '../api/client';
+import { ApiError, NetworkError, type QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, LogEntry } from '../api/schemas';
 import { accepted, BASE_NANO, makeClient, makeLog } from '../test/fixtures';
@@ -283,8 +283,58 @@ describe('LogSearchPage', () => {
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.map((alert) => alert.textContent)).toEqual([
       'the time range may cover at most 7 days',
-      'You are not signed in to an organisation that can run this query.',
+      'Your session has expired. Sign in again to continue.',
     ]);
+  });
+
+  it('runs a failed search again on retry', async () => {
+    const startLogSearch = vi
+      .fn<QueryClient['startLogSearch']>()
+      .mockRejectedValueOnce(new ApiError(503, 'engine: connection reset'))
+      .mockResolvedValue(accepted('l1'));
+    render(
+      <LogSearchPage
+        search={DEFAULT_LOG_SEARCH}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
+      { wrapper: withClient({ ...searchClient(), startLogSearch }) }
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Spanwake could not complete this request');
+    expect(alert).not.toHaveTextContent('connection reset');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('payment declined')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(startLogSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the loaded logs and retries only the page that failed', async () => {
+    const client = searchClient();
+    let reads = 0;
+    const readLogPage: QueryClient['readLogPage'] = (...args) => {
+      reads += 1;
+      return reads === 2
+        ? Promise.reject(new NetworkError(new TypeError('Failed to fetch')))
+        : client.readLogPage(...args);
+    };
+    render(
+      <LogSearchPage
+        search={DEFAULT_LOG_SEARCH}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
+      { wrapper: withClient({ ...client, readLogPage }) }
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('session started')).toBeVisible();
+    expect(screen.getByText('payment declined')).toBeVisible();
+    expect(client.startLogSearch).toHaveBeenCalledTimes(1);
   });
 
   it('says so when nothing matches and offers a broader search', async () => {

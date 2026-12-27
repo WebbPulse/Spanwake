@@ -12,7 +12,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { describeError, type QueryClient } from './client';
+import type { QueryClient } from './client';
+import { classifyFailure, type ApiFailure } from './failure';
 import type { ResultsPage } from './schemas';
 
 /** Carries the console's query client to the views. */
@@ -40,7 +41,12 @@ export function useQueryClient(): QueryClient {
 export type AsyncState<T> =
   | { readonly status: 'idle' }
   | { readonly status: 'loading' }
-  | { readonly status: 'error'; readonly message: string }
+  | {
+      readonly status: 'error';
+      readonly message: string;
+      readonly failure: ApiFailure;
+      readonly retry: () => void;
+    }
   | { readonly status: 'ready'; readonly value: T };
 
 /** Async work that can be cancelled. */
@@ -49,11 +55,13 @@ export type AsyncTask<T> = (signal: AbortSignal) => Promise<T>;
 type Settled<T> =
   | {
       readonly task: AsyncTask<T>;
+      readonly attempt: number;
       readonly status: 'error';
-      readonly message: string;
+      readonly failure: ApiFailure;
     }
   | {
       readonly task: AsyncTask<T>;
+      readonly attempt: number;
       readonly status: 'ready';
       readonly value: T;
     };
@@ -63,10 +71,15 @@ type Settled<T> =
  * the task so it changes only when its inputs do.
  *
  * @param task - The work to run, or null to run nothing.
- * @returns Idle without a task, loading until it settles, then its outcome.
+ * @returns Idle without a task, loading until it settles, then its outcome. A
+ *   failure carries a function that runs the task again.
  */
 export function useAsyncResult<T>(task: AsyncTask<T> | null): AsyncState<T> {
   const [settled, setSettled] = useState<Settled<T> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setAttempt((current) => current + 1);
+  }, []);
 
   useEffect(() => {
     if (task === null) {
@@ -76,29 +89,39 @@ export function useAsyncResult<T>(task: AsyncTask<T> | null): AsyncState<T> {
     task(controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) {
-          setSettled({ task, status: 'ready', value });
+          setSettled({ task, attempt, status: 'ready', value });
         }
       },
       (error: unknown) => {
         if (!controller.signal.aborted) {
-          setSettled({ task, status: 'error', message: describeError(error) });
+          setSettled({
+            task,
+            attempt,
+            status: 'error',
+            failure: classifyFailure(error),
+          });
         }
       }
     );
     return () => {
       controller.abort();
     };
-  }, [task]);
+  }, [task, attempt]);
 
   if (task === null) {
     return { status: 'idle' };
   }
-  if (settled?.task !== task) {
+  if (settled?.task !== task || settled.attempt !== attempt) {
     return { status: 'loading' };
   }
   return settled.status === 'ready'
     ? { status: 'ready', value: settled.value }
-    : { status: 'error', message: settled.message };
+    : {
+        status: 'error',
+        message: settled.failure.message,
+        failure: settled.failure,
+        retry,
+      };
 }
 
 /**
@@ -125,29 +148,36 @@ export interface PagedSource<T> {
 export type PagedState<T> =
   | { readonly status: 'idle' }
   | { readonly status: 'loading' }
-  | { readonly status: 'error'; readonly message: string }
+  | {
+      readonly status: 'error';
+      readonly message: string;
+      readonly failure: ApiFailure;
+      readonly retry: () => void;
+    }
   | {
       readonly status: 'ready';
       readonly items: readonly T[];
       readonly hasMore: boolean;
       readonly loadingMore: boolean;
-      readonly moreError: string | null;
+      readonly moreError: ApiFailure | null;
     };
 
 type PagedSettled<T> =
   | {
       readonly source: PagedSource<T>;
+      readonly attempt: number;
       readonly kind: 'failed';
-      readonly message: string;
+      readonly failure: ApiFailure;
     }
   | {
       readonly source: PagedSource<T>;
+      readonly attempt: number;
       readonly kind: 'loaded';
       readonly queryId: string;
       readonly items: readonly T[];
       readonly nextToken: string | null;
       readonly loadingMore: boolean;
-      readonly moreError: string | null;
+      readonly moreError: ApiFailure | null;
     };
 
 /**
@@ -161,6 +191,10 @@ export function usePagedQuery<T>(
   source: PagedSource<T> | null
 ): readonly [PagedState<T>, () => void] {
   const [settled, setSettled] = useState<PagedSettled<T> | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setAttempt((current) => current + 1);
+  }, []);
   const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -177,6 +211,7 @@ export function usePagedQuery<T>(
         if (!signal.aborted) {
           setSettled({
             source,
+            attempt,
             kind: 'loaded',
             queryId,
             items: page.items,
@@ -188,19 +223,25 @@ export function usePagedQuery<T>(
       })
       .catch((error: unknown) => {
         if (!signal.aborted) {
-          setSettled({ source, kind: 'failed', message: describeError(error) });
+          setSettled({
+            source,
+            attempt,
+            kind: 'failed',
+            failure: classifyFailure(error),
+          });
         }
       });
     return () => {
       controller.abort();
     };
-  }, [source]);
+  }, [source, attempt]);
 
   const loadMore = useCallback(() => {
     const controller = controllerRef.current;
     if (
       settled?.kind !== 'loaded' ||
       settled.source !== source ||
+      settled.attempt !== attempt ||
       settled.nextToken === null ||
       settled.loadingMore ||
       controller === null
@@ -227,21 +268,29 @@ export function usePagedQuery<T>(
           setSettled({
             ...current,
             loadingMore: false,
-            moreError: describeError(error),
+            moreError: classifyFailure(error),
           });
         }
       }
     );
-  }, [settled, source]);
+  }, [settled, source, attempt]);
 
   if (source === null) {
     return [{ status: 'idle' }, loadMore];
   }
-  if (settled?.source !== source) {
+  if (settled?.source !== source || settled.attempt !== attempt) {
     return [{ status: 'loading' }, loadMore];
   }
   if (settled.kind === 'failed') {
-    return [{ status: 'error', message: settled.message }, loadMore];
+    return [
+      {
+        status: 'error',
+        message: settled.failure.message,
+        failure: settled.failure,
+        retry,
+      },
+      loadMore,
+    ];
   }
   return [
     {

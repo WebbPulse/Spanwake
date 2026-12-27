@@ -7,7 +7,12 @@
 
 import { useMemo, useState } from 'react';
 import { readAllPages } from '../api/client';
-import { useAsyncResult, useQueryClient, type AsyncTask } from '../api/hooks';
+import {
+  useAsyncResult,
+  useQueryClient,
+  type AsyncState,
+  type AsyncTask,
+} from '../api/hooks';
 import type { LogEntry, SpanEntry } from '../api/schemas';
 import { formatCount, formatDuration } from '../format';
 import { Timestamp } from '../ui/Timestamp';
@@ -16,7 +21,8 @@ import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { AttributeTable, ErrorNotice, Loading } from '../ui/Status';
+import { RequestError } from '../ui/RequestError';
+import { AttributeTable, Loading } from '../ui/Status';
 import {
   findSpan,
   linkedLogSearch,
@@ -129,7 +135,9 @@ export function TracePage({
         )}
       </header>
       {trace.status === 'loading' && <Loading label="Loading trace" />}
-      {trace.status === 'error' && <ErrorNotice message={trace.message} />}
+      {trace.status === 'error' && (
+        <RequestError failure={trace.failure} onRetry={trace.retry} />
+      )}
       {layout !== null && layout.rows.length === 0 && (
         <p className="sw-empty">
           No spans were found for this trace in the searched window. Spans can
@@ -141,13 +149,19 @@ export function TracePage({
           layout={layout}
           spanId={spanId}
           logs={logs.status === 'ready' ? logs.value : null}
-          logsError={logs.status === 'error' ? logs.message : null}
+          logsError={logs.status === 'error' ? logs : null}
           onSelect={select}
         />
       )}
     </section>
   );
 }
+
+/** The state of a read that failed. */
+type RequestFailed = Extract<
+  AsyncState<readonly LogEntry[]>,
+  { readonly status: 'error' }
+>;
 
 /** Props for {@link TraceBodyView}. */
 interface TraceBodyViewProps {
@@ -158,7 +172,7 @@ interface TraceBodyViewProps {
   /** The trace's logs, or null while they load. */
   readonly logs: readonly LogEntry[] | null;
   /** Why the logs failed to load, or null. */
-  readonly logsError: string | null;
+  readonly logsError: RequestFailed | null;
   /** Selects a span. */
   readonly onSelect: (spanId: string | null) => void;
 }
@@ -241,7 +255,9 @@ function TraceBodyView({
       )}
       <section className="sw-trace__logs" aria-labelledby="trace-logs-heading">
         <h3 id="trace-logs-heading">Logs in this trace</h3>
-        {logsError !== null && <ErrorNotice message={logsError} />}
+        {logsError !== null && (
+          <RequestError failure={logsError.failure} onRetry={logsError.retry} />
+        )}
         {logs === null && logsError === null && (
           <Loading label="Loading trace logs" />
         )}
