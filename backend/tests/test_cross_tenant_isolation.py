@@ -17,7 +17,9 @@ a deployed run has no principal to act as, and every signed-in e2e case is skipp
 
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Final
 
@@ -41,6 +43,8 @@ from webbpulse.tenancy import Org, OrgContext, OrgId
 
 from app.domains.analysis.dependencies import get_analysis_settings, get_model_client
 from app.domains.analysis.settings import AnalysisSettings
+from app.domains.error_groups.dependencies import get_error_group_store
+from app.domains.error_groups.grouping import aggregate, log_occurrences
 from app.domains.ingest.dependencies import get_key_resolver, get_record_sink
 from app.domains.ingest.sentry_router import ENVELOPE_PATH, SDK_ENVELOPE_PATH
 from app.domains.projects.dependencies import (
@@ -64,6 +68,7 @@ from app.domains.query.page_tokens import PageTokenCodec
 from app.settings import get_settings
 from app.wiring import build_app
 from tests.domains.analysis.conftest import FakeModel
+from tests.domains.error_groups.conftest import PYTHON_TRACEBACK_V1, exception_log
 from tests.domains.query.conftest import BASE, PAGE_TOKEN_KEY, Log, Span, Store
 
 if TYPE_CHECKING:
@@ -116,6 +121,9 @@ KEYS_PATH: Final = "/v1/orgs/{org_id}/projects/{project_id}/api-keys"
 KEY_REQUEST: Final[JsonValue] = {"name": "ci", "scopes": ["ingest:write"]}
 """A key request that passes validation."""
 
+GROUP_PATH: Final = "/v1/orgs/{org_id}/error-groups/{group_id}"
+"""The route that changes an error group's state."""
+
 INGEST_HOST: Final = "ingest.staging.spanwake.dev"
 """The ingest host the projects domain needs configured."""
 
@@ -126,6 +134,7 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_projects_settings,
     get_key_resolver,
     get_record_sink,
+    get_error_group_store,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -326,7 +335,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, an ingest key, a trace and a started query in one org.
+    """Create a project, an ingest key, a trace, an error group and a started query in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -361,6 +370,10 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
             json=KEY_REQUEST,
         )
         assert key.status_code == status.HTTP_201_CREATED, key.text
+        groups = get_error_group_store()
+        error = exception_log("KeyError", f"secret for {tenant.org.name}", PYTHON_TRACEBACK_V1, tenant_id=org_id)
+        asyncio.run(groups.record(aggregate(log_occurrences([replace(error, project_id=project_id)]))))
+        [group] = asyncio.run(groups.list(org_id, limit=10)).items
         query = tenant.requester.request("POST", "/v1/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
@@ -369,8 +382,9 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 "key_id": _field(key.text, "key_id"),
                 "query_id": _field(query.text, "query_id"),
                 "trace_id": trace_id,
+                "group_id": group.group_id,
             },
-            bodies={("POST", KEYS_PATH): KEY_REQUEST},
+            bodies={("POST", KEYS_PATH): KEY_REQUEST, ("PATCH", GROUP_PATH): {"state": "resolved"}},
         )
 
     return seed
