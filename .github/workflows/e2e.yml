@@ -36,3 +36,6 @@ jobs:
       terraform-timeout-minutes: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 45 || 20 }}
       page-budget-opt-out-reason: The console is a static shell that makes no API call, so the page-load harness has nothing to measure until it reads the API.
       enforce-page-budget: false
+      api-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '21gq5aohkk' || '' }}
+      access-log-group: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/aws/apigateway/spanwake-staging-api' || '' }}
+      gate-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/spanwake-staging/access-gate/origin-verify' || '' }}
