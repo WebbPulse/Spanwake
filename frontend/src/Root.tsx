@@ -59,7 +59,7 @@ export function Root({
   orgList,
   createOrg,
   identityOrigin,
-  client,
+  queryClientFor,
   projects,
 }: RootProps) {
   return (
@@ -105,7 +105,7 @@ export function Root({
                   <OrgsUnavailable retry={retry} />
                 )}
               >
-                <App client={client} projects={projects} />
+                <App queryClientFor={queryClientFor} projects={projects} />
               </OrgProvider>
             }
           />

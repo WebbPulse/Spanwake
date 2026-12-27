@@ -163,6 +163,27 @@ class Tenant:
         with guarded("POST /v1/logs"):
             return self.ingest.post("/v1/logs", json=body)
 
+    def call(self, method: str, path: str, *, accepted: HTTPStatus, body: dict[str, object] | None = None) -> bytes:
+        """Make one request as the org's owner and insist on its status.
+
+        Args:
+            method: The HTTP method.
+            path: The path.
+            accepted: The one status that is not a failure.
+            body: The JSON body, or None to send none.
+
+        Returns:
+            The answer's body.
+
+        Raises:
+            TenantError: When the route answers anything else.
+        """
+        step = f"{method} {path}"
+        with guarded(step):
+            response = self.api.request(method, path, json=body)
+            _require(response, step, accepted)
+            return response.content
+
     def profile(self) -> Profile:
         """Read the signed-in user's own profile and orgs.
 

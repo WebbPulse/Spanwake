@@ -23,6 +23,15 @@ locals {
     "GET /v1/me"                                                            = { integration = "api" }
     "GET /v1/billing/plan"                                                  = { integration = "api" }
     "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/logs"                                     = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/traces"                                   = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/histograms"                               = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/errors"                                   = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/latency"                                  = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/trace-search"                             = { integration = "api" }
+    "GET /v1/orgs/{org_id}/query/{query_id}"                                = { integration = "api" }
+    "GET /v1/orgs/{org_id}/query/{query_id}/results"                        = { integration = "api" }
+    "POST /v1/orgs/{org_id}/analysis/traces/{trace_id}/explain"             = { integration = "api" }
     "POST /v1/orgs"                                                         = { integration = "api" }
     "GET /v1/orgs/{org_id}"                                                 = { integration = "api" }
     "PATCH /v1/orgs/{org_id}"                                               = { integration = "api" }

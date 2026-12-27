@@ -10,39 +10,41 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Annotated, Final
 
 import duckdb
 import pytest
+from fastapi import Header, HTTPException, status
 from fastapi.testclient import TestClient
+from webbpulse.tenancy import Org, OrgContext, OrgId
 
 from app.domains.ingest.firehose import FirehoseLine, log_line, span_line
 from app.domains.ingest.rows import LogRow, SpanEvent, SpanKind, SpanLink, SpanRow, SpanStatus, partition_key
+from app.domains.projects.dependencies import get_org_context
 from app.domains.query.compiler import Caller, to_unix_nano
 from app.domains.query.dependencies import (
-    get_caller_resolver,
     get_clock,
     get_query_engine,
     get_query_registry,
     get_scan_meter,
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
-from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.domains.query.memory import InMemoryQueryRegistry, InMemoryScanMeter
 from app.domains.query.page_tokens import PageTokenCodec
 from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
 from app.wiring import DOMAINS, build_app
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
 BASE: Final = datetime(2026, 12, 9, 7, 0, tzinfo=UTC)
 """The moment fixture data is written around."""
 
-TENANT_A: Final = "tenant-a"
+TENANT_A: Final = "01JF00000000000000000000AA"
 """The tenant most tests query as."""
 
-TENANT_B: Final = "tenant-b"
+TENANT_B: Final = "01JF00000000000000000000BB"
 """Another tenant, whose data must never be returned to `TENANT_A`."""
 
 BEARER_A: Final = "token-a"
@@ -272,6 +274,40 @@ class Store:
         )
 
 
+def member_of(orgs: Mapping[str, str]) -> Callable[[str, str], OrgContext]:
+    """Stand in for the org directory, with one member per org, told apart by bearer token.
+
+    Args:
+        orgs: Each bearer token's org.
+
+    Returns:
+        The replacement for `get_org_context`.
+    """
+
+    def resolve(org_id: str, authorization: Annotated[str, Header()] = "") -> OrgContext:
+        """Resolve the caller's membership of the path's org.
+
+        Args:
+            org_id: The org the path names.
+            authorization: The request's Authorization header.
+
+        Returns:
+            The caller's viewer membership.
+
+        Raises:
+            HTTPException: 401 for an unknown token, 404 for an org the caller is not in.
+        """
+        own = orgs.get(authorization.removeprefix("Bearer "))
+        if own is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+        if own != org_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        org = Org(org_id=OrgId(own), slug="acme", name="Acme", status="active", created_at=BASE)
+        return OrgContext(org=org, user_id="user-1", role="viewer")
+
+    return resolve
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     """Run anyio-marked tests on asyncio only.
@@ -342,13 +378,7 @@ def query_client(aws_credentials: None, engine: DuckDBQueryEngine, meter: InMemo
     """
     _ = aws_credentials
     app = build_app([DOMAINS["query"]])
-    resolver = InMemoryCallerResolver(
-        {
-            BEARER_A: Caller(tenant_id=TENANT_A),
-            BEARER_B: Caller(tenant_id=TENANT_B, max_range=timedelta(hours=1)),
-        }
-    )
-    app.dependency_overrides[get_caller_resolver] = lambda: resolver
+    app.dependency_overrides[get_org_context] = member_of({BEARER_A: TENANT_A, BEARER_B: TENANT_B})
     app.dependency_overrides[get_query_engine] = lambda: engine
     app.dependency_overrides[get_scan_meter] = lambda: meter
     registry = InMemoryQueryRegistry()

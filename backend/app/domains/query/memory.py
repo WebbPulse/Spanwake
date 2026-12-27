@@ -1,7 +1,6 @@
-"""In-memory implementations of the query ports, the defaults until durable ones exist.
+"""In-memory implementations of the query ports, and the engine of a deployment with no telemetry store.
 
-The caller resolver knows no tokens and the default engine refuses every query, so an
-unconfigured deployment answers 401 or 503 rather than reading data it should not.
+The unconfigured engine refuses every query, so such a deployment answers 503.
 """
 
 from __future__ import annotations
@@ -12,9 +11,7 @@ from typing import TYPE_CHECKING
 from app.domains.query.ports import EngineUnavailableError, UnknownExecutionError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    from app.domains.query.compiler import Caller, CompiledQuery, Dialect, QueryShape
+    from app.domains.query.compiler import CompiledQuery, Dialect, QueryShape
     from app.domains.query.ports import QueryRecord, QueryStatus, ResultPage
 
 
@@ -31,29 +28,6 @@ class MeteredScan:
     tenant_id: str
     shape: QueryShape
     bytes_scanned: int
-
-
-class InMemoryCallerResolver:
-    """Resolves tokens from a fixed table."""
-
-    def __init__(self, callers: Mapping[str, Caller] | None = None) -> None:
-        """Hold the token table.
-
-        Args:
-            callers: Tokens and the callers they act for, or None for none.
-        """
-        self._callers = dict(callers or {})
-
-    async def resolve(self, token: str) -> Caller | None:
-        """Look a token up.
-
-        Args:
-            token: The presented bearer token.
-
-        Returns:
-            The caller, or None when the token is unknown.
-        """
-        return self._callers.get(token)
 
 
 class InMemoryQueryRegistry:

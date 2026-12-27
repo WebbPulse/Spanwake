@@ -38,7 +38,7 @@ describe('createQueryClient', () => {
       ],
     ]);
     const sleep = vi.fn(noSleep);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example/',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
@@ -69,9 +69,9 @@ describe('createQueryClient', () => {
       error: null,
     });
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-      'POST https://api.example/v1/query/logs',
-      `GET https://api.example/v1/query/${QUERY_ID}`,
-      `GET https://api.example/v1/query/${QUERY_ID}`,
+      'POST https://api.example/v1/orgs/org%2F1/query/logs',
+      `GET https://api.example/v1/orgs/org%2F1/query/${QUERY_ID}`,
+      `GET https://api.example/v1/orgs/org%2F1/query/${QUERY_ID}`,
     ]);
     expect(calls[0]?.authorization).toBe('Bearer tok');
     expect(calls[0]?.body).toEqual(body);
@@ -82,7 +82,7 @@ describe('createQueryClient', () => {
     const { fetchImpl, calls } = scriptedFetch([
       [200, { shape: 'log_search', items: [], next_page_token: null }],
     ]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
@@ -91,13 +91,13 @@ describe('createQueryClient', () => {
     await client.readLogPage(QUERY_ID, 'next-1', 50, signal);
 
     expect(calls[0]?.url).toBe(
-      `https://api.example/v1/query/${QUERY_ID}/results?page_size=50&page_token=next-1`
+      `https://api.example/v1/orgs/org%2F1/query/${QUERY_ID}/results?page_size=50&page_token=next-1`
     );
   });
 
   it('sends nothing when there is no access token', async () => {
     const { fetchImpl, calls } = scriptedFetch([]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve(null),
       fetch: fetchImpl,
@@ -115,7 +115,7 @@ describe('createQueryClient', () => {
     const { fetchImpl } = scriptedFetch([
       [401, { detail: 'A valid bearer token is required.' }],
     ]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
@@ -145,7 +145,7 @@ describe('createQueryClient', () => {
         },
       ],
     ]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
@@ -160,7 +160,7 @@ describe('createQueryClient', () => {
     const { fetchImpl } = scriptedFetch([
       [200, { shape: 'trace', items: [], next_page_token: null }],
     ]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
@@ -203,7 +203,7 @@ describe('createQueryClient', () => {
     const { fetchImpl } = scriptedFetch([
       [200, { shape: 'trace', items: [span], next_page_token: null }],
     ]);
-    const client = createQueryClient({
+    const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,

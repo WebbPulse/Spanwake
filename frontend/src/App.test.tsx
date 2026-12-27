@@ -34,6 +34,7 @@ function pendingClient() {
 /** Renders the console for a signed-in user, with queries that never finish. */
 function renderApp(): void {
   const api = new FakeApi();
+  const client = pendingClient();
   render(
     <MemoryRouter>
       <AuthProvider client={api.auth}>
@@ -46,7 +47,7 @@ function renderApp(): void {
           })}
           path={PROFILE_PATH}
         >
-          <App client={pendingClient()} projects={makeProjectsClient()} />
+          <App queryClientFor={() => client} projects={makeProjectsClient()} />
         </OrgProvider>
       </AuthProvider>
     </MemoryRouter>

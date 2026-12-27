@@ -49,7 +49,7 @@ export function connectConsole({
     }),
     createOrg: createOrgCreator(request),
     identityOrigin: identityOriginFrom(baseUrl),
-    client: createQueryClient(connection),
+    queryClientFor: (orgId) => createQueryClient(orgId, connection),
     projects: createProjectsClient(request),
   };
 }

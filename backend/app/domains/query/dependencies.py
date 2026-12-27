@@ -1,7 +1,8 @@
-"""FastAPI dependencies for the query routes, the seams later tickets swap implementations at.
+"""FastAPI dependencies for the query routes: the engine, the registry and the scan meter.
 
-The defaults are process-wide in-memory fakes. The resolver knows no tokens and the engine
-refuses every query, so an unconfigured deployment reads nothing.
+Queries run on Athena where the settings name a workgroup and a Glue database. Anywhere else
+the engine refuses every query. Who is calling is not decided here: the routes take it from the
+org the path names.
 """
 
 from __future__ import annotations
@@ -11,29 +12,18 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from app.db import repository
+from app.domains.query.athena import AthenaQueryEngine, athena_client
 from app.domains.query.compiler import PartitionWindow
-from app.domains.query.memory import (
-    InMemoryCallerResolver,
-    InMemoryQueryRegistry,
-    InMemoryScanMeter,
-    UnconfiguredQueryEngine,
-)
+from app.domains.query.memory import InMemoryScanMeter, UnconfiguredQueryEngine
+from app.domains.query.store import DynamoPageCursors, DynamoQueryRegistry
+from app.settings import get_settings
 
 if TYPE_CHECKING:
-    from app.domains.query.ports import CallerResolver, QueryEngine, QueryRegistry, ScanMeter
+    from app.domains.query.ports import QueryEngine, QueryRegistry, ScanMeter
 
 Clock = Callable[[], datetime]
 """Returns the current time, with a timezone."""
-
-
-@lru_cache(maxsize=1)
-def get_caller_resolver() -> CallerResolver:
-    """Return the process-wide caller resolver.
-
-    Returns:
-        An in-memory resolver with no tokens, until tenant identity is wired.
-    """
-    return InMemoryCallerResolver()
 
 
 @lru_cache(maxsize=1)
@@ -41,9 +31,17 @@ def get_query_engine() -> QueryEngine:
     """Return the process-wide query engine.
 
     Returns:
-        An engine that refuses every query, until the telemetry store exists.
+        The Athena engine, or one that refuses every query where no workgroup and database are set.
     """
-    return UnconfiguredQueryEngine()
+    settings = get_settings()
+    if not settings.telemetry_athena_workgroup or not settings.telemetry_glue_database:
+        return UnconfiguredQueryEngine()
+    return AthenaQueryEngine(
+        athena_client(),
+        workgroup=settings.telemetry_athena_workgroup,
+        database=settings.telemetry_glue_database,
+        cursors=DynamoPageCursors(repository(settings)),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -51,9 +49,9 @@ def get_query_registry() -> QueryRegistry:
     """Return the process-wide query registry.
 
     Returns:
-        An in-memory registry, until a DynamoDB one backs queries across invocations.
+        The registry over the main table, shared by every instance of the function.
     """
-    return InMemoryQueryRegistry()
+    return DynamoQueryRegistry(repository(get_settings()))
 
 
 @lru_cache(maxsize=1)

@@ -36,6 +36,15 @@ PROTECTED_REQUESTS: Final = (
     ("GET", "/v1/query/some-query"),
     ("GET", "/v1/query/some-query/results"),
     ("POST", f"/v1/analysis/traces/{'a' * 32}/explain"),
+    ("POST", f"{ORG}/query/logs"),
+    ("POST", f"{ORG}/query/traces"),
+    ("POST", f"{ORG}/query/histograms"),
+    ("POST", f"{ORG}/query/errors"),
+    ("POST", f"{ORG}/query/latency"),
+    ("POST", f"{ORG}/query/trace-search"),
+    ("GET", f"{ORG}/query/some-query"),
+    ("GET", f"{ORG}/query/some-query/results"),
+    ("POST", f"{ORG}/analysis/traces/{'a' * 32}/explain"),
     ("POST", "/v1/orgs"),
     ("GET", ORG),
     ("PATCH", ORG),
@@ -59,7 +68,7 @@ PROTECTED_REQUESTS: Final = (
     ("PATCH", f"{ORG}/saved-searches/some-search"),
     ("DELETE", f"{ORG}/saved-searches/some-search"),
 )
-"""One request per route the identity authorizer guards, except the public price list."""
+"""One request per route the identity authorizer guards, retired paths included, except the public price list."""
 
 
 @pytest.mark.parametrize("identity_enabled", [None, "false"], ids=["unset", "false"])

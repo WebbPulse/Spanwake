@@ -69,8 +69,8 @@ class ApiStub:
             route.fulfill(status=503, json=_refusal(503, "UNAVAILABLE"))
         elif method == "DELETE":
             route.fulfill(status=204)
-        elif parts[1] == "query":
-            route.fulfill(json=self._query(method, parts[2:]))
+        elif parts[3:4] == ["query"]:
+            route.fulfill(json=self._query(method, parts[4:]))
         elif path == "/v1/orgs":
             route.fulfill(status=201, json=_org(ORG_ID, "Acme"))
         else:
@@ -109,7 +109,7 @@ class ApiStub:
 
         Args:
             method: The HTTP method.
-            parts: The path below `/v1/query`.
+            parts: The path below the org's `query`.
 
         Returns:
             The response body.

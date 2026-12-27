@@ -47,7 +47,7 @@ QueryShape = Literal["log_search", "trace", "histogram", "error_counts", "latenc
 """The query shapes the API answers."""
 
 Dialect = Literal["duckdb", "athena"]
-"""The SQL dialect a statement is rendered for; they differ only in map access and the quantile function."""
+"""The SQL dialect a statement is rendered for; they differ in map access, whole maps and the quantile function."""
 
 Parameter = str | int
 """A value bound to one `?` placeholder."""
@@ -95,21 +95,23 @@ _BUCKET_WIDTHS: Final[dict[BucketWidth, timedelta]] = {
 _TIMESTAMP: Final = '"timestamp"'
 """The stored event time column, quoted because `timestamp` is also a type keyword."""
 
+MAP_COLUMNS: Final = ("attributes", "resource")
+"""The stored string maps, which Athena returns as JSON since it renders a map as ambiguous text."""
+
 _LOG_COLUMNS: Final = (
     f"{_TIMESTAMP} AS timestamp_unix_nano, coalesce(project_id, '') AS project_id, service, environment, severity, "
-    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
-    "attributes, resource"
+    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version"
 )
-"""The log columns a search returns; columns older files lack read as empty."""
+"""The log columns a search returns besides its maps; columns older files lack read as empty."""
 
 _SPAN_COLUMNS: Final = (
     f"{_TIMESTAMP} AS timestamp_unix_nano, duration_ns, coalesce(project_id, '') AS project_id, service, environment, "
     "trace_id, span_id, parent_span_id, coalesce(trace_state, '') AS trace_state, name, "
     "coalesce(kind, 'unspecified') AS kind, status, coalesce(status_message, '') AS status_message, "
-    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, attributes, resource, "
+    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
     "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links"
 )
-"""The span columns a trace lookup returns; columns older files lack read as empty, and events and links as `[]`."""
+"""The span columns a trace lookup returns besides its maps; those older files lack read as empty, or `[]`."""
 
 _TRACE_SORTS: Final[dict[TraceSort, str]] = {
     "newest": "start_unix_nano DESC, trace_id ASC",
@@ -281,6 +283,20 @@ def _map_value(dialect: Dialect, column: str) -> str:
     return f"{column}[?]"
 
 
+def _map_columns(dialect: Dialect) -> str:
+    """Render the stored maps as result columns.
+
+    Args:
+        dialect: The target dialect.
+
+    Returns:
+        The SQL fragment, each map under its own name.
+    """
+    if dialect == "athena":
+        return ", ".join(f"json_format(CAST({column} AS JSON)) AS {column}" for column in MAP_COLUMNS)
+    return ", ".join(MAP_COLUMNS)
+
+
 def _attribute_clause(where: _Where, dialect: Dialect, condition: AttributeFilter) -> None:
     """Add one attribute comparison.
 
@@ -409,7 +425,7 @@ def compile_log_search(
     where, partitions, start, end = _pinned(caller, "logs", request.time_range, window or PartitionWindow())
     _log_filter(where, dialect, request.filter)
     sql = (
-        f"SELECT {_LOG_COLUMNS} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
+        f"SELECT {_LOG_COLUMNS}, {_map_columns(dialect)} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         f"ORDER BY {_TIMESTAMP} DESC, span_id DESC LIMIT ?"
     )
     return CompiledQuery(
@@ -451,7 +467,7 @@ def compile_trace(
     where.add("trace_id = ?", request.trace_id)
     _any_of(where, "project_id", request.projects)
     sql = (
-        f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
+        f"SELECT {_SPAN_COLUMNS}, {_map_columns(dialect)} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         f"ORDER BY {_TIMESTAMP} ASC, span_id ASC LIMIT ?"
     )
     return CompiledQuery(

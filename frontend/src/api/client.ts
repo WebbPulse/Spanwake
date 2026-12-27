@@ -470,12 +470,17 @@ export function createApiRequester(connection: ApiConnection): ApiRequester {
 }
 
 /**
- * Builds a query client over the API at `options.baseUrl`.
+ * Builds a query client for one org over the API at `options.baseUrl`.
  *
+ * @param orgId - The org every query reads.
  * @param options - Where the API is and how to authenticate to it.
  * @returns The client.
  */
-export function createQueryClient(options: QueryClientOptions): QueryClient {
+export function createQueryClient(
+  orgId: string,
+  options: QueryClientOptions
+): QueryClient {
+  const base = `/v1/orgs/${encodeURIComponent(orgId)}/query`;
   const intervals = options.pollIntervalsMs ?? DEFAULT_POLL_INTERVALS_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const sleep = options.sleep ?? timerSleep;
@@ -498,25 +503,25 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
     if (pageToken !== null) {
       params.set('page_token', pageToken);
     }
-    return `/v1/query/${encodeURIComponent(queryId)}/results?${params.toString()}`;
+    return `${base}/${encodeURIComponent(queryId)}/results?${params.toString()}`;
   }
 
   return {
     startLogSearch: (body, signal) =>
       request(
-        '/v1/query/logs',
+        `${base}/logs`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
     startHistogram: (body, signal) =>
       request(
-        '/v1/query/histograms',
+        `${base}/histograms`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
     startTrace: (body, signal) =>
       request(
-        '/v1/query/traces',
+        `${base}/traces`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
@@ -524,7 +529,7 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
       const deadline = Date.now() + timeoutMs;
       for (let attempt = 0; ; attempt += 1) {
         const status = await request(
-          `/v1/query/${encodeURIComponent(queryId)}`,
+          `${base}/${encodeURIComponent(queryId)}`,
           { method: 'GET', signal },
           queryStatusDecoder
         );
