@@ -16,13 +16,16 @@ from webbpulse.identity.api_keys import API_KEYS_TABLE, ApiKeyStore, DynamoApiKe
 from webbpulse.tenancy import OrgContext  # noqa: TC002
 
 from app.db import repository
+from app.domains.billing.meters import build_usage_counter
 from app.domains.projects.resolver import CacheWindows, ProjectKeyResolver
 from app.domains.projects.settings import get_projects_settings
-from app.domains.projects.store import DynamoProjectStore, DynamoUsageLedger
+from app.domains.projects.store import DynamoProjectStore
 from app.settings import get_settings
 
 if TYPE_CHECKING:
-    from app.domains.projects.ports import ProjectStore, UsageLedger
+    from webbpulse.billing.metering import DynamoUsageCounter
+
+    from app.domains.projects.ports import ProjectStore
 
 
 @lru_cache(maxsize=1)
@@ -53,13 +56,13 @@ def get_project_store() -> ProjectStore:
 
 
 @lru_cache(maxsize=1)
-def get_usage_ledger() -> UsageLedger:
-    """Return the daily usage ledger, over the main table.
+def get_usage_counter() -> DynamoUsageCounter:
+    """Return the shared usage counter, over the usage table.
 
     Returns:
-        The ledger.
+        The counter, trusting the open hour's total for `usage_cache_seconds`.
     """
-    return DynamoUsageLedger(repository(get_settings()))
+    return build_usage_counter(get_settings(), total_cache_seconds=get_projects_settings().usage_cache_seconds)
 
 
 def build_key_resolver() -> ProjectKeyResolver:
@@ -72,11 +75,10 @@ def build_key_resolver() -> ProjectKeyResolver:
     return ProjectKeyResolver(
         keys=get_api_key_store(),
         projects=get_project_store(),
-        usage=get_usage_ledger(),
+        usage=get_usage_counter(),
         windows=CacheWindows(
             key_seconds=settings.key_cache_seconds,
             miss_seconds=settings.miss_cache_seconds,
-            usage_seconds=settings.usage_cache_seconds,
             max_entries=settings.cache_entries,
         ),
     )

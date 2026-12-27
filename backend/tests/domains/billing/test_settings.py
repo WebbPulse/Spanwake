@@ -1,4 +1,4 @@
-"""The Stripe meter event sink: the request it sends, and the settings that refuse a live key."""
+"""The billing settings that refuse a live key, and the shared Stripe meter gateway they build."""
 
 from __future__ import annotations
 
@@ -10,20 +10,14 @@ import pytest
 import stripe
 from pydantic import SecretStr, ValidationError
 
-from app.domains.billing.ports import MeterEvent
-from app.domains.billing.stripe_meter import BillingNotConfiguredError, BillingSettings, build_meter_event_sink
+from app.domains.billing.settings import BillingNotConfiguredError, BillingSettings, build_meter_gateway
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 TEST_KEY = "sk_test_" + "x" * 24
-EVENT = MeterEvent(
-    event_name="spanwake_ingest_mb",
-    customer_id="cus_1",
-    value=42,
-    identifier="t1:ingest:2026-12-09T10",
-    timestamp=datetime(2026, 12, 9, 10, tzinfo=UTC),
-)
+IDENTIFIER = "01JF00000000000000000000AA:obs.ingest_bytes:2026-12-09T10:00:00+00:00"
+WINDOW = datetime(2026, 12, 9, 10, tzinfo=UTC)
 
 
 class RecordingTransport(stripe.HTTPClient):
@@ -66,24 +60,25 @@ class RecordingTransport(stripe.HTTPClient):
         """Nothing to close."""
 
 
-def test_sends_a_meter_event_keyed_on_the_identifier() -> None:
-    """The event goes to the meter events endpoint with its payload, time and idempotency key."""
+def test_the_gateway_sends_a_meter_event_keyed_on_the_identifier() -> None:
+    """The event goes to the meter events endpoint with its customer, value, time and identifier."""
     transport = RecordingTransport()
-    sink = build_meter_event_sink(BillingSettings(stripe_api_key=SecretStr(TEST_KEY)), http_client=transport)
+    gateway = build_meter_gateway(BillingSettings(stripe_api_key=SecretStr(TEST_KEY)), http_client=transport)
 
-    sink.send(EVENT)
+    gateway.send_meter_event(
+        event_name="spanwake_ingest_mb", customer_id="cus_1", value=42, identifier=IDENTIFIER, timestamp=WINDOW
+    )
 
-    [(method, url, headers, form)] = transport.requests
+    [(method, url, _, form)] = transport.requests
     assert (method, url) == ("post", "https://api.stripe.com/v1/billing/meter_events")
-    assert headers["Idempotency-Key"] == "spanwake-meter-v1-t1:ingest:2026-12-09T10"
     assert form == {
         "event_name": "spanwake_ingest_mb",
-        "identifier": "t1:ingest:2026-12-09T10",
-        "timestamp": str(int(EVENT.timestamp.timestamp())),
+        "identifier": IDENTIFIER,
+        "timestamp": str(int(WINDOW.timestamp())),
         "payload[stripe_customer_id]": "cus_1",
         "payload[value]": "42",
     }
-    assert TEST_KEY not in repr(sink)
+    assert TEST_KEY not in repr(gateway)
 
 
 def test_settings_read_the_key_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,9 +103,9 @@ def test_settings_refuse_a_live_key_without_echoing_it(monkeypatch: pytest.Monke
     assert live not in str(caught.value)
 
 
-def test_no_key_means_no_sink(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a key, building the sink says so rather than sending unauthenticated."""
+def test_no_key_means_no_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a key, building the gateway says so rather than sending unauthenticated."""
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
 
     with pytest.raises(BillingNotConfiguredError):
-        build_meter_event_sink(BillingSettings())
+        build_meter_gateway(BillingSettings())

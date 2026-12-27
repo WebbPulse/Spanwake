@@ -16,7 +16,7 @@ from app.domains.projects.dependencies import (
     get_api_key_store,
     get_org_context,
     get_project_store,
-    get_usage_ledger,
+    get_usage_counter,
 )
 from app.domains.projects.settings import get_projects_settings
 from app.settings import get_settings
@@ -39,7 +39,7 @@ INGEST_HOST: Final = "ingest.staging.spanwake.dev"
 _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_api_key_store,
     get_project_store,
-    get_usage_ledger,
+    get_usage_counter,
     get_projects_settings,
     get_key_resolver,
     get_record_sink,
