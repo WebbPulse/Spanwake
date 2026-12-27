@@ -62,3 +62,6 @@ jobs:
       api-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '21gq5aohkk' || '' }}
       access-log-group: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/aws/apigateway/spanwake-staging-api' || '' }}
       gate-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/spanwake-staging/access-gate/origin-verify' || '' }}
+      gate-signing-key-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/spanwake-staging/access-gate/signing-private-key' || '' }}
+      gate-key-pair-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'K28HSZHV84VV6R' || '' }}
+      gate-cookie-domain: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'staging.spanwake.dev' || '' }}
