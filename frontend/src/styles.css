@@ -690,13 +690,27 @@ time {
 }
 
 .sw-span__label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sw-span__service,
+.sw-span__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sw-span__service {
   color: var(--sw-accent);
+}
+
+.sw-span__label .sw-tag {
+  flex: none;
+  margin-left: 0;
 }
 
 .sw-span__track {
