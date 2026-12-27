@@ -15,6 +15,21 @@ locals {
   users_table_arn       = module.dynamodb.table_arns["users"]
   rate_limits_table_arn = module.dynamodb.table_arns["rate-limits"]
 
+  ephemeral_users_enabled = var.ephemeral_users_enabled && var.environment == "staging"
+
+  identity_ephemeral_environment = local.ephemeral_users_enabled ? {
+    IDENTITY_EPHEMERAL_USERS_ENABLED = "true"
+  } : {}
+
+  ephemeral_users_sweep_statements = local.ephemeral_users_enabled ? [
+    {
+      Sid      = "SweepEphemeralE2eUsers"
+      Effect   = "Allow"
+      Action   = ["dynamodb:Scan"]
+      Resource = [local.users_table_arn]
+    },
+  ] : []
+
   identity_lambda_environment = merge(
     module.identity.identity_environment,
     {
@@ -33,11 +48,12 @@ locals {
       IDENTITY_PASSKEYS_ENABLED     = "false"
       IDENTITY_TOTP_ENABLED         = "false"
     },
+    local.identity_ephemeral_environment,
   )
 
   api_identity_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "ReadWriteUsersTable"
         Effect = "Allow"
@@ -66,7 +82,7 @@ locals {
           module.ses.configuration_set_arn,
         ]
       },
-    ]
+    ], local.ephemeral_users_sweep_statements)
   })
 }
 
