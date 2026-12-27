@@ -63,9 +63,10 @@ def _billing_routers() -> Sequence[APIRouter]:
     Returns:
         The billing domain's routers.
     """
+    from app.domains.billing.org_usage import org_usage_router  # noqa: PLC0415
     from app.domains.billing.router import router  # noqa: PLC0415
 
-    return [router]
+    return [router, org_usage_router]
 
 
 def _analysis_routers() -> Sequence[APIRouter]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from webbpulse.tenancy import parse_org_id
@@ -9,7 +10,8 @@ from webbpulse.tenancy import parse_org_id
 from app.domains.billing.meters import INGEST_METER
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from collections.abc import Mapping
+    from datetime import date, datetime
 
     from webbpulse.billing.metering import UsageCounter
 
@@ -42,6 +44,27 @@ class IngestUsageSource:
         """
         hours = await self._counter.hourly_totals(parse_org_id(tenant_id), INGEST_METER.name, start, end)
         return sum(hours.values())
+
+    async def daily_bytes(self, tenant_id: str, *, start: datetime, end: datetime) -> Mapping[date, int]:
+        """Total each UTC day of a range, counting every hour it touches in full.
+
+        Args:
+            tenant_id: The tenant.
+            start: The aware start of the range.
+            end: The aware, exclusive end of the range.
+
+        Returns:
+            The bytes by day, leaving out days when nothing was ingested.
+
+        Raises:
+            ValueError: When `end` is not after `start`, a time is naive or the tenant is not
+                an org id.
+        """
+        hours = await self._counter.hourly_totals(parse_org_id(tenant_id), INGEST_METER.name, start, end)
+        days: Counter[date] = Counter()
+        for hour, size in hours.items():
+            days[hour.date()] += size
+        return days
 
     async def month_bytes(self, tenant_id: str, *, at: datetime) -> int:
         """Total the UTC month a time falls in, which for the current time is month to date.

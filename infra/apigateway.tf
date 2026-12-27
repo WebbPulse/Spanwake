@@ -26,6 +26,7 @@ locals {
     "GET /v1/orgs/{org_id}"                                                 = { integration = "api" }
     "PATCH /v1/orgs/{org_id}"                                               = { integration = "api" }
     "DELETE /v1/orgs/{org_id}"                                              = { integration = "api" }
+    "GET /v1/orgs/{org_id}/usage"                                           = { integration = "api" }
     "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
