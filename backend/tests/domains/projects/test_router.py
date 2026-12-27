@@ -222,7 +222,7 @@ def test_only_owners_and_admins_mint_rotate_or_revoke_keys(projects_client: Test
     assert revoked.status_code == 403, revoked.text
     _sign_in(projects_client, "owner")
     listed = projects_client.get(keys).json()
-    assert [key["key_id"] for key in listed] == [created["key_id"]]
+    assert [key["key_id"] for key in listed["items"]] == [created["key_id"]]
 
 
 def test_another_orgs_project_is_not_found_under_the_callers_own_org(projects_client: TestClient) -> None:
@@ -251,4 +251,4 @@ def test_another_orgs_project_is_not_found_under_the_callers_own_org(projects_cl
     assert revoked.status_code == 404, revoked.text
     _sign_in(projects_client, "owner", OTHER_ORG_ID)
     remaining = projects_client.get(f"{other_projects}/{other_project_id}/api-keys").json()
-    assert [key["key_id"] for key in remaining] == [other_key_id]
+    assert [key["key_id"] for key in remaining["items"]] == [other_key_id]
