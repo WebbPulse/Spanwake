@@ -1,4 +1,8 @@
-"""Create the main and usage tables, with their TTL attribute, and the shared `api-keys` table in DynamoDB Local."""
+"""Create the tables the API needs in DynamoDB Local.
+
+The main and usage tables get their TTL attribute; the shared `api-keys`, `org-directory` and
+`org-members` tables are created from their specs.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import boto3
 from botocore.exceptions import ClientError
@@ -15,6 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from webbpulse.identity.api_keys import API_KEY_TABLE
 
 from app.db import TTL_ATTRIBUTE, TableDefinition, table_definition, usage_table_definition
+from app.domains.projects.dependencies import ORG_DIRECTORY_TABLE_SPEC, ORG_MEMBERS_TABLE_SPEC
+
+if TYPE_CHECKING:
+    from webbpulse.dynamodb import TableSpec
 
 
 def parse_args() -> argparse.Namespace:
@@ -66,10 +75,11 @@ def create_table(definition: TableDefinition, endpoint_url: str, region: str) ->
     return name
 
 
-def create_api_keys_table(prefix: str, endpoint_url: str, region: str) -> str:
-    """Create the shared `api-keys` table, with its indexes, when it is missing.
+def create_spec_table(spec: TableSpec, prefix: str, endpoint_url: str, region: str) -> str:
+    """Create a shared table from its spec, with its indexes, when it is missing.
 
     Args:
+        spec: The table's spec.
         prefix: The table prefix.
         endpoint_url: The DynamoDB Local endpoint.
         region: The region the client signs for.
@@ -81,7 +91,7 @@ def create_api_keys_table(prefix: str, endpoint_url: str, region: str) -> str:
         ClientError: When DynamoDB refuses the table for any reason but it existing already.
     """
     client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
-    request = API_KEY_TABLE.create_table_request(prefix)
+    request = spec.create_table_request(prefix)
     name = request["TableName"]
     try:
         client.create_table(**request)
@@ -97,4 +107,5 @@ if __name__ == "__main__":
     arguments = parse_args()
     create_table(table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
     create_table(usage_table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
-    create_api_keys_table(arguments.prefix, arguments.endpoint_url, arguments.region)
+    for spec in (API_KEY_TABLE, ORG_DIRECTORY_TABLE_SPEC, ORG_MEMBERS_TABLE_SPEC):
+        create_spec_table(spec, arguments.prefix, arguments.endpoint_url, arguments.region)
