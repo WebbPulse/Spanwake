@@ -96,8 +96,10 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Database**: one single-table DynamoDB table, `spanwake-<env>-main`
   (string `PK`/`SK`, on-demand, TTL `expires_at`). Definition in `app/db.py`
 - **Encryption**: one customer managed KMS key per environment,
-  `alias/spanwake-<env>`, shared by every tenant. The main table is encrypted
-  under it and the API role may use it only through DynamoDB. Later telemetry
+  `alias/spanwake-<env>/tenant`, shared by every tenant. The main table is
+  encrypted under it. The API role may use it through DynamoDB, or directly to
+  wrap and unwrap tenant keys when the encryption context names
+  `product=spanwake` and an `org_id`. Later telemetry
   storage reuses this key; do not create per-tenant keys
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `CORS_ALLOW_ORIGINS`, `LOG_LEVEL`
