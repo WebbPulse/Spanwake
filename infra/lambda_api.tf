@@ -55,7 +55,7 @@ module "api_lambda" {
     inline_policies = {
       api-runtime = local.api_runtime_policy
     }
-    kms_key_arns     = [aws_kms_key.main.arn]
+    kms_key_arns     = [module.tenant_foundation.pooled_key_arn]
     kms_via_services = ["dynamodb"]
   }
 

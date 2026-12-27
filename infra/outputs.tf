@@ -60,7 +60,7 @@ output "github_actions_ci_role_arn" {
 
 output "kms_key_arn" {
   description = "ARN of the environment's shared KMS key, which encrypts every tenant's data at rest"
-  value       = aws_kms_key.main.arn
+  value       = module.tenant_foundation.pooled_key_arn
 }
 
 output "apex_zone_id" {
