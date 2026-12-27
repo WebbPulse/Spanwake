@@ -1,3 +1,8 @@
+import { OrgSwitcher, useOrg } from '@webbpulse/tenancy/react';
+import { useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { SignOutButton } from './account/AccountScreen';
+import { CREATE_ORG_PATH } from './account/paths';
 import type { QueryClient } from './api/client';
 import { QueryClientContext } from './api/hooks';
 import { appConfig } from './config/app';
@@ -5,11 +10,13 @@ import { LogSearchPage } from './logs/LogSearchPage';
 import { DEFAULT_LOG_SEARCH } from './logs/filters';
 import { RouteLink } from './navigation/RouteLink';
 import { useConsoleRoute } from './navigation/route';
+import { useRouteOrg } from './orgs/useRouteOrg';
 import type { ProjectsClient } from './projects/client';
 import { ProjectsClientContext } from './projects/context';
 import { ProjectsPage } from './projects/ProjectsPage';
 import { TracePage } from './traces/TracePage';
 import { Logo } from './ui/Logo';
+import { ErrorNotice, Loading } from './ui/Status';
 
 /** Props for {@link App}. */
 export interface AppProps {
@@ -21,13 +28,26 @@ export interface AppProps {
 
 /**
  * The Spanwake console: log search, the trace waterfall and projects, picked
- * by the URL.
+ * by the URL, in the signed-in user's current org. Switching org starts every
+ * view over.
  *
  * @param props - The query and projects clients.
  * @returns The page's root element.
  */
 export function App({ client, projects }: AppProps) {
   const [route, navigate] = useConsoleRoute();
+  const openPage = useNavigate();
+  const { org } = useOrg();
+  const onSwitched = useCallback(
+    (orgId: string) => {
+      navigate({ view: 'projects', orgId, projectId: null });
+    },
+    [navigate]
+  );
+  const routeOrg = useRouteOrg(
+    route.view === 'projects' ? route.orgId : null,
+    onSwitched
+  );
   return (
     <QueryClientContext value={client}>
       <ProjectsClientContext value={projects}>
@@ -48,7 +68,7 @@ export function App({ client, projects }: AppProps) {
                 navigate={navigate}
                 to={{
                   view: 'projects',
-                  orgId: route.view === 'projects' ? route.orgId : null,
+                  orgId: org.orgId,
                   projectId: null,
                 }}
                 className={
@@ -58,24 +78,49 @@ export function App({ client, projects }: AppProps) {
                 Projects
               </RouteLink>
             </nav>
+            <div className="sw-topbar__end">
+              <OrgSwitcher
+                className="sw-org-switcher"
+                label="Org"
+                createOrgLabel="New org"
+                onCreateOrg={() => {
+                  void openPage(CREATE_ORG_PATH);
+                }}
+              />
+              <SignOutButton />
+            </div>
           </header>
           <main className="sw-main">
             {route.view === 'projects' ? (
-              <ProjectsPage
-                orgId={route.orgId}
-                projectId={route.projectId}
-                navigate={navigate}
-              />
+              routeOrg.status === 'open' ? (
+                <ProjectsPage
+                  key={routeOrg.orgId}
+                  orgId={routeOrg.orgId}
+                  projectId={route.projectId}
+                  navigate={navigate}
+                />
+              ) : routeOrg.status === 'switching' ? (
+                <Loading label="Switching org" />
+              ) : (
+                <section data-testid="page-org-not-found">
+                  <h2>Not found</h2>
+                  <ErrorNotice message="There is no such org, or you are not a member of it." />
+                </section>
+              )
             ) : route.view === 'trace' ? (
               <TracePage
-                key={route.traceId}
+                key={`${org.orgId}:${route.traceId}`}
                 traceId={route.traceId}
                 spanId={route.spanId}
                 aroundMs={route.aroundMs}
                 navigate={navigate}
               />
             ) : (
-              <LogSearchPage search={route.search} navigate={navigate} />
+              <LogSearchPage
+                key={org.orgId}
+                search={route.search}
+                navigate={navigate}
+              />
             )}
           </main>
           {import.meta.env.DEV && (

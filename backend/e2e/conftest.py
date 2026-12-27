@@ -1,8 +1,8 @@
 """Fixtures the `webbpulse.e2e` plugin cannot know about Spanwake.
 
 The OpenAPI document is built from the same factory the deployed function uses, so it
-describes exactly the commit under test. Spanwake has no sign-in yet, so every case that
-signs in, mints a token or writes is skipped in every environment.
+describes exactly the commit under test. The suite has no Spanwake test user yet, so every case
+that signs in, mints a token or writes is skipped in every environment.
 """
 
 from __future__ import annotations
@@ -29,7 +29,9 @@ DOCUMENT_ENVIRONMENT: Final = {
 }
 """Settings that let the app factory build without AWS."""
 
-NO_SIGN_IN_REASON: Final = "Spanwake has no sign-in yet, so there is no user to sign in as and nothing to write."
+NO_SIGN_IN_REASON: Final = (
+    "The suite has no Spanwake test user yet, so there is no one to sign in as and nothing to write."
+)
 
 SIGN_IN_FIXTURES: Final = frozenset(
     {"api", "user_session", "stepped_up_session", "credentials", "ephemeral_user", "admin_mint_token", "minted_subject"}
@@ -37,7 +39,7 @@ SIGN_IN_FIXTURES: Final = frozenset(
 """Plugin fixtures that sign in or mint."""
 
 NO_SIGN_IN_GROUPS: Final = frozenset({"TestIdentity"})
-"""Plugin groups that exercise an identity service Spanwake does not run."""
+"""Plugin groups that need a test user in the identity service."""
 
 SCHEMA_ONLY_PATHS: Final = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 """Paths FastAPI adds for its own documentation, which the gateway does not route."""
@@ -107,7 +109,7 @@ def pytest_e2e_cleanup(env: E2EEnvironment, phase: str, created: Sequence[object
 
 
 def pytest_e2e_routes(env: E2EEnvironment) -> list[RouteSpec]:
-    """Declare the console's routes, all public until sign-in lands.
+    """Declare the console's root, which shows a signed-out visitor the sign-in page.
 
     Args:
         env: The environment under test, unused.
@@ -120,7 +122,9 @@ def pytest_e2e_routes(env: E2EEnvironment) -> list[RouteSpec]:
 
 
 def pytest_e2e_journeys(env: E2EEnvironment) -> list[Journey]:
-    """Declare the one flow a visitor takes through the console shell.
+    """Declare the one flow a signed-out visitor takes: opening the console asks them to sign in.
+
+    The shared suite already exempts the 401 the session probe gets on a cold load.
 
     Args:
         env: The environment under test, unused.
@@ -131,8 +135,12 @@ def pytest_e2e_journeys(env: E2EEnvironment) -> list[Journey]:
     _ = env
     return [
         Journey(
-            name="a visitor opens the console",
+            name="a signed-out visitor is asked to sign in",
             signed_in=False,
-            steps=[Goto("/"), ExpectVisible("[data-testid=page-console]")],
+            steps=[
+                Goto("/"),
+                ExpectVisible("[data-testid=page-console]"),
+                ExpectVisible("form[aria-label='Sign in']"),
+            ],
         ),
     ]

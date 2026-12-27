@@ -160,7 +160,18 @@ jobs:
           "AWS_SECRET_ACCESS_KEY": "local",
           "AWS_DEFAULT_REGION": "us-west-2",
           "DYNAMODB_ENDPOINT_URL": "http://127.0.0.1:8001",
-          "DYNAMODB_TABLE_PREFIX": "spanwake-e2e-local"
+          "DYNAMODB_TABLE_PREFIX": "spanwake-e2e-local",
+          "CORS_ALLOW_ORIGINS": "[\"http://127.0.0.1:5173\"]",
+          "IDENTITY_ENABLED": "true",
+          "IDENTITY_ENVIRONMENT": "local",
+          "IDENTITY_ISSUER": "http://127.0.0.1:8000/api/auth",
+          "IDENTITY_AUDIENCE": "spanwake-local-api",
+          "IDENTITY_SIGNER": "local",
+          "IDENTITY_SIGNING_KEY_ARNS": "[\"local\"]",
+          "IDENTITY_COOKIE_SECURE": "false",
+          "IDENTITY_OAUTH_PROVIDERS": "[]",
+          "IDENTITY_PASSKEYS_ENABLED": "false",
+          "IDENTITY_TOTP_ENABLED": "false"
         }
       backend-start-command: >-
         uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8000
