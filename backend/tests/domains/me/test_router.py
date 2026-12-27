@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from mypy_boto3_dynamodb.service_resource import DynamoDBServiceResource
+    from webbpulse.tenancy import OrgStatus
 
 ME: Final = "/v1/me"
 """The route under test."""
@@ -107,6 +108,21 @@ def test_a_user_in_two_orgs_sees_both_with_their_roles(client: TestClient) -> No
     body = response.json()
     assert (body["id"], body["email"], body["display_name"]) == (user.id, "ada@example.com", "Ada")
     assert [(org["slug"], org["role"]) for org in body["orgs"]] == [("acme", "owner"), ("globex", "member")]
+
+
+@pytest.mark.parametrize("status", ["deleting", "deleted"])
+def test_an_org_being_deleted_is_left_out(client: TestClient, status: OrgStatus) -> None:
+    """Its owner stops seeing an org as soon as its deletion starts, and keeps their others."""
+    user = create_user("ada@example.com")
+    directory = get_org_directory()
+    asyncio.run(directory.create_org(slug="kept", name="Kept", owner_user_id=user.id))
+    doomed = asyncio.run(directory.create_org(slug="doomed", name="Doomed", owner_user_id=user.id))
+    asyncio.run(directory.set_status(doomed.org_id, status))
+
+    response = client.get(ME, headers=signed_in(user.id))
+
+    assert response.status_code == HTTPStatus.OK, response.text
+    assert [org["slug"] for org in response.json()["orgs"]] == ["kept"]
 
 
 def test_a_user_in_no_org_sees_an_empty_list(client: TestClient) -> None:

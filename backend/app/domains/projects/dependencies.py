@@ -29,6 +29,7 @@ from webbpulse.tenancy.store import (
 
 from app.db import repository
 from app.domains.billing.meters import build_usage_counter
+from app.domains.projects.org_closure import OrgClosure
 from app.domains.projects.org_names import OrgNames
 from app.domains.projects.resolver import CacheWindows, ProjectKeyResolver
 from app.domains.projects.settings import get_projects_settings
@@ -93,6 +94,16 @@ def get_org_names() -> OrgNames:
         The writer.
     """
     return OrgNames(_repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, get_settings()))
+
+
+@lru_cache(maxsize=1)
+def get_org_closure() -> OrgClosure:
+    """Return the writer that closes an org for deletion, over the `org-directory` table.
+
+    Returns:
+        The writer.
+    """
+    return OrgClosure(_repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, get_settings()))
 
 
 @lru_cache(maxsize=1)
