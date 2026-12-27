@@ -1,6 +1,6 @@
 module "console" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/spa-frontend"
-  version = "2.64.0"
+  version = "2.95.2"
 
   name = "${local.prefix}-console"
 
@@ -13,9 +13,17 @@ module "console" {
   security_headers = {
     content_security_policy = {
       mode        = "enforce"
-      connect_src = [local.api_connect_src]
+      connect_src = [local.api_public_url]
     }
   }
 
-  create_dns_records = false
+  aliases             = [local.console_host]
+  acm_certificate_arn = module.console_certificate.certificate_arn
+
+  access_gate = local.staging_gate_enabled ? module.staging_access_gate[0].spa_frontend_access_gate : null
+
+  create_dns_records  = true
+  create_aaaa_records = true
+  zone_id             = local.environment_zone_id
+  dns_records         = { apex = local.console_host }
 }

@@ -21,7 +21,7 @@ variable "environment" {
 }
 
 variable "aws_account_id" {
-  description = "AWS account this workspace must deploy into: production 244525753875; staging is the Spanwake Staging account, which does not exist yet. The plan fails if the run role resolves to any other account."
+  description = "AWS account this workspace must deploy into: production 244525753875, staging 004170646619. The plan fails if the run role resolves to any other account."
   type        = string
 
   validation {
@@ -30,8 +30,8 @@ variable "aws_account_id" {
   }
 
   validation {
-    condition     = (var.environment == "production") == (var.aws_account_id == "244525753875")
-    error_message = "environment and aws_account_id disagree: production deploys only into 244525753875, and staging never does."
+    condition     = var.aws_account_id == (var.environment == "production" ? "244525753875" : "004170646619")
+    error_message = "environment and aws_account_id disagree: production deploys only into 244525753875 and staging only into 004170646619."
   }
 }
 
@@ -69,10 +69,82 @@ variable "domain_name" {
   default     = "spanwake.dev"
 }
 
-# tflint-ignore: terraform_unused_declarations
 variable "parent_route53_zone_id" {
-  description = "Hosted zone id of <domain_name> in the production account. Staging will write the NS delegation for staging.<domain_name> into it. Pushed to the staging workspace by WebbPulse-Platform; unused until the delegation lands."
+  description = "Hosted zone id of <domain_name> in the production account. Staging writes the NS delegation for staging.<domain_name> into it. Pushed to the staging workspace by WebbPulse-Platform."
   type        = string
   default     = null
   nullable    = true
+
+  validation {
+    condition     = var.environment != "staging" || var.parent_route53_zone_id != null
+    error_message = "parent_route53_zone_id must be set on staging: staging.<domain_name> is delegated from the parent zone owned by the production workspace. WebbPulse-Platform pushes it to the workspace."
+  }
+}
+
+variable "route53_write_role_arn" {
+  description = "IAM role in the production account assumed to write the NS delegation for staging.<domain_name> into parent_route53_zone_id. Pushed to the staging workspace by WebbPulse-Platform; null configures no cross-account provider."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.environment != "staging" || var.route53_write_role_arn != null
+    error_message = "route53_write_role_arn must be set on staging: the NS delegation for staging.<domain_name> is written into the parent zone through that role. WebbPulse-Platform pushes it to the workspace."
+  }
+}
+
+variable "route53_read_role_arn" {
+  description = "Read-only counterpart of route53_write_role_arn, assumed instead of it during plans on the WebbPulse control plane. Pushed by WebbPulse-Platform next to the writer; null when the writer is null."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.route53_write_role_arn == null || var.route53_read_role_arn != null
+    error_message = "route53_read_role_arn must be set whenever route53_write_role_arn is: plans on the WebbPulse control plane assume the reader. WebbPulse-Platform pushes both to the workspace."
+  }
+}
+
+variable "webbpulse_run_phase" {
+  description = "Run phase the WebbPulse control plane exports as TF_VAR_webbpulse_run_phase: plan or apply. Plans assume route53_read_role_arn and applies route53_write_role_arn. Ephemeral so a saved plan never carries plan into its apply, and defaulted to apply so a run that never sets it keeps the writer."
+  type        = string
+  default     = "apply"
+  ephemeral   = true
+
+  validation {
+    condition     = contains(["plan", "apply"], var.webbpulse_run_phase)
+    error_message = "webbpulse_run_phase must be plan or apply."
+  }
+}
+
+variable "staging_access_gate" {
+  description = "Put the staging console and the console API behind the shared staging access gate: a Cognito sign-in in front of the console distribution and a REQUEST authorizer on every API route except the token-authenticated ingest routes. WebbPulse-Platform sets this on staging workspaces only; production never receives it and every gate resource is skipped there."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.staging_access_gate || var.environment == "staging"
+    error_message = "staging_access_gate is for staging only: on production it would put a sign-in wall in front of every customer."
+  }
+}
+
+variable "staging_access_users" {
+  description = "Lowercase email addresses allowed through the staging access gate; each becomes an invited Cognito user. WebbPulse-Platform sets this on staging workspaces only; production never receives it."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !var.staging_access_gate || length(var.staging_access_users) > 0
+    error_message = "staging_access_users must list at least one email when staging_access_gate is true. An empty list is a gate nobody can open."
+  }
+
+  validation {
+    condition     = alltrue([for email in var.staging_access_users : can(regex("^[a-z0-9._%+-]+@[a-z0-9-]+(\\.[a-z0-9-]+)+$", email))])
+    error_message = "Every staging_access_users entry must be a lowercase email address: Cognito usernames are the email as written and the gate compares the signed-in address against a lowercased list."
+  }
+
+  validation {
+    condition     = length(distinct(var.staging_access_users)) == length(var.staging_access_users)
+    error_message = "staging_access_users lists an address twice; the gate creates one Cognito user per address."
+  }
 }
