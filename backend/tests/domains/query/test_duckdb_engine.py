@@ -247,7 +247,7 @@ async def test_histogram_counts_per_bucket(store: Store, engine: DuckDBQueryEngi
 async def test_histogram_grouped_by_severity_counts_each_severity(
     store: Store, engine: DuckDBQueryEngine, caller_a: Caller
 ) -> None:
-    """A severity-grouped histogram returns one count per severity within each bucket."""
+    """A severity-grouped histogram counts each severity per bucket and never another tenant's rows."""
     store.logs(
         TENANT_A,
         [
@@ -257,7 +257,13 @@ async def test_histogram_grouped_by_severity_counts_each_severity(
             Log(at=BASE + timedelta(minutes=12), body="d", severity_number=13),
         ],
     )
-    store.logs(TENANT_B, [Log(at=BASE + timedelta(minutes=2), body="e", severity_number=17)])
+    store.logs(
+        TENANT_B,
+        [
+            Log(at=BASE + timedelta(minutes=2), body="e", severity_number=17),
+            Log(at=BASE + timedelta(minutes=4), body="f", severity_number=5),
+        ],
+    )
 
     request = HistogramRequest(time_range=HOUR, bucket="5m", group_by="severity")
     page = await _run(engine, compile_histogram(request, caller_a))
