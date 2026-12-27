@@ -32,7 +32,7 @@ import {
 import { EmptySearch } from './EmptySearch';
 import { Histogram } from './Histogram';
 import { LogDetail } from './LogDetail';
-import { UNLISTED_FACETS } from './facets';
+import { useLogFacets } from './catalog';
 import { SearchForm } from './SearchForm';
 import { layoutHistogram } from './volume';
 
@@ -114,6 +114,7 @@ export function LogSearchPage({
   );
 
   const histogram = useAsyncResult(histogramTask);
+  const facets = useLogFacets(search.orgId);
   const [logs, loadMore] = usePagedQuery(logSource);
 
   return (
@@ -132,7 +133,7 @@ export function LogSearchPage({
       <SearchForm
         key={routeHref({ view: 'logs', search })}
         initial={search}
-        facets={UNLISTED_FACETS}
+        facets={facets}
         onSearch={(next) => {
           navigate({
             view: 'logs',

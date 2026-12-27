@@ -74,6 +74,8 @@ export interface LogSearchState {
   readonly since: string | null;
   /** The range's end as an ISO instant, or null for now. */
   readonly until: string | null;
+  /** The org whose catalog fills the service and environment pickers. */
+  readonly orgId: string | null;
 }
 
 /** The search shown when the URL names none. */
@@ -85,7 +87,11 @@ export const DEFAULT_LOG_SEARCH: LogSearchState = {
   range: '1h',
   since: null,
   until: null,
+  orgId: null,
 };
+
+/** What an org id may look like. */
+const ORG_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * Splits a comma-separated list, dropping blanks and duplicates.
@@ -142,6 +148,16 @@ function toInstant(value: string | null): string | null {
 }
 
 /**
+ * Reads an org id, dropping a malformed one.
+ *
+ * @param value - The raw parameter.
+ * @returns The org id, or null.
+ */
+function toOrgId(value: string | null): string | null {
+  return value !== null && ORG_ID_PATTERN.test(value) ? value : null;
+}
+
+/**
  * Keeps a custom range's start only when it comes before a set end.
  *
  * @param since - The candidate start, or null.
@@ -180,6 +196,7 @@ export function parseLogSearch(params: URLSearchParams): LogSearchState {
       toInstant(params.get('until'))
     ),
     until: toInstant(params.get('until')),
+    orgId: toOrgId(params.get('org')),
   };
 }
 
@@ -201,6 +218,7 @@ export function writeLogSearch(
     ['range', state.range === DEFAULT_LOG_SEARCH.range ? '' : state.range],
     ['since', state.since ?? ''],
     ['until', state.until ?? ''],
+    ['org', state.orgId ?? ''],
   ];
   for (const [key, value] of entries) {
     if (value === '') {

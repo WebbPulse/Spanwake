@@ -21,6 +21,7 @@ import {
 /** The query shapes the API runs. */
 export const QUERY_SHAPES = [
   'log_search',
+  'trace_search',
   'trace',
   'histogram',
   'error_counts',

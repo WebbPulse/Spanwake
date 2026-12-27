@@ -63,6 +63,7 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
       range,
       since: custom ? initial.since : null,
       until: custom ? initial.until : null,
+      orgId: initial.orgId,
     });
   }
 

@@ -219,6 +219,10 @@ time {
   color: var(--sw-muted);
 }
 
+.sw-facet__hint--error {
+  color: var(--sw-error);
+}
+
 .sw-button {
   padding: 0.45rem 1rem;
   border: 0;

@@ -4,8 +4,16 @@
  * @packageDocumentation
  */
 
-/** The values a facet can take, or null while the API cannot list them. */
-export type FacetOptions = readonly string[] | null;
+/** Where reading a facet's values is, and the values once read. */
+export type FacetOptions =
+  | { readonly status: 'no-org' }
+  | { readonly status: 'loading' }
+  | { readonly status: 'error'; readonly message: string }
+  | {
+      readonly status: 'ready';
+      readonly values: readonly string[];
+      readonly more: boolean;
+    };
 
 /** The values each log search facet can take. */
 export interface LogFacets {
@@ -14,9 +22,3 @@ export interface LogFacets {
   /** The environments seen. */
   readonly environments: FacetOptions;
 }
-
-/** The facets while the API has no route that lists their values. */
-export const UNLISTED_FACETS: LogFacets = {
-  services: null,
-  environments: null,
-};

@@ -21,21 +21,46 @@ export interface FacetPickerProps {
   readonly onChange: (selected: readonly string[]) => void;
 }
 
+/** A line under the picker that says why it offers what it does. */
+interface Hint {
+  /** The text. */
+  readonly text: string;
+  /** Whether it reports a failure. */
+  readonly error: boolean;
+}
+
 /**
- * Explains why nothing can be added.
+ * Explains why the picker offers nothing, or only part of the list.
  *
  * @param noun - One value's noun.
- * @param options - The values to pick from.
- * @returns The hint, or null when there are values left to add.
+ * @param options - Where reading the values is.
+ * @returns The hint, or null when the full list is on offer.
  */
-function unavailableHint(noun: string, options: FacetOptions): string | null {
-  if (options === null) {
-    return `The ${noun} list is not available yet.`;
+function facetHint(noun: string, options: FacetOptions): Hint | null {
+  switch (options.status) {
+    case 'no-org':
+      return {
+        text: `Open an org from Projects to list its ${noun}s.`,
+        error: false,
+      };
+    case 'loading':
+      return { text: `Loading ${noun}s…`, error: false };
+    case 'error':
+      return {
+        text: `The ${noun} list could not be loaded: ${options.message}`,
+        error: true,
+      };
+    case 'ready':
+      if (options.values.length === 0) {
+        return { text: `No ${noun}s have sent telemetry yet.`, error: false };
+      }
+      return options.more
+        ? {
+            text: `Showing the first ${String(options.values.length)} ${noun}s.`,
+            error: false,
+          }
+        : null;
   }
-  if (options.length === 0) {
-    return `No ${noun}s have sent telemetry yet.`;
-  }
-  return null;
 }
 
 /**
@@ -51,10 +76,9 @@ export function FacetPicker({
   selected,
   onChange,
 }: FacetPickerProps) {
-  const remaining = (options ?? []).filter(
-    (option) => !selected.includes(option)
-  );
-  const hint = unavailableHint(noun, options);
+  const listed = options.status === 'ready' ? options.values : [];
+  const remaining = listed.filter((option) => !selected.includes(option));
+  const hint = facetHint(noun, options);
   const full = selected.length >= MAX_FILTER_VALUES;
   return (
     <fieldset className="sw-facet">
@@ -80,7 +104,8 @@ export function FacetPicker({
       <select
         aria-label={`Add ${noun}`}
         value=""
-        disabled={hint !== null || remaining.length === 0 || full}
+        aria-busy={options.status === 'loading'}
+        disabled={remaining.length === 0 || full}
         onChange={(event) => {
           const next = remaining.find(
             (option) => option === event.target.value
@@ -97,7 +122,18 @@ export function FacetPicker({
           </option>
         ))}
       </select>
-      {hint !== null && <p className="sw-facet__hint">{hint}</p>}
+      {hint !== null && (
+        <p
+          className={
+            hint.error
+              ? 'sw-facet__hint sw-facet__hint--error'
+              : 'sw-facet__hint'
+          }
+          role={hint.error ? 'alert' : undefined}
+        >
+          {hint.text}
+        </p>
+      )}
     </fieldset>
   );
 }
