@@ -16,6 +16,16 @@
   --sw-radius: 4px;
   --sw-radius-lg: 6px;
   --sw-chart-bar: var(--sw-accent);
+  --sw-sev-fatal: var(--sw-error);
+  --sw-sev-error: var(--sw-error);
+  --sw-sev-warn: var(--sw-warn);
+  --sw-sev-info: var(--sw-info);
+  --sw-sev-debug: var(--sw-debug);
+  --sw-sev-trace: var(--sw-debug);
+  --sw-chip-bg: var(--sw-raised);
+  --sw-chip-border: var(--sw-line);
+  --sw-chip-on-bg: var(--sw-panel);
+  --sw-radius-pill: 999px;
   --sw-chart-bar-muted: var(--sw-accent-dim);
   --sw-chart-bar-error: var(--sw-error);
   --sw-bg: #0c1117;

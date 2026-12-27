@@ -41,8 +41,46 @@ export function formatDuration(ns: number): string {
  * @param unixNano - The timestamp in nanoseconds since the epoch.
  * @returns The instant, such as `2026-12-26 14:03:07.412Z`.
  */
-export function formatTimestamp(unixNano: number): string {
+export function formatUtcTimestamp(unixNano: number): string {
   return new Date(unixNano / 1e6).toISOString().replace('T', ' ');
+}
+
+/**
+ * Reads one part of a formatted date.
+ *
+ * @param parts - The parts Intl produced.
+ * @param type - The part to read.
+ * @returns The part's text, or an empty string when Intl left it out.
+ */
+function part(
+  parts: readonly Intl.DateTimeFormatPart[],
+  type: Intl.DateTimeFormatPartTypes
+): string {
+  return parts.find((entry) => entry.type === type)?.value ?? '';
+}
+
+/**
+ * Formats a Unix nanosecond timestamp in a time zone, to the second.
+ *
+ * @param unixNano - The timestamp in nanoseconds since the epoch.
+ * @param timeZone - The IANA time zone; the browser's own when left out.
+ * @returns The local time, such as `2026-12-26 06:03:07`.
+ */
+export function formatLocalTimestamp(
+  unixNano: number,
+  timeZone?: string
+): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+    ...(timeZone === undefined ? {} : { timeZone }),
+  }).formatToParts(new Date(unixNano / 1e6));
+  return `${part(parts, 'year')}-${part(parts, 'month')}-${part(parts, 'day')} ${part(parts, 'hour')}:${part(parts, 'minute')}:${part(parts, 'second')}`;
 }
 
 /**

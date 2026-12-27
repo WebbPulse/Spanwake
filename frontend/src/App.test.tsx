@@ -29,6 +29,14 @@ function pendingClient() {
 describe('App', () => {
   afterEach(() => {
     window.history.replaceState(null, '', '/');
+    vi.unstubAllEnvs();
+  });
+
+  it('hides the API address outside a development build', () => {
+    vi.stubEnv('DEV', false);
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+    expect(screen.queryByTestId('console-api')).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(appConfig.apiBaseUrl);
   });
 
   it('renders the console with the log search by default', () => {

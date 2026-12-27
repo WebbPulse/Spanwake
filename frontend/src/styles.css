@@ -143,6 +143,82 @@ time {
   align-items: center;
 }
 
+.sw-search__toggle {
+  display: none;
+}
+
+.sw-search__filters {
+  display: contents;
+}
+
+.sw-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sw-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--sw-chip-border);
+  border-radius: var(--sw-radius-pill);
+  background: var(--sw-chip-bg);
+  cursor: pointer;
+}
+
+.sw-chip:has(input:checked),
+.sw-chip--on {
+  border-color: currentcolor;
+  background: var(--sw-chip-on-bg);
+}
+
+.sw-chip:has(input:focus-visible) {
+  outline: 2px solid var(--sw-accent);
+  outline-offset: 1px;
+}
+
+.sw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0 0 0.3rem;
+  padding: 0;
+  list-style: none;
+}
+
+.sw-chip--on {
+  font: inherit;
+  font-size: var(--sw-text-sm);
+  color: var(--sw-text);
+}
+
+.sw-facet {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 10rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sw-facet legend {
+  margin-bottom: 0.25rem;
+  font-size: var(--sw-text-sm);
+  color: var(--sw-muted);
+}
+
+.sw-facet__hint {
+  margin: 0;
+  font-size: var(--sw-text-xs);
+  color: var(--sw-muted);
+}
+
 .sw-button {
   padding: 0.45rem 1rem;
   border: 0;
@@ -327,22 +403,28 @@ time {
   color: var(--sw-muted);
 }
 
-.sw-sev--error,
 .sw-sev--fatal {
-  color: var(--sw-error);
+  color: var(--sw-sev-fatal);
+}
+
+.sw-sev--error {
+  color: var(--sw-sev-error);
 }
 
 .sw-sev--warn {
-  color: var(--sw-warn);
+  color: var(--sw-sev-warn);
 }
 
 .sw-sev--info {
-  color: var(--sw-info);
+  color: var(--sw-sev-info);
 }
 
-.sw-sev--debug,
+.sw-sev--debug {
+  color: var(--sw-sev-debug);
+}
+
 .sw-sev--trace {
-  color: var(--sw-debug);
+  color: var(--sw-sev-trace);
 }
 
 .sw-facts {
@@ -403,8 +485,24 @@ time {
     padding-inline: 0.75rem;
   }
 
-  .sw-search label {
+  .sw-search label,
+  .sw-facet {
     flex: 1 1 100%;
+  }
+
+  .sw-search__toggle {
+    display: inline-flex;
+  }
+
+  .sw-search__filters {
+    display: none;
+  }
+
+  .sw-search__filters--open {
+    display: flex;
+    flex: 1 1 100%;
+    flex-direction: column;
+    gap: 0.75rem;
   }
 
   .sw-search__severities {

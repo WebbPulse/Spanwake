@@ -4,11 +4,12 @@
  * @packageDocumentation
  */
 
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { SEVERITIES, type Severity } from '../api/schemas';
+import { FacetPicker } from './FacetPicker';
+import type { LogFacets } from './facets';
 import {
   RANGE_PRESETS,
-  splitList,
   type LogSearchState,
   type RangePreset,
 } from './filters';
@@ -17,27 +18,32 @@ import {
 export interface SearchFormProps {
   /** The search the form starts from. Remount the form to reset it. */
   readonly initial: LogSearchState;
+  /** The services and environments to offer. */
+  readonly facets: LogFacets;
   /** Runs the edited search. */
   readonly onSearch: (search: LogSearchState) => void;
 }
 
 /**
  * Edits the text, severities, services, environments and time range of a
- * log search, and runs it on submit.
+ * log search, and runs it on submit. On a narrow screen the filters fold
+ * behind a Filters button that counts the ones in use.
  *
- * @param props - The starting search and the submit handler.
+ * @param props - The starting search, the facet values and the submit handler.
  * @returns The form.
  */
-export function SearchForm({ initial, onSearch }: SearchFormProps) {
+export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
   const [text, setText] = useState(initial.text);
   const [severities, setSeverities] = useState<readonly Severity[]>(
     initial.severities
   );
-  const [services, setServices] = useState(initial.services.join(', '));
-  const [environments, setEnvironments] = useState(
-    initial.environments.join(', ')
-  );
+  const [services, setServices] = useState(initial.services);
+  const [environments, setEnvironments] = useState(initial.environments);
   const [range, setRange] = useState<RangePreset>(initial.range);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersId = useId();
+  const activeFilters =
+    severities.length + services.length + environments.length;
 
   /**
    * Submits the edited search.
@@ -49,8 +55,8 @@ export function SearchForm({ initial, onSearch }: SearchFormProps) {
     onSearch({
       text: text.trim(),
       severities,
-      services: splitList(services),
-      environments: splitList(environments),
+      services,
+      environments,
       range,
       until: null,
     });
@@ -89,66 +95,80 @@ export function SearchForm({ initial, onSearch }: SearchFormProps) {
           }}
         />
       </label>
-      <label>
-        <span>Services</span>
-        <input
-          type="text"
-          value={services}
-          placeholder="checkout, api"
-          onChange={(event) => {
-            setServices(event.target.value);
-          }}
+      <button
+        type="button"
+        className="sw-button sw-button--plain sw-search__toggle"
+        aria-expanded={filtersOpen}
+        aria-controls={filtersId}
+        onClick={() => {
+          setFiltersOpen((open) => !open);
+        }}
+      >
+        Filters{activeFilters > 0 ? ` (${String(activeFilters)})` : ''}
+      </button>
+      <div
+        id={filtersId}
+        data-testid="search-filters"
+        className={
+          filtersOpen
+            ? 'sw-search__filters sw-search__filters--open'
+            : 'sw-search__filters'
+        }
+      >
+        <FacetPicker
+          label="Services"
+          noun="service"
+          options={facets.services}
+          selected={services}
+          onChange={setServices}
         />
-      </label>
-      <label>
-        <span>Environments</span>
-        <input
-          type="text"
-          value={environments}
-          placeholder="production"
-          onChange={(event) => {
-            setEnvironments(event.target.value);
-          }}
+        <FacetPicker
+          label="Environments"
+          noun="environment"
+          options={facets.environments}
+          selected={environments}
+          onChange={setEnvironments}
         />
-      </label>
-      <label>
-        <span>Range</span>
-        <select
-          value={range}
-          onChange={(event) => {
-            const next = RANGE_PRESETS.find(
-              (preset) => preset === event.target.value
-            );
-            if (next !== undefined) {
-              setRange(next);
-            }
-          }}
-        >
-          {RANGE_PRESETS.map((preset) => (
-            <option key={preset} value={preset}>
-              Last {preset}
-            </option>
-          ))}
-        </select>
-      </label>
-      <fieldset className="sw-search__severities">
-        <legend>Severity</legend>
-        {SEVERITIES.map((severity) => (
-          <label
-            key={severity}
-            className={`sw-sev sw-sev--${severity.toLowerCase()}`}
+        <label>
+          <span>Range</span>
+          <select
+            value={range}
+            onChange={(event) => {
+              const next = RANGE_PRESETS.find(
+                (preset) => preset === event.target.value
+              );
+              if (next !== undefined) {
+                setRange(next);
+              }
+            }}
           >
-            <input
-              type="checkbox"
-              checked={severities.includes(severity)}
-              onChange={() => {
-                toggleSeverity(severity);
-              }}
-            />
-            {severity}
-          </label>
-        ))}
-      </fieldset>
+            {RANGE_PRESETS.map((preset) => (
+              <option key={preset} value={preset}>
+                Last {preset}
+              </option>
+            ))}
+          </select>
+        </label>
+        <fieldset className="sw-search__severities">
+          <legend>Severity</legend>
+          {SEVERITIES.map((severity) => (
+            <label
+              key={severity}
+              className={`sw-chip sw-sev sw-sev--${severity.toLowerCase()}`}
+            >
+              <input
+                className="sw-visually-hidden"
+                type="checkbox"
+                checked={severities.includes(severity)}
+                onChange={() => {
+                  toggleSeverity(severity);
+                }}
+              />
+              {severity}
+            </label>
+          ))}
+        </fieldset>
+      </div>
       <button type="submit" className="sw-button">
         Search
       </button>

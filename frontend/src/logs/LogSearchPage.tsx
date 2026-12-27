@@ -15,7 +15,8 @@ import {
   type PagedSource,
 } from '../api/hooks';
 import type { HistogramBucket, LogEntry } from '../api/schemas';
-import { formatCount, formatTimestamp } from '../format';
+import { formatCount } from '../format';
+import { Timestamp } from '../ui/Timestamp';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
 import { ErrorNotice, Loading } from '../ui/Status';
@@ -29,6 +30,7 @@ import {
 } from './filters';
 import { Histogram } from './Histogram';
 import { LogDetail } from './LogDetail';
+import { UNLISTED_FACETS } from './facets';
 import { SearchForm } from './SearchForm';
 import { layoutHistogram } from './volume';
 
@@ -121,13 +123,14 @@ export function LogSearchPage({
       <header className="sw-page__header">
         <h2 id="logs-heading">Logs</h2>
         <p className="sw-muted">
-          {formatTimestamp(Date.parse(range.start) * 1e6)} to{' '}
-          {formatTimestamp(Date.parse(range.end) * 1e6)}
+          <Timestamp unixNano={Date.parse(range.start) * 1e6} /> to{' '}
+          <Timestamp unixNano={Date.parse(range.end) * 1e6} />
         </p>
       </header>
       <SearchForm
         key={routeHref({ view: 'logs', search })}
         initial={search}
+        facets={UNLISTED_FACETS}
         onSearch={(next) => {
           navigate({
             view: 'logs',
@@ -251,9 +254,10 @@ function LogResults({ items, navigate }: LogResultsProps) {
                 setOpenKey(open ? null : key);
               }}
             >
-              <time className="sw-log__time">
-                {formatTimestamp(entry.timestampUnixNano)}
-              </time>
+              <Timestamp
+                className="sw-log__time"
+                unixNano={entry.timestampUnixNano}
+              />
               <span
                 className={`sw-sev sw-sev--${entry.severity.toLowerCase()}`}
               >

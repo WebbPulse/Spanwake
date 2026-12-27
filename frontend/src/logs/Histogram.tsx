@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 
-import { formatCount, formatTimestamp } from '../format';
+import { formatCount, formatLocalTimestamp } from '../format';
 import type { HistogramBar } from './volume';
 
 /** Props for {@link Histogram}. */
@@ -39,7 +39,8 @@ export function Histogram({ bars, total }: HistogramProps) {
             height={(bar.heightPercent * 40) / 100}
           >
             <title>
-              {formatTimestamp(bar.startUnixNano)}: {formatCount(bar.count)}
+              {formatLocalTimestamp(bar.startUnixNano)}:{' '}
+              {formatCount(bar.count)}
             </title>
           </rect>
         ))}

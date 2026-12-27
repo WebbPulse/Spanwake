@@ -5,7 +5,7 @@
  */
 
 import type { LogEntry } from '../api/schemas';
-import { nanosToMillis } from '../format';
+import { formatUtcTimestamp, nanosToMillis } from '../format';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
 import { AttributeTable } from '../ui/Status';
@@ -29,6 +29,10 @@ export function LogDetail({ entry, navigate }: LogDetailProps) {
     <div className="sw-log__detail">
       <pre className="sw-log__message">{entry.body}</pre>
       <dl className="sw-facts">
+        <dt>Time (UTC)</dt>
+        <dd data-testid="log-utc-time">
+          {formatUtcTimestamp(entry.timestampUnixNano)}
+        </dd>
         {entry.environment !== '' && (
           <>
             <dt>Environment</dt>
