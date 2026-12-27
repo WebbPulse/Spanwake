@@ -6,10 +6,11 @@ import base64
 import inspect
 import json
 import re
+import zipfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import httpx
@@ -21,6 +22,7 @@ from webbpulse.e2e import browser, suite
 from webbpulse.e2e.client import E2EClient
 from webbpulse.e2e.ephemeral import create_ephemeral_user
 from webbpulse.e2e.identity import login
+from webbpulse.e2e.trace_scrub import scrub_trace
 
 from e2e import cleanup, conftest
 from e2e import tenant as module
@@ -45,8 +47,6 @@ INGEST_KEY = "swk_live_plaintext"
 GATE = "gate-header-value"
 REFRESH_COOKIE = "minted-cookie"
 SIGNALS = {"logs": {"ingested_bytes": 40}, "spans": {"ingested_bytes": 0}, "errors": {"ingested_bytes": 2}}
-
-browser_artifacts_dir = conftest.browser_artifacts_dir
 
 
 class FakeKms:
@@ -227,10 +227,18 @@ def test_a_run_that_may_not_write_mints_nothing(
     assert inspect.unwrap(plugin.admin_mint_token)(env, request) == ""
 
 
-@pytest.mark.parametrize("name", ["admin_mint_token", "credentials", "user_session"])
-def test_the_plugins_own_fixtures_are_not_replaced(name: str) -> None:
-    """The plugin masks its own user's credentials, so Spanwake uses these fixtures as they are."""
-    assert hasattr(plugin, name)
+@pytest.mark.parametrize(
+    ("owner", "name"),
+    [
+        (browser, "browser_artifacts_dir"),
+        (plugin, "admin_mint_token"),
+        (plugin, "credentials"),
+        (plugin, "user_session"),
+    ],
+)
+def test_the_plugins_own_fixtures_are_not_replaced(owner: ModuleType, name: str) -> None:
+    """The plugin scrubs its traces and masks its own user's credentials, so Spanwake uses it as it is."""
+    assert hasattr(owner, name)
     assert not hasattr(conftest, name)
 
 
@@ -260,6 +268,39 @@ def test_the_plugin_masks_every_credential_it_makes(
     secrets = {admin, user.credentials.password, signed_in.access_token, signed_in.refresh_token, REFRESH_COOKIE}
     assert "" not in secrets
     assert secrets <= set(re.findall(r"^::add-mask::(.+)$", capfd.readouterr().err, re.MULTILINE))
+
+
+def test_a_failed_browser_cases_trace_holds_no_session_credential(tmp_path: Path) -> None:
+    """A trace of the shared sign-in case may be uploaded, because the plugin scrubs it."""
+    login_body = json.dumps({"access_token": "minted-access", "refresh_token": "minted-refresh"})
+    typed = {"type": "before", "params": {"selector": "input[name=password]", "value": "minted-password"}}
+    exchange = {
+        "type": "resource-snapshot",
+        "snapshot": {
+            "request": {
+                "url": "https://api.test/api/auth/login",
+                "headers": [
+                    {"name": "authorization", "value": "Bearer minted-bearer"},
+                    {"name": "cookie", "value": "CloudFront-Signature=minted-gate"},
+                ],
+                "postData": {"mimeType": "application/json", "text": json.dumps({"password": "minted-password"})},
+            },
+            "response": {
+                "headers": [{"name": "set-cookie", "value": f"refresh={REFRESH_COOKIE}; Path=/; HttpOnly"}],
+                "content": {"mimeType": "application/json", "_sha1": "login.json"},
+            },
+        },
+    }
+    raw, scrubbed = tmp_path / "raw.zip", tmp_path / "scrubbed.zip"
+    with zipfile.ZipFile(raw, "w") as trace:
+        trace.writestr("trace.trace", json.dumps(typed) + "\n")
+        trace.writestr("trace.network", json.dumps(exchange) + "\n")
+        trace.writestr("resources/login.json", login_body)
+    scrub_trace(raw, scrubbed)
+    with zipfile.ZipFile(scrubbed) as trace:
+        kept = b"".join(trace.read(name) for name in trace.namelist())
+    assert b"https://api.test/api/auth/login" in kept
+    assert b"minted-" not in kept
 
 
 def test_only_the_totp_case_is_skipped(request: pytest.FixtureRequest) -> None:
@@ -362,14 +403,6 @@ def test_reports_never_print_arguments(pytestconfig: pytest.Config, monkeypatch:
     conftest.pytest_configure(pytestconfig)
     assert pytestconfig.option.tbstyle == "short"
     assert pytestconfig.option.showlocals is False
-
-
-def test_browser_traces_stay_out_of_the_uploaded_directory(browser_artifacts_dir: Path) -> None:
-    """The override replaces the plugin's fixture by name and points outside the working directory."""
-    working_directory = Path(conftest.__file__).resolve().parents[1]
-    assert hasattr(browser, "browser_artifacts_dir")
-    assert browser_artifacts_dir.is_dir()
-    assert not browser_artifacts_dir.resolve().is_relative_to(working_directory)
 
 
 @pytest.mark.parametrize(("actions", "expected"), [("true", "\n::add-mask::hidden\n"), ("", "")])
