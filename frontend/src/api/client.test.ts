@@ -3,6 +3,7 @@ import {
   ApiError,
   createQueryClient,
   describeError,
+  NotSignedInError,
   QueryFailedError,
   readAllPages,
 } from './client';
@@ -120,22 +121,38 @@ describe('createQueryClient', () => {
     expect(sleep).toHaveBeenCalledTimes(1);
   });
 
-  it('sends no Authorization header when there is no token', async () => {
+  it('reads result pages with the page token and size', async () => {
     const { fetchImpl, calls } = scriptedFetch([
       [200, { shape: 'log_search', items: [], next_page_token: null }],
     ]);
+    const client = createQueryClient({
+      baseUrl: 'https://api.example',
+      getAccessToken: () => Promise.resolve('tok'),
+      fetch: fetchImpl,
+    });
+
+    await client.readLogPage(QUERY_ID, 'next-1', 50, signal);
+
+    expect(calls[0]?.url).toBe(
+      `https://api.example/v1/query/${QUERY_ID}/results?page_size=50&page_token=next-1`
+    );
+  });
+
+  it('sends nothing when there is no access token', async () => {
+    const { fetchImpl, calls } = scriptedFetch([]);
     const client = createQueryClient({
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve(null),
       fetch: fetchImpl,
     });
 
-    await client.readLogPage(QUERY_ID, 'next-1', 50, signal);
+    const error: unknown = await client
+      .readLogPage(QUERY_ID, null, 50, signal)
+      .catch((caught: unknown) => caught);
 
-    expect(calls[0]?.authorization).toBeNull();
-    expect(calls[0]?.url).toBe(
-      `https://api.example/v1/query/${QUERY_ID}/results?page_size=50&page_token=next-1`
-    );
+    expect(error).toBeInstanceOf(NotSignedInError);
+    expect(describeError(error)).toMatch(/not signed in/);
+    expect(calls).toEqual([]);
   });
 
   it('raises the API detail on an error status', async () => {
@@ -144,7 +161,7 @@ describe('createQueryClient', () => {
     ]);
     const client = createQueryClient({
       baseUrl: 'https://api.example',
-      getAccessToken: () => Promise.resolve(null),
+      getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
     });
 
@@ -175,7 +192,7 @@ describe('createQueryClient', () => {
     ]);
     const client = createQueryClient({
       baseUrl: 'https://api.example',
-      getAccessToken: () => Promise.resolve(null),
+      getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
     });
 
@@ -190,7 +207,7 @@ describe('createQueryClient', () => {
     ]);
     const client = createQueryClient({
       baseUrl: 'https://api.example',
-      getAccessToken: () => Promise.resolve(null),
+      getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
     });
 
@@ -233,7 +250,7 @@ describe('createQueryClient', () => {
     ]);
     const client = createQueryClient({
       baseUrl: 'https://api.example',
-      getAccessToken: () => Promise.resolve(null),
+      getAccessToken: () => Promise.resolve('tok'),
       fetch: fetchImpl,
     });
 

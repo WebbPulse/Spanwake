@@ -92,6 +92,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Raised instead of sending a request when there is no access token, so a
+ * signed-out visitor makes no API calls that can only be refused.
+ */
+export class NotSignedInError extends Error {
+  /** Builds the error. */
+  constructor() {
+    super('No access token is available.');
+    this.name = 'NotSignedInError';
+  }
+}
+
 /** Raised when a query ends failed or cancelled, or never finishes. */
 export class QueryFailedError extends Error {
   /**
@@ -261,9 +273,10 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
   ): Promise<T> {
     const headers = new Headers({ Accept: 'application/json' });
     const token = await options.getAccessToken();
-    if (token !== null) {
-      headers.set('Authorization', `Bearer ${token}`);
+    if (token === null) {
+      throw new NotSignedInError();
     }
+    headers.set('Authorization', `Bearer ${token}`);
     const requestInit: RequestInit = {
       method: init.method,
       headers,
@@ -398,7 +411,10 @@ export async function readAllPages<T>(
  * @returns A sentence to show.
  */
 export function describeError(error: unknown): string {
-  if (error instanceof ApiError && error.status === 401) {
+  if (
+    error instanceof NotSignedInError ||
+    (error instanceof ApiError && error.status === 401)
+  ) {
     return 'You are not signed in to an organisation that can run this query.';
   }
   if (error instanceof Error) {
