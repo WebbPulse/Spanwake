@@ -19,7 +19,8 @@ import { formatCount } from '../format';
 import { Timestamp } from '../ui/Timestamp';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { ErrorNotice, Loading } from '../ui/Status';
+import { RequestError } from '../ui/RequestError';
+import { Loading } from '../ui/Status';
 import {
   histogramBucket,
   resolveTimeRange,
@@ -155,7 +156,7 @@ export function LogSearchPage({
           <Loading label="Loading log volume" />
         )}
         {histogram.status === 'error' && (
-          <ErrorNotice message={histogram.message} />
+          <RequestError failure={histogram.failure} onRetry={histogram.retry} />
         )}
         {histogram.status === 'ready' && (
           <VolumeSummary
@@ -177,7 +178,9 @@ export function LogSearchPage({
         )}
       </div>
       {logs.status === 'loading' && <Loading label="Loading logs" />}
-      {logs.status === 'error' && <ErrorNotice message={logs.message} />}
+      {logs.status === 'error' && (
+        <RequestError failure={logs.failure} onRetry={logs.retry} />
+      )}
       {logs.status === 'ready' && (
         <>
           {logs.items.length === 0 ? (
@@ -190,8 +193,10 @@ export function LogSearchPage({
           ) : (
             <LogResults items={logs.items} navigate={navigate} />
           )}
-          {logs.moreError !== null && <ErrorNotice message={logs.moreError} />}
-          {logs.hasMore && (
+          {logs.moreError !== null && (
+            <RequestError failure={logs.moreError} onRetry={loadMore} />
+          )}
+          {logs.hasMore && logs.moreError === null && (
             <button
               type="button"
               className="sw-button sw-button--quiet"

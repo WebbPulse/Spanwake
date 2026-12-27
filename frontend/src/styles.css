@@ -439,6 +439,22 @@ time {
   padding: 0.6rem 0.8rem;
   border-left: 3px solid var(--sw-error);
   background: var(--sw-error-bg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0;
+}
+
+.sw-error .wp-button {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius);
+  font: inherit;
+  font-size: var(--sw-text-md);
+  color: var(--sw-text);
+  background: var(--sw-raised);
+  cursor: pointer;
 }
 
 .sw-empty {

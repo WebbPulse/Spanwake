@@ -8,6 +8,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { usePagedQuery, type PagedState } from '../api/hooks';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
+import { RequestError } from '../ui/RequestError';
 import { ErrorNotice, Loading } from '../ui/Status';
 import { useProjectsClient } from './context';
 import { cursorSource } from './cursorSource';
@@ -168,7 +169,7 @@ function ProjectList({
     return <Loading label="Loading projects" />;
   }
   if (projects.status === 'error') {
-    return <ErrorNotice message={projects.message} />;
+    return <RequestError failure={projects.failure} onRetry={projects.retry} />;
   }
   if (projects.items.length === 0) {
     return <p className="sw-empty">No projects yet. Create the first one.</p>;
@@ -193,9 +194,9 @@ function ProjectList({
         ))}
       </ul>
       {projects.moreError !== null && (
-        <ErrorNotice message={projects.moreError} />
+        <RequestError failure={projects.moreError} onRetry={loadMore} />
       )}
-      {projects.hasMore && (
+      {projects.hasMore && projects.moreError === null && (
         <button
           type="button"
           className="sw-button sw-button--quiet"

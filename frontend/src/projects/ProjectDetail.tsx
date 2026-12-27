@@ -8,6 +8,7 @@ import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { useAsyncResult, usePagedQuery } from '../api/hooks';
 import { formatCount } from '../format';
 import { CopyButton } from '../ui/CopyButton';
+import { RequestError } from '../ui/RequestError';
 import { ErrorNotice, Loading } from '../ui/Status';
 import { useProjectsClient } from './context';
 import { cursorSource } from './cursorSource';
@@ -42,7 +43,7 @@ export function ProjectDetail({ orgId, projectId }: ProjectDetailProps) {
     return <Loading label="Loading project" />;
   }
   if (project.status === 'error') {
-    return <ErrorNotice message={project.message} />;
+    return <RequestError failure={project.failure} onRetry={project.retry} />;
   }
   return <ProjectKeys orgId={orgId} project={project.value} />;
 }

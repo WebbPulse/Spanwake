@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
   createQueryClient,
-  describeError,
   NotSignedInError,
   QueryFailedError,
   readAllPages,
@@ -109,7 +108,6 @@ describe('createQueryClient', () => {
       .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(NotSignedInError);
-    expect(describeError(error)).toMatch(/not signed in/);
     expect(calls).toEqual([]);
   });
 
@@ -132,7 +130,6 @@ describe('createQueryClient', () => {
       status: 401,
       message: 'A valid bearer token is required.',
     });
-    expect(describeError(error)).toMatch(/not signed in/);
   });
 
   it('raises the engine error when a query fails', async () => {
