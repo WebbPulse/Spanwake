@@ -33,6 +33,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}",
         "/v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}/rotate",
         "/v1/analysis/traces/{trace_id}/explain",
+        "/v1/me",
     }
 
 

@@ -19,6 +19,7 @@ locals {
     "POST /v1/query/latency"                                                = { integration = "api" }
     "GET /v1/query/{query_id}"                                              = { integration = "api" }
     "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
+    "GET /v1/me"                                                            = { integration = "api" }
     "GET /v1/billing/plan"                                                  = { integration = "api" }
     "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
     "POST /v1/orgs"                                                         = { integration = "api" }

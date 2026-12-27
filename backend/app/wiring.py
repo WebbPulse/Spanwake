@@ -115,6 +115,17 @@ def _identity_routers() -> Sequence[APIRouter]:
     return [build_identity_router(settings)]
 
 
+def _me_routers() -> Sequence[APIRouter]:
+    """Import and return the me domain's routers.
+
+    Returns:
+        The `GET /v1/me` router.
+    """
+    from app.domains.me.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -158,6 +169,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="identity",
             title="Spanwake identity",
             load_routers=_identity_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="me",
+            title="Spanwake me",
+            load_routers=_me_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(
