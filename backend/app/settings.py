@@ -18,11 +18,14 @@ class Settings(BaseServiceSettings):
         dynamodb_endpoint_url: A DynamoDB Local endpoint, or None to reach AWS.
         ingest_firehose_stream_prefix: The Firehose stream name prefix ingest writes to, `<prefix>-logs` and
             `<prefix>-spans`; empty keeps ingested rows in memory.
+        telemetry_bucket_name: The bucket holding stored telemetry, which compaction rewrites; empty where
+            no bucket exists.
     """
 
     dynamodb_table_prefix: str = "spanwake-local"
     dynamodb_endpoint_url: str | None = None
     ingest_firehose_stream_prefix: str = ""
+    telemetry_bucket_name: str = ""
 
 
 @lru_cache(maxsize=1)
