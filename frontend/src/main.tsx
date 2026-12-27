@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { createQueryClient } from './api/client';
 import { appConfig } from './config/app';
+import './theme.css';
 import './styles.css';
 
 const root = document.getElementById('root');

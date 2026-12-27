@@ -187,6 +187,9 @@ describe('TracePage', () => {
       await within(detail).findByText('deadlock detected')
     ).toBeInTheDocument();
     expect(
+      within(detail).getByRole('list', { name: 'Span logs' })
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole('button', { name: /INSERT orders/ })
     ).toHaveAttribute('aria-pressed', 'true');
   });

@@ -244,7 +244,7 @@ function TraceBodyView({
         {logs === null && logsError === null && (
           <Loading label="Loading trace logs" />
         )}
-        {logs !== null && <TraceLogList logs={logs} />}
+        {logs !== null && <TraceLogList logs={logs} label="Trace logs" />}
       </section>
     </div>
   );
@@ -335,7 +335,7 @@ function SpanDetail({ span, startUnixNano, logs }: SpanDetailProps) {
         ) : logs.length === 0 ? (
           <p className="sw-empty">No logs were recorded on this span.</p>
         ) : (
-          <TraceLogList logs={logs} />
+          <TraceLogList logs={logs} label="Span logs" />
         )}
       </section>
     </aside>
@@ -346,21 +346,23 @@ function SpanDetail({ span, startUnixNano, logs }: SpanDetailProps) {
 interface TraceLogListProps {
   /** The records, oldest first. */
   readonly logs: readonly LogEntry[];
+  /** The accessible name of the list. */
+  readonly label: string;
 }
 
 /**
  * Lists a trace's records, each expandable to its detail.
  *
- * @param props - The records.
+ * @param props - The records and the list's name.
  * @returns The list.
  */
-function TraceLogList({ logs }: TraceLogListProps) {
+function TraceLogList({ logs, label }: TraceLogListProps) {
   const [open, setOpen] = useState<number | null>(null);
   if (logs.length === 0) {
     return <p className="sw-empty">No logs carry this trace id.</p>;
   }
   return (
-    <ol className="sw-logs" aria-label="Trace logs" onKeyDown={moveRowFocus}>
+    <ol className="sw-logs" aria-label={label} onKeyDown={moveRowFocus}>
       {logs.map((entry, index) => (
         <li key={`${entry.timestampUnixNano}:${index}`} className="sw-log">
           <button

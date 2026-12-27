@@ -1,18 +1,5 @@
 :root {
-  --sw-bg: #0c1117;
-  --sw-panel: #131b24;
-  --sw-raised: #1a2430;
-  --sw-line: #263344;
-  --sw-text: #dbe4ee;
-  --sw-muted: #8296ab;
-  --sw-accent: #38c6b4;
-  --sw-accent-dim: #1f6f66;
-  --sw-error: #f2706b;
-  --sw-warn: #e7b85a;
-  --sw-info: #6fa8ff;
-  --sw-debug: #9a8cf2;
   --sw-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
-  color-scheme: dark;
   font-family:
     Inter,
     system-ui,
@@ -132,6 +119,8 @@ time {
 .sw-search input[type='search'],
 .sw-search input[type='text'],
 .sw-search select {
+  width: 100%;
+  min-width: 0;
   padding: 0.4rem 0.55rem;
   border: 1px solid var(--sw-line);
   border-radius: 4px;
@@ -165,7 +154,7 @@ time {
   border-radius: 4px;
   font: inherit;
   font-weight: 600;
-  color: var(--sw-bg);
+  color: var(--sw-on-accent);
   background: var(--sw-accent);
   cursor: pointer;
 }
@@ -264,7 +253,7 @@ time {
 .sw-error {
   padding: 0.6rem 0.8rem;
   border-left: 3px solid var(--sw-error);
-  background: rgb(242 112 107 / 10%);
+  background: var(--sw-error-bg);
 }
 
 .sw-empty {
@@ -272,6 +261,7 @@ time {
 }
 
 .sw-logs {
+  container: sw-list / inline-size;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -287,6 +277,7 @@ time {
 .sw-log__row {
   display: grid;
   grid-template-columns: 13.5rem 4rem 9rem 1fr;
+  align-items: baseline;
   gap: 0.75rem;
   width: 100%;
   padding: 0.4rem 0.75rem;
@@ -410,6 +401,46 @@ time {
   gap: 1rem;
 }
 
+@media (max-width: 640px) {
+  .sw-topbar,
+  .sw-main,
+  .sw-footer {
+    padding-inline: 0.75rem;
+  }
+
+  .sw-search label {
+    flex: 1 1 100%;
+  }
+
+  .sw-search__severities {
+    flex-wrap: wrap;
+  }
+}
+
+@container sw-list (max-width: 40rem) {
+  .sw-log__row {
+    grid-template-columns: auto auto 1fr;
+    gap: 0.15rem 0.6rem;
+  }
+
+  .sw-log__body {
+    grid-column: 1 / -1;
+    display: -webkit-box;
+    white-space: normal;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .sw-span {
+    grid-template-columns: 1fr 4.5rem;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .sw-span__label {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (min-width: 1100px) {
   .sw-trace {
     grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr);
@@ -421,6 +452,7 @@ time {
 }
 
 .sw-waterfall {
+  container: sw-list / inline-size;
   margin: 0;
   padding: 0;
   list-style: none;
