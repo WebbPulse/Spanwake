@@ -286,7 +286,7 @@ describe('LogSearchPage', () => {
     ]);
   });
 
-  it('says so when nothing matches', async () => {
+  it('says so when nothing matches and offers a broader search', async () => {
     const client = makeClient({
       startHistogram: vi.fn(() => Promise.resolve(accepted('h1'))),
       readHistogramPage: vi.fn(() =>
@@ -298,10 +298,11 @@ describe('LogSearchPage', () => {
       ),
     });
 
+    const navigate = vi.fn();
     render(
       <LogSearchPage
-        search={DEFAULT_LOG_SEARCH}
-        navigate={vi.fn()}
+        search={{ ...DEFAULT_LOG_SEARCH, text: 'declined' }}
+        navigate={navigate}
         now={fixedNow}
       />,
       { wrapper: withClient(client) }
@@ -313,5 +314,12 @@ describe('LogSearchPage', () => {
     expect(await screen.findByTestId('log-total')).toHaveTextContent(
       '0 matching logs'
     );
+    expect(screen.getByTestId('histogram-readout')).toBeEmptyDOMElement();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(navigate).toHaveBeenCalledWith({
+      view: 'logs',
+      search: DEFAULT_LOG_SEARCH,
+    });
   });
 });

@@ -247,7 +247,7 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
           <span
             key={tick.xPercent}
             className="sw-histogram__tick"
-            style={{ left: `${String(tick.xPercent)}%` }}
+            style={{ left: `min(${String(tick.xPercent)}%, 100% - 1rem)` }}
           >
             {tick.label}
           </span>
@@ -260,9 +260,10 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
           data-testid="histogram-readout"
           aria-live="polite"
         >
-          {activeBar === undefined
-            ? 'Point at a bar or use the arrow keys to read it. Drag across the chart to zoom in.'
-            : describeBar(activeBar)}
+          {activeBar !== undefined
+            ? describeBar(activeBar)
+            : bands.length > 0 &&
+              'Point at a bar or use the arrow keys to read it. Drag across the chart to zoom in.'}
         </span>
         {bands.length > 0 && (
           <ul className="sw-histogram__legend" aria-label="Severities">

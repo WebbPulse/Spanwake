@@ -63,6 +63,8 @@ describe('theme.css', () => {
     ).toEqual(
       new Set([
         './assets/brand/slack-water.svg',
+        './assets/brand/wake-header.svg',
+        './assets/brand/wake-scene.svg',
         './assets/brand/wake-strip.svg',
       ])
     );

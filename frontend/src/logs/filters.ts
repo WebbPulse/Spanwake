@@ -302,3 +302,49 @@ export function histogramBucket(
     ) ?? '1d'
   );
 }
+
+/** A broader search to offer when one matches nothing. */
+export interface SearchSuggestion {
+  /** What the button says. */
+  readonly label: string;
+  /** The broader search. */
+  readonly search: LogSearchState;
+}
+
+/**
+ * Picks the next step for a search that matched nothing: drop its filters if
+ * it has any, otherwise look further back.
+ *
+ * @param state - The search that matched nothing.
+ * @returns The broader search, or null when it is already the widest.
+ */
+export function widenSearch(state: LogSearchState): SearchSuggestion | null {
+  const filtered =
+    state.text !== '' ||
+    state.severities.length > 0 ||
+    state.services.length > 0 ||
+    state.environments.length > 0;
+  if (filtered) {
+    return {
+      label: 'Clear filters',
+      search: {
+        ...state,
+        text: '',
+        severities: [],
+        services: [],
+        environments: [],
+      },
+    };
+  }
+  const wider =
+    state.since === null
+      ? RANGE_PRESETS[RANGE_PRESETS.indexOf(state.range) + 1]
+      : '7d';
+  if (wider === undefined) {
+    return null;
+  }
+  return {
+    label: `Search the last ${wider}`,
+    search: { ...state, range: wider, since: null, until: null },
+  };
+}

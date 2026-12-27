@@ -8,6 +8,7 @@ import {
   toLogSearchBody,
   writeLogSearch,
   type LogSearchState,
+  widenSearch,
 } from './filters';
 
 describe('log search filter state', () => {
@@ -140,5 +141,45 @@ describe('log search filter state', () => {
         )
       ).since
     ).toBeNull();
+  });
+});
+
+describe('widenSearch', () => {
+  it('drops every filter and keeps the time range', () => {
+    const search = {
+      ...DEFAULT_LOG_SEARCH,
+      text: 'declined',
+      services: ['payments'],
+      range: '6h' as const,
+    };
+
+    expect(widenSearch(search)).toEqual({
+      label: 'Clear filters',
+      search: { ...DEFAULT_LOG_SEARCH, range: '6h' },
+    });
+  });
+
+  it('steps an unfiltered search to the next longer range', () => {
+    expect(widenSearch({ ...DEFAULT_LOG_SEARCH, range: '1h' })).toEqual({
+      label: 'Search the last 6h',
+      search: { ...DEFAULT_LOG_SEARCH, range: '6h' },
+    });
+  });
+
+  it('widens a custom range to seven days', () => {
+    const custom = {
+      ...DEFAULT_LOG_SEARCH,
+      since: '2026-12-26T11:00:00.000Z',
+      until: '2026-12-26T11:05:00.000Z',
+    };
+
+    expect(widenSearch(custom)).toEqual({
+      label: 'Search the last 7d',
+      search: { ...DEFAULT_LOG_SEARCH, range: '7d' },
+    });
+  });
+
+  it('offers nothing past the longest range', () => {
+    expect(widenSearch({ ...DEFAULT_LOG_SEARCH, range: '7d' })).toBeNull();
   });
 });

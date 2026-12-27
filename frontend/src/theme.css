@@ -216,6 +216,29 @@ h1.sw-brand {
   margin: 0;
 }
 
+.sw-scene {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 0 2rem;
+  text-align: center;
+}
+
+.sw-scene::before {
+  content: '';
+  width: min(100%, 45rem);
+  aspect-ratio: 720 / 470;
+  background: url('./assets/brand/wake-scene.svg') center / contain no-repeat;
+}
+
+.sw-scene__message {
+  margin: 0;
+  font-family: var(--sw-font-display);
+  font-size: var(--sw-text-2xl);
+  font-weight: 700;
+}
+
 .sw-console .sw-empty {
   display: flex;
   align-items: center;
@@ -233,7 +256,7 @@ h1.sw-brand {
   background: url('./assets/brand/slack-water.svg') center / contain no-repeat;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 959px) {
   .sw-console .sw-loading::before {
     content: '';
     width: 100%;
@@ -247,10 +270,10 @@ h1.sw-brand {
   }
 }
 
-@media (min-width: 761px) {
+@media (min-width: 960px) {
   .sw-console .sw-topbar {
-    background: url('./assets/brand/wake-strip.svg') right center / auto 100%
-      no-repeat var(--sw-topbar);
+    background: url('./assets/brand/wake-header.svg') right 14rem center / auto
+      100% no-repeat var(--sw-topbar);
   }
 }
 

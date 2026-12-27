@@ -28,6 +28,7 @@ import {
   toLogSearchBody,
   type LogSearchState,
 } from './filters';
+import { EmptySearch } from './EmptySearch';
 import { Histogram } from './Histogram';
 import { LogDetail } from './LogDetail';
 import { UNLISTED_FACETS } from './facets';
@@ -172,7 +173,12 @@ export function LogSearchPage({
       {logs.status === 'ready' && (
         <>
           {logs.items.length === 0 ? (
-            <p className="sw-empty">No logs match this search.</p>
+            <EmptySearch
+              search={search}
+              onSearch={(next) => {
+                navigate({ view: 'logs', search: next });
+              }}
+            />
           ) : (
             <LogResults items={logs.items} navigate={navigate} />
           )}
