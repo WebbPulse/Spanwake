@@ -1,11 +1,13 @@
+import { createAuthClient } from '@webbpulse/auth';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
-import { createApiRequester, createQueryClient } from './api/client';
+import { BrowserRouter } from 'react-router-dom';
 import { appConfig } from './config/app';
-import { createProjectsClient } from './projects/client';
+import { connectConsole } from './connect';
+import { Root } from './Root';
 import './theme.css';
 import './styles.css';
+import './account/account.css';
 
 const root = document.getElementById('root');
 
@@ -13,15 +15,13 @@ if (root === null) {
   throw new Error('The #root element is missing from index.html.');
 }
 
-const connection = {
-  baseUrl: appConfig.apiBaseUrl,
-  getAccessToken: () => Promise.resolve(null),
-};
-const client = createQueryClient(connection);
-const projects = createProjectsClient(createApiRequester(connection));
+const { apiBaseUrl: baseUrl } = appConfig;
+const auth = createAuthClient({ baseUrl });
 
 createRoot(root).render(
   <StrictMode>
-    <App client={client} projects={projects} />
+    <BrowserRouter>
+      <Root {...connectConsole({ baseUrl, auth })} />
+    </BrowserRouter>
   </StrictMode>
 );

@@ -1,0 +1,84 @@
+.sw-topbar__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-left: auto;
+}
+
+.sw-org-switcher {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sw-org-switcher :is(select, button) {
+  max-width: 14rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--sw-card-line);
+  border-radius: var(--sw-radius);
+  font: inherit;
+  color: var(--sw-text);
+  background: var(--sw-panel);
+}
+
+.sw-org-switcher button {
+  cursor: pointer;
+}
+
+.sw-account {
+  max-width: 26rem;
+  margin: 2rem auto;
+  padding: 1.5rem;
+  border: 1px solid var(--sw-card-line);
+  border-radius: var(--sw-radius-lg);
+  background: var(--sw-panel);
+}
+
+.sw-account h2 {
+  margin: 0 0 1rem;
+  font-size: var(--sw-text-3xl);
+}
+
+.sw-account a {
+  color: var(--sw-accent);
+}
+
+.sw-account__form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.sw-account__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  width: 100%;
+  font-size: var(--sw-text-md);
+  color: var(--sw-muted);
+}
+
+.sw-account__field input {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--sw-card-line);
+  border-radius: var(--sw-radius);
+  font: inherit;
+  color: var(--sw-text);
+  background: var(--sw-bg);
+}
+
+@media (max-width: 640px) {
+  .sw-topbar {
+    flex-wrap: wrap;
+    row-gap: 0.6rem;
+  }
+
+  .sw-account {
+    margin-block: 0.5rem;
+    padding: 1rem;
+  }
+}

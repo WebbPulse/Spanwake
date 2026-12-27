@@ -15,12 +15,10 @@ import { ProjectDetail } from './ProjectDetail';
 import type { Project } from './schemas';
 import { useAction } from './useAction';
 
-const ORG_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** Props for {@link ProjectsPage}. */
 export interface ProjectsPageProps {
-  /** The org whose projects to show, or null before one is chosen. */
-  readonly orgId: string | null;
+  /** The org whose projects to show. */
+  readonly orgId: string;
   /** The selected project, or null. */
   readonly projectId: string | null;
   /** Pushes a route onto the history. */
@@ -28,7 +26,7 @@ export interface ProjectsPageProps {
 }
 
 /**
- * Shows the projects screen for the org the URL names.
+ * Shows the projects screen for an org.
  *
  * @param props - The org, the selected project and the navigator.
  * @returns The page.
@@ -40,70 +38,8 @@ export function ProjectsPage({
 }: ProjectsPageProps) {
   return (
     <section className="sw-projects-page" data-testid="page-projects">
-      {orgId === null ? (
-        <OrgPicker navigate={navigate} />
-      ) : (
-        <OrgProjects orgId={orgId} projectId={projectId} navigate={navigate} />
-      )}
+      <OrgProjects orgId={orgId} projectId={projectId} navigate={navigate} />
     </section>
-  );
-}
-
-/** Props for {@link OrgPicker}. */
-interface OrgPickerProps {
-  /** Pushes a route onto the history. */
-  readonly navigate: (route: ConsoleRoute) => void;
-}
-
-/**
- * Asks which org to open.
- *
- * @param props - The navigator.
- * @returns The org form.
- */
-function OrgPicker({ navigate }: OrgPickerProps) {
-  const [orgId, setOrgId] = useState('');
-  const [invalid, setInvalid] = useState(false);
-
-  /**
-   * Opens the typed org.
-   *
-   * @param event - The form submission.
-   */
-  function onSubmit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const trimmed = orgId.trim();
-    const valid = ORG_ID_PATTERN.test(trimmed);
-    setInvalid(!valid);
-    if (valid) {
-      navigate({ view: 'projects', orgId: trimmed, projectId: null });
-    }
-  }
-
-  return (
-    <>
-      <h2>Projects</h2>
-      <p className="sw-muted">Open an org to manage its projects and keys.</p>
-      <form className="sw-search" onSubmit={onSubmit}>
-        <label className="sw-search__text">
-          Org id
-          <input
-            type="text"
-            value={orgId}
-            required
-            onChange={(event) => {
-              setOrgId(event.target.value);
-            }}
-          />
-        </label>
-        <button type="submit" className="sw-button">
-          Open org
-        </button>
-      </form>
-      {invalid && (
-        <ErrorNotice message="An org id is letters, digits, dashes and underscores." />
-      )}
-    </>
   );
 }
 
