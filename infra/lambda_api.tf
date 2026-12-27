@@ -62,7 +62,7 @@ locals {
         ]
         Resource = [module.dynamodb.table_arns["org-members"]]
       },
-    ], local.api_query_policy_statements)
+    ], local.api_query_policy_statements, local.api_ingest_policy_statements)
   })
 }
 
@@ -88,6 +88,8 @@ module "api_lambda" {
     DYNAMODB_TABLE_PREFIX = local.prefix
     CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
     PROJECTS_INGEST_HOST  = local.ingest_host
+
+    INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
   }
 
   api_role = {
