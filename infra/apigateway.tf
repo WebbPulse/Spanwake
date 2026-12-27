@@ -12,11 +12,28 @@ module "api" {
     api = module.api_lambda.http_api_integration
   }
 
-  default_integration = "api"
+  default_integration = null
 
   routes = {
     "GET /health" = { integration = "api" }
     "GET /"       = { integration = "api" }
+
+    "POST /v1/query/logs"                                                   = { integration = "api" }
+    "POST /v1/query/traces"                                                 = { integration = "api" }
+    "POST /v1/query/histograms"                                             = { integration = "api" }
+    "POST /v1/query/errors"                                                 = { integration = "api" }
+    "POST /v1/query/latency"                                                = { integration = "api" }
+    "GET /v1/query/{query_id}"                                              = { integration = "api" }
+    "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
+    "GET /v1/billing/plan"                                                  = { integration = "api" }
+    "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys"                 = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects/{project_id}/api-keys"                  = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}/rotate" = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}"      = { integration = "api" }
 
     "POST /v1/logs"      = local.ingest_route
     "POST /v1/traces"    = local.ingest_route
