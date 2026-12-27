@@ -14,11 +14,13 @@ from typing import Any
 
 import httpx
 import pytest
+import webbpulse.e2e as plugin
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
 from webbpulse.e2e import browser, suite
 from webbpulse.e2e.client import E2EClient
-from webbpulse.e2e.ephemeral import Credentials
+from webbpulse.e2e.ephemeral import create_ephemeral_user
+from webbpulse.e2e.identity import login
 
 from e2e import cleanup, conftest
 from e2e import tenant as module
@@ -41,6 +43,7 @@ from e2e.tenant import (
 RUN_ID = "12345678901-1"
 INGEST_KEY = "swk_live_plaintext"
 GATE = "gate-header-value"
+REFRESH_COOKIE = "minted-cookie"
 
 browser_artifacts_dir = conftest.browser_artifacts_dir
 
@@ -111,7 +114,11 @@ class FakeApi:
             case ["POST ", "api", "auth", "login"]:
                 if self.users.get(body["email"]) != body["password"]:
                     return httpx.Response(401, json={"detail": "no"})
-                return httpx.Response(200, json={"access_token": token_for(body["email"]), "refresh_token": "refresh"})
+                return httpx.Response(
+                    200,
+                    json={"access_token": token_for(body["email"]), "refresh_token": "refresh"},
+                    headers={"set-cookie": f"refresh={REFRESH_COOKIE}; Path=/"},
+                )
             case _:
                 return httpx.Response(404, json={"detail": call})
 
@@ -215,33 +222,43 @@ def test_the_admin_token_is_short_lived(identity: StagingIdentity) -> None:
 def test_a_run_that_may_not_write_mints_nothing(
     request: pytest.FixtureRequest, *, read_only: bool, mint_enabled: bool
 ) -> None:
-    masked: list[str] = []
     env = SimpleNamespace(read_only=read_only, mint_enabled=mint_enabled)
-    assert inspect.unwrap(conftest.admin_mint_token)(env, masked.append, request) == ""
-    assert masked == []
+    assert inspect.unwrap(plugin.admin_mint_token)(env, request) == ""
 
 
-def test_the_shared_suites_admin_token_covers_a_run_and_is_masked(kms: FakeKms) -> None:
-    masked: list[str] = []
+@pytest.mark.parametrize("name", ["admin_mint_token", "credentials", "user_session"])
+def test_the_plugins_own_fixtures_are_not_replaced(name: str) -> None:
+    """The plugin masks its own user's credentials, so Spanwake uses these fixtures as they are."""
+    assert hasattr(plugin, name)
+    assert not hasattr(conftest, name)
+
+
+def test_the_plugin_masks_every_credential_it_makes(
+    api: FakeApi, kms: FakeKms, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without Spanwake's old overrides, the plugin itself hides its token, password and session."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     env = SimpleNamespace(
-        read_only=False, mint_enabled=True, kms_key_id="key", environment="staging", issuer="i", audience="a"
+        read_only=False,
+        mint_enabled=True,
+        kms_key_id="key",
+        environment="staging",
+        issuer="i",
+        audience="a",
+        run_id=RUN_ID,
     )
     session = SimpleNamespace(client=lambda _name: kms)
     request = SimpleNamespace(getfixturevalue=lambda _name: session)
-    token = inspect.unwrap(conftest.admin_mint_token)(env, masked.append, request)
-    payload = token.split(".")[1]
+    admin = inspect.unwrap(plugin.admin_mint_token)(env, request)
+    payload = admin.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
     assert claims["exp"] - claims["iat"] == 3600
-    assert masked == [token]
-
-
-def test_the_shared_users_credentials_are_masked() -> None:
-    masked: list[str] = []
-    user = Credentials(email="e2e@e2e.invalid", password="the-password", ephemeral=True)  # noqa: S106
-    session = SimpleNamespace(access_token="access", refresh_token="refresh", refresh_cookies={"name": "cookie"})  # noqa: S106
-    assert inspect.unwrap(conftest.credentials)(user, masked.append) is user
-    assert inspect.unwrap(conftest.user_session)(session, masked.append) is session
-    assert masked == ["the-password", "access", "refresh", "cookie"]
+    user = create_ephemeral_user(api.client(), run_id=RUN_ID, admin_token=admin)
+    assert user is not None
+    signed_in = login(api.client(), user.credentials.email, user.credentials.password)
+    secrets = {admin, user.credentials.password, signed_in.access_token, signed_in.refresh_token, REFRESH_COOKIE}
+    assert "" not in secrets
+    assert secrets <= set(re.findall(r"^::add-mask::(.+)$", capfd.readouterr().err, re.MULTILINE))
 
 
 def test_only_the_totp_case_is_skipped(request: pytest.FixtureRequest) -> None:
