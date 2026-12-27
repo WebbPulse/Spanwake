@@ -1,0 +1,49 @@
+name: Promote
+
+on:
+  workflow_run:
+    workflows: [E2E, CI]
+    types: [completed]
+  schedule:
+    - cron: "23 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ format('promote-caller-{0}', github.repository) }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote green staging to main
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && ((github.event.workflow_run.name == 'E2E'
+              && github.event.workflow_run.head_branch == 'staging'
+              && github.event.workflow_run.conclusion == 'success')
+            || (github.event.workflow_run.name == 'CI'
+              && github.event.workflow_run.head_branch == 'staging'
+              && github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.conclusion == 'success')))
+      || (github.event_name == 'schedule'
+        && github.ref == 'refs/heads/main')
+      || (github.event_name == 'push'
+        && github.ref == 'refs/heads/main')
+      || (github.event_name == 'workflow_dispatch'
+        && github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: read
+      statuses: write
+    uses: WebbPulse/.github/.github/workflows/promote.yml@v3
+    with:
+      production-workflows: |
+        deploy-backend.yml
+        deploy-frontend.yml
+      e2e-workflow: e2e.yml
