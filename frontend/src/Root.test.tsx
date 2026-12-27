@@ -71,6 +71,16 @@ function projectsOf(orgId: string): string {
   return `/v1/orgs/${orgId}/projects`;
 }
 
+/**
+ * Builds the path that starts an org's log search.
+ *
+ * @param orgId - The org.
+ * @returns The path.
+ */
+function logSearchOf(orgId: string): string {
+  return `/v1/orgs/${orgId}/query/logs`;
+}
+
 afterEach(() => {
   window.history.replaceState(null, '', '/');
   window.localStorage.clear();
@@ -119,7 +129,7 @@ describe('access token', () => {
     const api = new FakeApi();
     openConsole('/', api);
     await waitFor(() => {
-      expect(api.callsTo('/v1/query/logs')).not.toEqual([]);
+      expect(api.callsTo(logSearchOf(ORG_A.org_id))).not.toEqual([]);
     });
     fireEvent.click(screen.getByRole('link', { name: 'Projects' }));
     await waitFor(() => {
@@ -153,12 +163,13 @@ describe('orgs', () => {
     const api = new FakeApi();
     openConsole('/', api);
     await waitFor(() => {
-      expect(api.callsTo('/v1/query/logs')).toHaveLength(1);
+      expect(api.callsTo(logSearchOf(ORG_A.org_id))).toHaveLength(1);
     });
     await pickOrg(ORG_B.org_id);
     await waitFor(() => {
-      expect(api.callsTo('/v1/query/logs')).toHaveLength(2);
+      expect(api.callsTo(logSearchOf(ORG_B.org_id))).toHaveLength(1);
     });
+    expect(api.callsTo(logSearchOf(ORG_A.org_id))).toHaveLength(1);
   });
 
   it('shows not found for an org the user is not in', async () => {

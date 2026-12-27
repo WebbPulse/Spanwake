@@ -3,9 +3,8 @@
 The shared kit in `webbpulse.e2e.isolation` walks every route the full app serves, so a route
 added later is covered with no change here. What is local is the seeding, which creates a
 project, an ingest key, a stored trace and a started query in each org through the API, and
-the bridge from an org's bearer token to the two ways Spanwake resolves a tenant: the org
-membership the `/v1/orgs/{org_id}` routes check, and the caller the query and analysis routes
-authenticate.
+the bridge from an org's bearer token to the org membership every `/v1/orgs/{org_id}` route
+checks.
 
 Spanwake names its tenant `org_id` in every tenant-scoped path, so the kit is given that
 parameter explicitly (PLAT-806), and every route naming the org and a resource is also probed
@@ -58,17 +57,16 @@ from app.domains.projects.dependencies import (
     get_usage_counter,
 )
 from app.domains.projects.settings import get_projects_settings
-from app.domains.query.compiler import Caller
 from app.domains.query.dependencies import (
-    get_caller_resolver,
     get_clock,
     get_query_engine,
     get_query_registry,
     get_scan_meter,
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
-from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.domains.query.memory import InMemoryQueryRegistry, InMemoryScanMeter
 from app.domains.query.page_tokens import PageTokenCodec
+from app.domains.query.retired import require_signed_in
 from app.domains.saved_searches.dependencies import get_saved_search_store
 from app.settings import get_settings
 from app.wiring import build_app
@@ -203,6 +201,19 @@ def membership(org_id: str, authorization: Annotated[str, Header()] = "") -> Org
     return OrgContext(org=org, user_id=f"owner-{org.org_id}", role="owner")
 
 
+def signed_in(authorization: Annotated[str, Header()] = "") -> None:
+    """Verify the caller's bearer token, for the retired routes, which name no org.
+
+    Args:
+        authorization: The request's Authorization header.
+
+    Raises:
+        HTTPException: 401 for an unknown token.
+    """
+    if authorization.removeprefix("Bearer ") not in _org_by_token():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> Store:
     """Provide an empty Parquet root for the seeded telemetry.
@@ -241,14 +252,13 @@ def isolation_app(
     monkeypatch.setenv("PROJECTS_INGEST_HOST", INGEST_HOST)
     _clear_caches()
     app = build_app()
-    resolver = InMemoryCallerResolver({token_for(org): Caller(tenant_id=org.org_id) for org in ORGS})
     engine = DuckDBQueryEngine(str(store.root), page_tokens=PageTokenCodec(PAGE_TOKEN_KEY), threads=2)
     registry = InMemoryQueryRegistry()
     meter = InMemoryScanMeter()
     model = FakeModel()
     app.dependency_overrides[get_org_context] = membership
     app.dependency_overrides[get_deletion_context] = membership
-    app.dependency_overrides[get_caller_resolver] = lambda: resolver
+    app.dependency_overrides[require_signed_in] = signed_in
     app.dependency_overrides[get_query_engine] = lambda: engine
     app.dependency_overrides[get_query_registry] = lambda: registry
     app.dependency_overrides[get_scan_meter] = lambda: meter
@@ -398,7 +408,7 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
             json={"name": f"search of {tenant.org.name}", "range": {"kind": "relative", "duration_seconds": 3600}},
         )
         assert saved.status_code == status.HTTP_201_CREATED, saved.text
-        query = tenant.requester.request("POST", "/v1/query/logs", json=LOG_QUERY)
+        query = tenant.requester.request("POST", f"/v1/orgs/{org_id}/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
             params={

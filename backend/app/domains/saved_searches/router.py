@@ -14,7 +14,7 @@ Shapes, for the console:
 - `PATCH "/{search_id}"` takes `SavedSearchUpdate` and answers the updated `SavedSearchView`.
 - `DELETE "/{search_id}"` answers 204.
 
-A view's `filter` and `range` are exactly what `POST /v1/query/logs` takes as `filter` and,
+A view's `filter` and `range` are exactly what `POST /v1/orgs/{org_id}/query/logs` takes as `filter` and,
 resolved, `time_range`. Timestamps are ISO 8601 UTC strings ending in `Z`.
 """
 

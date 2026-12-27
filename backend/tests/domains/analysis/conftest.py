@@ -15,11 +15,13 @@ from app.domains.analysis.memory import InMemoryAnalysisCache, InMemoryUsageMete
 from app.domains.analysis.models import Confidence, EvidenceRef, Explanation, ModelId, TokenUsage
 from app.domains.analysis.ports import ModelResult, ModelUnavailableError
 from app.domains.analysis.settings import AnalysisSettings, get_analysis_settings
+from app.domains.projects.dependencies import get_org_context
 from app.domains.query.compiler import Caller
-from app.domains.query.dependencies import get_caller_resolver, get_clock, get_query_engine, get_scan_meter
-from app.domains.query.memory import InMemoryCallerResolver, InMemoryScanMeter
+from app.domains.query.dependencies import get_clock, get_query_engine, get_scan_meter
+from app.domains.query.memory import InMemoryScanMeter
 from app.domains.query.ports import Cell, QueryState, QueryStatus, ResultPage, UnknownExecutionError
 from app.wiring import DOMAINS, build_app
+from tests.domains.query.conftest import member_of
 
 if TYPE_CHECKING:
     from collections import deque
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
 NOW: Final = datetime(2026, 12, 9, 7, 30, tzinfo=UTC)
 """The fixed clock every test reads."""
 
-TENANT: Final = "tenant-a"
+TENANT: Final = "01JF00000000000000000000AA"
 """The tenant tests explain as."""
 
 BEARER: Final = "token-a"
@@ -317,9 +319,7 @@ def make_client(
         cache = InMemoryAnalysisCache()
         scan_meter = InMemoryScanMeter()
         app.dependency_overrides[get_analysis_settings] = lambda: settings
-        app.dependency_overrides[get_caller_resolver] = lambda: InMemoryCallerResolver(
-            {BEARER: Caller(tenant_id=TENANT)}
-        )
+        app.dependency_overrides[get_org_context] = member_of({BEARER: TENANT})
         app.dependency_overrides[get_query_engine] = lambda: engine
         app.dependency_overrides[get_scan_meter] = lambda: scan_meter
         app.dependency_overrides[get_clock] = lambda: lambda: NOW

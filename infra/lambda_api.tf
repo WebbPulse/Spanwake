@@ -92,6 +92,8 @@ module "api_lambda" {
       PROJECTS_INGEST_HOST  = local.ingest_host
 
       INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
+      TELEMETRY_ATHENA_WORKGROUP    = aws_athena_workgroup.telemetry.name
+      TELEMETRY_GLUE_DATABASE       = aws_glue_catalog_database.telemetry.name
     },
   )
 

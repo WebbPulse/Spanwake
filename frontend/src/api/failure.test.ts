@@ -36,7 +36,7 @@ function connect(
 ) {
   const { fetchImpl, calls } = scriptedFetch(responses);
   const sleep = vi.fn<Sleep>(() => Promise.resolve());
-  const client = createQueryClient({
+  const client = createQueryClient('org_1', {
     baseUrl: 'https://api.example',
     getAccessToken: () => Promise.resolve('old'),
     fetch: fetchImpl,

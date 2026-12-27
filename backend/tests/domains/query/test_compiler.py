@@ -44,8 +44,8 @@ SPAN_COLUMNS = (
     "\"timestamp\" AS timestamp_unix_nano, duration_ns, coalesce(project_id, '') AS project_id, service, environment, "
     "trace_id, span_id, parent_span_id, coalesce(trace_state, '') AS trace_state, name, "
     "coalesce(kind, 'unspecified') AS kind, status, coalesce(status_message, '') AS status_message, "
-    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, attributes, resource, "
-    "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links"
+    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
+    "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links, attributes, resource"
 )
 
 
@@ -125,6 +125,16 @@ def test_athena_dialect_reads_maps_with_element_at() -> None:
 
     assert "AND (element_at(attributes, ?) = ?)" in compiled.sql
     assert compiled.dialect == "athena"
+
+
+def test_athena_dialect_returns_maps_as_json() -> None:
+    """Athena renders a map as ambiguous text, so whole maps come back as JSON under their own names."""
+    logs = compile_log_search(LogSearchRequest(time_range=_range()), CALLER, dialect="athena")
+    spans = compile_trace(TraceRequest(trace_id="0" * 31 + "1"), CALLER, now=END, dialect="athena")
+
+    for compiled in (logs, spans):
+        assert "json_format(CAST(attributes AS JSON)) AS attributes" in compiled.sql
+        assert "json_format(CAST(resource AS JSON)) AS resource" in compiled.sql
 
 
 def test_trace_lookup_selects_spans_by_trace_id_oldest_first() -> None:

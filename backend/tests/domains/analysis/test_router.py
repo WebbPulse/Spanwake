@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from app.domains.analysis.router import DISABLED_CODE, NOT_FOUND_CODE, UNAVAILABLE_CODE
 from app.domains.analysis.settings import AnalysisSettings
-from tests.domains.analysis.conftest import BEARER, TRACE_ID
+from tests.domains.analysis.conftest import BEARER, TENANT, TRACE_ID
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 ENABLED = AnalysisSettings(enabled=True)
 DISABLED = AnalysisSettings(enabled=False)
-PATH = f"/v1/analysis/traces/{TRACE_ID}/explain"
+PATH = f"/v1/orgs/{TENANT}/analysis/traces/{TRACE_ID}/explain"
 AUTH = {"Authorization": f"Bearer {BEARER}"}
 
 
@@ -56,9 +56,22 @@ def test_requires_a_bearer_token(make_client: Callable[[AnalysisSettings], TestC
     assert model.requests == []
 
 
+def test_a_caller_outside_the_org_is_refused(
+    make_client: Callable[[AnalysisSettings], TestClient], model: FakeModel, engine: FakeQueryEngine
+) -> None:
+    """A member of one org gets 404 on another's path, before any query or model call."""
+    path = f"/v1/orgs/01JF00000000000000000000BB/analysis/traces/{TRACE_ID}/explain"
+
+    response = make_client(ENABLED).post(path, headers=AUTH)
+
+    assert response.status_code == 404
+    assert model.requests == []
+    assert engine.started == []
+
+
 def test_rejects_a_malformed_trace_id(make_client: Callable[[AnalysisSettings], TestClient]) -> None:
     """A trace id that is not 32 hex characters is refused with 422."""
-    response = make_client(ENABLED).post("/v1/analysis/traces/not-a-trace/explain", headers=AUTH)
+    response = make_client(ENABLED).post(f"/v1/orgs/{TENANT}/analysis/traces/not-a-trace/explain", headers=AUTH)
 
     assert response.status_code == 422
 

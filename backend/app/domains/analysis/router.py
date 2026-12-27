@@ -1,8 +1,8 @@
 """The analysis API: explain one trace on demand.
 
 The route answers 503 with the stable error code `ANALYSIS_DISABLED`, and makes no model call, unless
-`ANALYSIS_ENABLED` is set for the environment. It authenticates the same bearer tokens as the
-query API, and a trace the tenant does not have answers 404.
+`ANALYSIS_ENABLED` is set for the environment. It checks the caller's membership of the
+path's org as the query API does, and a trace the org does not have answers 404.
 """
 
 from decimal import Decimal
@@ -20,7 +20,7 @@ from app.domains.query.filters import TRACE_ID_PATTERN
 from app.domains.query.router import CurrentCaller
 from app.identity_bearer import REQUIRES_IDENTITY
 
-router = APIRouter(prefix="/v1/analysis", tags=["analysis"], dependencies=[REQUIRES_IDENTITY])
+router = APIRouter(prefix="/v1/orgs/{org_id}/analysis", tags=["analysis"], dependencies=[REQUIRES_IDENTITY])
 
 DISABLED_CODE: Final = "ANALYSIS_DISABLED"
 """The stable error code for a deployment with analysis switched off."""

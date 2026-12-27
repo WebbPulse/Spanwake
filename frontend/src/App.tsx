@@ -1,5 +1,5 @@
 import { OrgSwitcher, useOrg } from '@webbpulse/tenancy/react';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SignOutButton } from './account/AccountScreen';
 import { CREATE_ORG_PATH } from './account/paths';
@@ -20,8 +20,8 @@ import { ErrorNotice, Loading } from './ui/Status';
 
 /** Props for {@link App}. */
 export interface AppProps {
-  /** The query API client every view reads through. */
-  readonly client: QueryClient;
+  /** Builds the query API client every view of an org reads through. */
+  readonly queryClientFor: (orgId: string) => QueryClient;
   /** The projects and ingest keys client. */
   readonly projects: ProjectsClient;
 }
@@ -31,13 +31,17 @@ export interface AppProps {
  * by the URL, in the signed-in user's current org. Switching org starts every
  * view over.
  *
- * @param props - The query and projects clients.
+ * @param props - The query client factory and the projects client.
  * @returns The page's root element.
  */
-export function App({ client, projects }: AppProps) {
+export function App({ queryClientFor, projects }: AppProps) {
   const [route, navigate] = useConsoleRoute();
   const openPage = useNavigate();
   const { org } = useOrg();
+  const client = useMemo(
+    () => queryClientFor(org.orgId),
+    [queryClientFor, org.orgId]
+  );
   const onSwitched = useCallback(
     (orgId: string) => {
       navigate({ view: 'projects', orgId, projectId: null });
