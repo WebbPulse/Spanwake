@@ -1,0 +1,11 @@
+[[allow]]
+rule = "terraform_standard_module_structure"
+path = "infra/.tflint.hcl"
+ticket = "OBS-85"
+expires = 2027-03-31
+
+[[allow]]
+rule = "terraform_unused_declarations"
+path = "infra/variables.tf"
+ticket = "OBS-85"
+expires = 2027-03-31
