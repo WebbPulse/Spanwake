@@ -490,6 +490,11 @@ time {
   cursor: pointer;
 }
 
+.sw-log__row:focus-visible,
+.sw-span:focus-visible {
+  outline-offset: -2px;
+}
+
 .sw-log__row:hover,
 .sw-log__row[aria-expanded='true'] {
   background: var(--sw-raised);

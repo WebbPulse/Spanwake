@@ -21,6 +21,7 @@ dependencies = [
 [dependency-groups]
 e2e = [
   "webbpulse[e2e,fastapi,dynamodb]==0.228.0",
+  "axe-playwright-python==0.1.10",
   "httpx>=0.29.0",
   "pytest>=9.2.0",
   "pytest-xdist>=3.8.0",
