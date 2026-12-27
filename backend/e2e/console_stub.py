@@ -1,32 +1,28 @@
-"""Serve the console from the commit under test, with every API answer made up here.
+"""Answer the console's API requests with data made up here.
 
-The console has no signed-in session to test with, so a page mounts it with a placeholder
-token through `frontend/src/test/console.html` and these stubs answer its requests.
+The page under test is the deployed or previewed console itself. Every request it makes to
+the API is intercepted in the browser, so a case can show any screen signed in without an
+account, and nothing reaches a real API.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import socket
-import subprocess
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 import httpx
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
-
     from playwright.sync_api import Page, Route
 
 type Json = str | int | list[Json] | dict[str, Json] | None
 
-FRONTEND: Final = Path(__file__).resolve().parents[2] / "frontend"
-HARNESS_PATH: Final = "/src/test/console.html"
-SERVER_START_SECONDS: Final = 60
+API_REQUEST: Final = re.compile(r"^https?://[^/]+/(api/auth|v1)/")
+ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+OTHER_ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ1"
+FAKE_SESSION: Final = "e30.eyJzdWIiOiJ1c2VyLTEifQ.unsigned"
 TRACE_ID: Final = "a" * 32
 FAILED_SPAN_ID: Final = "2" * 16
 MINUTE_NS: Final = 60 * 10**9
@@ -41,9 +37,12 @@ class ApiStub:
     Attributes:
         data: `full` for populated screens, `empty` for screens with nothing to list,
             `failing` for requests that are refused and `pending` for queries that never finish.
+        user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
+            one whose orgs cannot be read and `visitor` for nobody signed in.
     """
 
     data: Literal["full", "empty", "failing", "pending"] = "full"
+    user: Literal["member", "no-org", "orgs-refused", "visitor"] = "member"
 
     def install(self, page: Page) -> None:
         """Answer the page's API requests.
@@ -51,7 +50,7 @@ class ApiStub:
         Args:
             page: The page that will open the console.
         """
-        page.route(re.compile(r"/v1/"), self._answer)
+        page.route(API_REQUEST, self._answer)
 
     def _answer(self, route: Route) -> None:
         """Answer one request.
@@ -59,17 +58,51 @@ class ApiStub:
         Args:
             route: The intercepted request.
         """
-        if self.data == "failing":
-            route.fulfill(status=503, json={"detail": "The service is busy. Try again in a minute."})
-            return
         method = route.request.method
-        parts = httpx.URL(route.request.url).path.strip("/").split("/")
-        if method == "DELETE":
+        path = httpx.URL(route.request.url).path
+        parts = path.strip("/").split("/")
+        if parts[0] == "api":
+            self._answer_identity(route, path)
+        elif path == "/v1/me":
+            self._answer_profile(route)
+        elif self.data == "failing":
+            route.fulfill(status=503, json=_refusal(503, "UNAVAILABLE"))
+        elif method == "DELETE":
             route.fulfill(status=204)
         elif parts[1] == "query":
             route.fulfill(json=self._query(method, parts[2:]))
+        elif path == "/v1/orgs":
+            route.fulfill(status=201, json=_org(ORG_ID, "Acme"))
         else:
             route.fulfill(json=self._projects(method, parts[3:]))
+
+    def _answer_identity(self, route: Route, path: str) -> None:
+        """Answer an identity request: the session, and refusals of everything a visitor sends.
+
+        Args:
+            route: The intercepted request.
+            path: The request's path.
+        """
+        if path == "/api/auth/refresh" and self.user != "visitor":
+            route.fulfill(json={"access_token": FAKE_SESSION, "token_type": "Bearer", "expires_in": 900})
+        elif path in {"/api/auth/verify-email", "/api/auth/reset"}:
+            route.fulfill(json={"sent": True})
+        elif path == "/api/auth/login":
+            route.fulfill(status=403, json=_refusal(403, "EMAIL_VERIFICATION_REQUIRED"))
+        else:
+            route.fulfill(status=401, json=_refusal(401, "NO_SESSION"))
+
+    def _answer_profile(self, route: Route) -> None:
+        """Answer the signed-in user's profile and orgs.
+
+        Args:
+            route: The intercepted request.
+        """
+        if self.user == "orgs-refused":
+            route.fulfill(status=403, json=_refusal(403, "FORBIDDEN"))
+            return
+        orgs: list[Json] = [] if self.user == "no-org" else [_org(ORG_ID, "Acme"), _org(OTHER_ORG_ID, "Globex")]
+        route.fulfill(json={"id": "user-1", "email": "ada@example.test", "display_name": "Ada", "orgs": orgs})
 
     def _query(self, method: str, parts: list[str]) -> Json:
         """Answer a query API request; a query's id is the name of its endpoint.
@@ -261,46 +294,40 @@ def _key(name: str, *, revoked: bool) -> dict[str, Json]:
     }
 
 
-def serve_console() -> Generator[str]:
-    """Run the frontend's dev server on a free port until the caller is done.
-
-    Yields:
-        The URL the console opens at, without a query string.
-
-    Raises:
-        RuntimeError: When the server exits or does not answer in time.
-    """
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port: int = probe.getsockname()[1]
-    origin = f"http://127.0.0.1:{port}"
-    command = [str(FRONTEND / "node_modules/.bin/vite"), "--host", "127.0.0.1", "--port", str(port), "--strictPort"]
-    with subprocess.Popen(  # noqa: S603
-        command, cwd=FRONTEND, env=os.environ | {"VITE_API_BASE_URL": origin}, stdout=subprocess.DEVNULL
-    ) as server:
-        try:
-            _wait_until_served(server, origin + HARNESS_PATH)
-            yield origin + HARNESS_PATH
-        finally:
-            server.terminate()
-
-
-def _wait_until_served(server: subprocess.Popen[bytes], url: str) -> None:
-    """Wait for the dev server to answer.
+def _org(org_id: str, name: str) -> Json:
+    """Build one org the user owns.
 
     Args:
-        server: The server's process.
-        url: The page to ask for.
+        org_id: Its id.
+        name: Its name.
 
-    Raises:
-        RuntimeError: When the server exits or does not answer in time.
+    Returns:
+        The org as the API sends it.
     """
-    deadline = time.monotonic() + SERVER_START_SECONDS
-    while server.poll() is None and time.monotonic() < deadline:
-        try:
-            if httpx.get(url).is_success:
-                return
-        except httpx.TransportError:
-            time.sleep(0.2)
-    message = f"The console dev server did not serve {url}"
-    raise RuntimeError(message)
+    return {
+        "org_id": org_id,
+        "slug": name.lower(),
+        "name": name,
+        "status": "active",
+        "role": "owner",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+
+
+def _refusal(status: int, code: str) -> Json:
+    """Build a refusal in the shared error envelope.
+
+    Args:
+        status: The HTTP status.
+        code: The error code.
+
+    Returns:
+        The response body.
+    """
+    return {
+        "success": False,
+        "status": status,
+        "message": "The request was refused.",
+        "request_id": "stubbed",
+        "error_code": code,
+    }
