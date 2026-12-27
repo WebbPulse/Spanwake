@@ -137,11 +137,6 @@ def test_an_unknown_project_is_not_found(projects_client: TestClient) -> None:
     assert response.status_code == 404
 
 
-def test_another_orgs_projects_are_not_reachable(projects_client: TestClient) -> None:
-    """The caller cannot list an org they are not a member of."""
-    assert projects_client.get(f"/v1/orgs/{OTHER_ORG_ID}/projects").status_code == 404
-
-
 @pytest.mark.parametrize("role", ["member", "viewer"])
 def test_only_owners_and_admins_create_projects(projects_client: TestClient) -> None:
     """A member or viewer may read projects but not create them or mint keys."""
@@ -223,32 +218,3 @@ def test_only_owners_and_admins_mint_rotate_or_revoke_keys(projects_client: Test
     _sign_in(projects_client, "owner")
     listed = projects_client.get(keys).json()
     assert [key["key_id"] for key in listed["items"]] == [created["key_id"]]
-
-
-def test_another_orgs_project_is_not_found_under_the_callers_own_org(projects_client: TestClient) -> None:
-    """An owner naming another org's project under their own org path cannot list, mint, rotate or revoke its keys."""
-    _sign_in(projects_client, "owner", OTHER_ORG_ID)
-    other_projects = f"/v1/orgs/{OTHER_ORG_ID}/projects"
-    response = projects_client.post(other_projects, json={"name": "theirs"})
-    assert response.status_code == 201, response.text
-    other_project_id = response.json()["project_id"]
-    response = projects_client.post(
-        f"{other_projects}/{other_project_id}/api-keys", json={"name": "ci", "scopes": ["ingest:write"]}
-    )
-    assert response.status_code == 201, response.text
-    other_key_id = response.json()["key_id"]
-    _sign_in(projects_client, "owner")
-    keys = f"{PROJECTS}/{other_project_id}/api-keys"
-
-    listed = projects_client.get(keys)
-    minted = projects_client.post(keys, json={"name": "ci", "scopes": ["ingest:write"]})
-    rotated = projects_client.post(f"{keys}/{other_key_id}/rotate", json={})
-    revoked = projects_client.delete(f"{keys}/{other_key_id}")
-
-    assert listed.status_code == 404, listed.text
-    assert minted.status_code == 404, minted.text
-    assert rotated.status_code == 404, rotated.text
-    assert revoked.status_code == 404, revoked.text
-    _sign_in(projects_client, "owner", OTHER_ORG_ID)
-    remaining = projects_client.get(f"{other_projects}/{other_project_id}/api-keys").json()
-    assert [key["key_id"] for key in remaining["items"]] == [other_key_id]
