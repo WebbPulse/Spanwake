@@ -71,7 +71,6 @@ jobs:
       kms-key-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'alias/spanwake-staging-identity-signing' || '' }}
       issuer: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://api.staging.spanwake.dev/api/auth' || '' }}
       audience: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'spanwake-staging-api' || '' }}
-      pre-suite-command: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'echo "E2E_USER_PASSWORD=unused-no-account-has-this" >> "$GITHUB_ENV"' || '' }}
 
   cleanup:
     name: Delete the run's e2e tenant

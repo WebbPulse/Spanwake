@@ -1,9 +1,9 @@
 """Fixtures the `webbpulse.e2e` plugin cannot know about Spanwake.
 
 The OpenAPI document is built from the same factory the deployed function uses, so it
-describes exactly the commit under test. On staging the `tenant` fixture gives Spanwake's own
-journeys a throwaway user and org. The plugin's signed-in cases stay skipped everywhere, so the
-placeholder credentials the shared workflow requires never sign in.
+describes exactly the commit under test. On staging the plugin's signed-in cases run as the
+throwaway user it creates for each worker, and the `tenant` fixture gives Spanwake's own journeys
+a throwaway user and org. A production run is read-only, so nobody signs in and nothing is minted.
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from _pytest.capture import CaptureManager
-from webbpulse.e2e import ExpectVisible, Goto, Journey, RouteSpec
+from webbpulse.e2e import ExpectVisible, Goto, Journey, LoginForm, RouteSpec
 
-from e2e.staging import StagingIdentity
+from e2e.staging import SUITE_ADMIN_TOKEN_SECONDS, StagingIdentity
 from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
 
 if TYPE_CHECKING:
@@ -25,6 +25,8 @@ if TYPE_CHECKING:
     from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
+    from webbpulse.e2e.ephemeral import Credentials
+    from webbpulse.e2e.identity import IdentitySession
 
     from e2e.tenant import Tenant
 
@@ -39,21 +41,22 @@ DOCUMENT_ENVIRONMENT: Final = {
 }
 """Settings that let the app factory build without AWS."""
 
-NO_SIGN_IN_REASON: Final = (
-    "Only Spanwake's own journeys sign in, as a throwaway user. The shared cases would use the durable user, "
-    "which does not exist."
+TOTP_CASE: Final = "test_totp_enrolment_then_login_with_a_code"
+"""The shared case that enrols a second factor."""
+
+TOTP_OFF_REASON: Final = (
+    "Spanwake switches TOTP off (IDENTITY_TOTP_ENABLED in infra/identity.tf), so its enrolment route is not served. "
+    "The shared case has no way to be told that (PLAT-1010)."
 )
 
-SIGN_IN_FIXTURES: Final = frozenset(
-    {"api", "user_session", "stepped_up_session", "credentials", "ephemeral_user", "admin_mint_token", "minted_subject"}
-)
-"""Plugin fixtures that sign in or mint."""
+SIGN_IN_PATH: Final = "/login"
+"""The console's sign-in page."""
 
-NO_SIGN_IN_GROUPS: Final = frozenset({"TestIdentity"})
-"""Plugin groups that need a test user in the identity service."""
+SIGN_IN_FORM: Final = "form[aria-label='Sign in']"
+"""The console's sign-in form."""
 
-TENANT_FIXTURE: Final = "tenant"
-"""The fixture that marks a case as one of Spanwake's own journeys."""
+FIRST_ORG_FORM: Final = "form[aria-label='Create an org']"
+"""What a signed-in user with no org sees, which is every user the plugin creates."""
 
 SCHEMA_ONLY_PATHS: Final = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 """Paths FastAPI adds for its own documentation, which the gateway does not route."""
@@ -196,9 +199,10 @@ def _identity(env: E2EEnvironment, session: Session) -> StagingIdentity:
 
 @pytest.fixture(scope="session")
 def admin_mint_token(e2e_env: E2EEnvironment, mask: Callable[[str], None], request: pytest.FixtureRequest) -> str:
-    """Mint the token the plugin sweeps leftover users with, alive for minutes rather than an hour.
+    """Mint and mask the token the plugin creates, deletes and sweeps its throwaway users with.
 
-    Nothing else uses it: the plugin's other admin cases are skipped, and `tenant` mints its own.
+    The plugin holds one token for the whole run and deletes each worker's user with it at the
+    end, so it outlives the two-minute tokens `tenant` mints for itself.
 
     Args:
         e2e_env: The environment under test.
@@ -210,9 +214,42 @@ def admin_mint_token(e2e_env: E2EEnvironment, mask: Callable[[str], None], reque
     """
     if e2e_env.read_only or not e2e_env.mint_enabled:
         return ""
-    token = _identity(e2e_env, request.getfixturevalue("boto3_session")).mint_admin()
+    token = _identity(e2e_env, request.getfixturevalue("boto3_session")).mint_admin(
+        expires_in=SUITE_ADMIN_TOKEN_SECONDS
+    )
     mask(token)
     return token
+
+
+@pytest.fixture(scope="session")
+def credentials(credentials: Credentials, mask: Callable[[str], None]) -> Credentials:
+    """Mask the password of the plugin's throwaway user, because this repository's logs are public.
+
+    Args:
+        credentials: The plugin's own fixture, empty on a read-only run.
+        mask: Hides the password in the log.
+
+    Returns:
+        The same credentials.
+    """
+    mask(credentials.password)
+    return credentials
+
+
+@pytest.fixture(scope="session")
+def user_session(user_session: IdentitySession, mask: Callable[[str], None]) -> IdentitySession:
+    """Mask what signing the plugin's throwaway user in returned.
+
+    Args:
+        user_session: The plugin's own fixture, which skips on a read-only run.
+        mask: Hides each credential in the log.
+
+    Returns:
+        The same session.
+    """
+    for value in (user_session.access_token, user_session.refresh_token, *user_session.refresh_cookies.values()):
+        mask(value)
+    return user_session
 
 
 @pytest.fixture(scope="session")
@@ -270,31 +307,27 @@ def _warn(request: pytest.FixtureRequest, failure: str) -> None:
     )
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip every plugin case that signs in, mints or writes, and keep Spanwake's own journeys.
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip the one shared case that tests a feature Spanwake switches off.
 
     Args:
-        config: The pytest configuration, unused.
         items: The collected cases.
     """
-    _ = config
-    skip = pytest.mark.skip(reason=NO_SIGN_IN_REASON)
     for item in items:
-        group = getattr(getattr(item, "cls", None), "__name__", "")
-        fixtures = set(getattr(item, "fixturenames", ()))
-        if TENANT_FIXTURE in fixtures:
-            continue
-        if group in NO_SIGN_IN_GROUPS or fixtures & SIGN_IN_FIXTURES or item.get_closest_marker("e2e_writes"):
-            item.add_marker(skip)
+        if item.name == TOTP_CASE:
+            item.add_marker(pytest.mark.skip(reason=TOTP_OFF_REASON))
 
 
 def pytest_e2e_cleanup(env: E2EEnvironment, phase: str, created: Sequence[object]) -> None:
-    """Clean up nothing here: the `tenant` fixture and the workflow's cleanup job own what is made.
+    """Clean up nothing here: whatever makes a user deletes it.
+
+    The plugin deletes its own users, and the `tenant` fixture and the workflow's cleanup job
+    delete the tenant.
 
     Args:
         env: The environment under test, unused.
         phase: The cleanup phase, unused.
-        created: What the run created, always empty.
+        created: What the run created, unused.
     """
     _ = (env, phase, created)
 
@@ -310,6 +343,29 @@ def pytest_e2e_routes(env: E2EEnvironment) -> list[RouteSpec]:
     """
     _ = env
     return [RouteSpec(path="/", access="public", root_locator="[data-testid=page-console]")]
+
+
+def pytest_e2e_login_form(env: E2EEnvironment) -> LoginForm:
+    """Declare how to sign in and out through the console.
+
+    The plugin's user belongs to no org, so signing in lands on the page that creates the first.
+
+    Args:
+        env: The environment under test, unused.
+
+    Returns:
+        The sign-in form's path and locators.
+    """
+    _ = env
+    return LoginForm(
+        path=SIGN_IN_PATH,
+        email=f"{SIGN_IN_FORM} input[name=email]",
+        password=f"{SIGN_IN_FORM} input[name=password]",
+        submit=f"{SIGN_IN_FORM} button[type=submit]",
+        signed_in_marker=FIRST_ORG_FORM,
+        sign_out="button:text-is('Sign out')",
+        signed_out_marker=SIGN_IN_FORM,
+    )
 
 
 def pytest_e2e_journeys(env: E2EEnvironment) -> list[Journey]:
@@ -331,7 +387,7 @@ def pytest_e2e_journeys(env: E2EEnvironment) -> list[Journey]:
             steps=[
                 Goto("/"),
                 ExpectVisible("[data-testid=page-console]"),
-                ExpectVisible("form[aria-label='Sign in']"),
+                ExpectVisible(SIGN_IN_FORM),
             ],
         ),
     ]
