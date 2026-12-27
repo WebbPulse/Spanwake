@@ -57,8 +57,9 @@ from app.domains.query.ports import (
     ScanMeter,
     UnknownExecutionError,
 )
+from app.identity_bearer import REQUIRES_IDENTITY
 
-router = APIRouter(prefix="/v1/query", tags=["query"])
+router = APIRouter(prefix="/v1/query", tags=["query"], dependencies=[REQUIRES_IDENTITY])
 
 BEARER_SCHEME: Final = "bearer"
 """The Authorization scheme a query token is sent under, lower-cased."""

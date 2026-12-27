@@ -18,8 +18,9 @@ from app.domains.analysis.service import AnalysisService
 from app.domains.analysis.settings import AnalysisSettings, get_analysis_settings
 from app.domains.query.filters import TRACE_ID_PATTERN
 from app.domains.query.router import CurrentCaller
+from app.identity_bearer import REQUIRES_IDENTITY
 
-router = APIRouter(prefix="/v1/analysis", tags=["analysis"])
+router = APIRouter(prefix="/v1/analysis", tags=["analysis"], dependencies=[REQUIRES_IDENTITY])
 
 DISABLED_CODE: Final = "ANALYSIS_DISABLED"
 """The stable error code for a deployment with analysis switched off."""

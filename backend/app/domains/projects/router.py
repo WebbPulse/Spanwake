@@ -26,6 +26,7 @@ from app.domains.projects.orgs import orgs_router
 from app.domains.projects.ports import ProjectStore  # noqa: TC001
 from app.domains.projects.resolver import INGEST_KEY_FORMATS
 from app.domains.projects.settings import get_projects_settings
+from app.identity_bearer import REQUIRES_IDENTITY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -120,7 +121,7 @@ def _require(ctx: OrgContext, permission: OrgPermission) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your role cannot do this.")
 
 
-projects_router = APIRouter(prefix=PREFIX, tags=["projects"])
+projects_router = APIRouter(prefix=PREFIX, tags=["projects"], dependencies=[REQUIRES_IDENTITY])
 
 
 @projects_router.post("", status_code=status.HTTP_201_CREATED)
@@ -261,7 +262,7 @@ def build_routers() -> Sequence[APIRouter]:
     Returns:
         The routers.
     """
-    keys = APIRouter(prefix=f"{PREFIX}/{{project_id}}", tags=["projects"])
+    keys = APIRouter(prefix=f"{PREFIX}/{{project_id}}", tags=["projects"], dependencies=[REQUIRES_IDENTITY])
     keys.include_router(
         api_key_routes.router(
             store=get_api_key_store(),

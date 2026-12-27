@@ -19,6 +19,7 @@ from webbpulse.tenancy import OrgDirectory  # noqa: TC002
 from webbpulse.tenancy.core import Org, OrgRole, OrgStatus, SlugUnavailable, validate_slug
 
 from app.domains.projects.dependencies import caller_claims, get_org_directory
+from app.identity_bearer import REQUIRES_IDENTITY
 
 PREFIX: Final = "/v1/orgs"
 """Where the org collection is mounted."""
@@ -139,7 +140,7 @@ async def _replayed(directory: OrgDirectory, body: OrgCreateRequest, user_id: st
     return org
 
 
-orgs_router = APIRouter(prefix=PREFIX, tags=["orgs"])
+orgs_router = APIRouter(prefix=PREFIX, tags=["orgs"], dependencies=[REQUIRES_IDENTITY])
 """The routes over the org collection, outside any one org's scope."""
 
 
