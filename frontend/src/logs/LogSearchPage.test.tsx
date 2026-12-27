@@ -9,6 +9,8 @@ import { ApiError, NetworkError, type QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, LogEntry } from '../api/schemas';
 import { accepted, BASE_NANO, makeClient, makeLog } from '../test/fixtures';
+import { makeCatalogClient } from '../test/catalogFixtures';
+import { CatalogClientContext } from './catalog';
 import { DEFAULT_LOG_SEARCH } from './filters';
 import { LogSearchPage } from './LogSearchPage';
 
@@ -17,14 +19,20 @@ const fixedNow = () => NOW;
 const TRACE = 'a'.repeat(32);
 
 /**
- * Wraps the page in a query client.
+ * Wraps the page in a query client and a catalog client.
  *
  * @param client - The client to provide.
  * @returns A wrapper component.
  */
 function withClient(client: QueryClient) {
   return function Wrapper({ children }: { readonly children: ReactNode }) {
-    return <QueryClientContext value={client}>{children}</QueryClientContext>;
+    return (
+      <QueryClientContext value={client}>
+        <CatalogClientContext value={makeCatalogClient()}>
+          {children}
+        </CatalogClientContext>
+      </QueryClientContext>
+    );
   };
 }
 

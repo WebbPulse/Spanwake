@@ -21,6 +21,7 @@ describe('log search filter state', () => {
       range: '24h',
       since: '2026-12-26T09:30:00.000Z',
       until: '2026-12-26T10:00:00.000Z',
+      orgId: 'org_1',
     };
     const params = new URLSearchParams();
 
@@ -49,6 +50,10 @@ describe('log search filter state', () => {
       severities: ['ERROR', 'WARN'],
       services: ['a', 'b'],
     });
+  });
+
+  it('drops a malformed org id', () => {
+    expect(parseLogSearch(new URLSearchParams('org=../x')).orgId).toBeNull();
   });
 
   it('resolves the range against until, or against now when unpinned', () => {

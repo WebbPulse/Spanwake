@@ -134,6 +134,7 @@ export function LogSearchPage({
         key={routeHref({ view: 'logs', search })}
         initial={search}
         facets={facets}
+        navigate={navigate}
         onSearch={(next) => {
           navigate({
             view: 'logs',
