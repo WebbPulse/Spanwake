@@ -25,7 +25,7 @@ concurrency:
 jobs:
   dispatch-staging:
     name: Run the staging suite from the staging branch
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'staging' && github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'staging' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -40,7 +40,7 @@ jobs:
 
   e2e:
     name: Verify the deployed environment
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_branch != 'staging'
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch != 'staging')
     permissions:
       contents: read
       actions: read
@@ -50,6 +50,9 @@ jobs:
     with:
       sha: ${{ inputs.sha }}
       deploy-workflows: "Deploy Backend, Deploy Frontend"
+      health-path: /health
+      enforce-deploy-sha: true
+      backend-deploy-workflow: Deploy Backend
       working-directory: backend
       install-command: uv sync --locked --group e2e
       pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n auto --dist loadgroup' }}
