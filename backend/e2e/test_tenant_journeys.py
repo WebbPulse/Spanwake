@@ -24,18 +24,18 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.e2e_writes
 
-METERING_READS: Final = 10
-"""How often usage is read before a missing count is a failure, or an unchanged one is believed."""
+READS: Final = 10
+"""How often an eventually consistent value is read before it is believed to be missing or unchanged."""
 
-METERING_READ_SECONDS: Final = 2.0
+READ_SECONDS: Final = 2.0
 
 
-def expect(holds: bool, otherwise: str) -> None:  # noqa: FBT001
+def expect(otherwise: str, *, holds: bool) -> None:
     """Fail the running case unless a condition holds.
 
     Args:
-        holds: The condition.
         otherwise: What to report when it does not hold.
+        holds: The condition.
     """
     if not holds:
         pytest.fail(otherwise)
@@ -47,7 +47,7 @@ def expect_accepted(response: httpx.Response) -> None:
     Args:
         response: The ingest route's answer.
     """
-    expect(response.status_code == HTTPStatus.OK, f"POST /v1/logs answered {response.status_code}.")
+    expect(f"POST /v1/logs answered {response.status_code}.", holds=response.status_code == HTTPStatus.OK)
 
 
 def usage_above(tenant: Tenant, floor: int) -> int:
@@ -60,19 +60,24 @@ def usage_above(tenant: Tenant, floor: int) -> int:
     Returns:
         The last usage read, which is still at the floor when nothing was counted.
     """
-    for _ in range(METERING_READS):
+    for _ in range(READS):
         used = tenant.ingested_bytes()
         if used > floor:
             return used
-        time.sleep(METERING_READ_SECONDS)
+        time.sleep(READ_SECONDS)
     return floor
 
 
 def test_a_signed_in_user_reads_their_own_profile_and_org(tenant: Tenant) -> None:
     """The profile route names the user who signed in and the one org they own."""
     profile = tenant.profile()
-    expect(profile.email == tenant.email, "GET /v1/me named a different user.")
-    expect(profile.orgs == {tenant.org_id: "owner"}, f"GET /v1/me listed {profile.orgs}.")
+    for _ in range(READS):
+        if profile.orgs:
+            break
+        time.sleep(READ_SECONDS)
+        profile = tenant.profile()
+    expect("GET /v1/me named a different user.", holds=profile.email == tenant.email)
+    expect(f"GET /v1/me listed {profile.orgs}.", holds=profile.orgs == {tenant.org_id: "owner"})
 
 
 def test_a_resent_log_batch_is_accepted_again_and_metered_once(tenant: Tenant) -> None:
@@ -83,13 +88,13 @@ def test_a_resent_log_batch_is_accepted_again_and_metered_once(tenant: Tenant) -
     first = tenant.send_logs(body)
     expect_accepted(first)
     counted = usage_above(tenant, before)
-    expect(counted > before, f"Usage stayed at {before} bytes after a new batch.")
+    expect(f"Usage stayed at {before} bytes after a new batch.", holds=counted > before)
 
     second = tenant.send_logs(body)
     expect_accepted(second)
-    expect(second.content == first.content, "The resent batch was answered differently.")
+    expect("The resent batch was answered differently.", holds=second.content == first.content)
     after = usage_above(tenant, counted)
-    expect(after == counted, f"The resent batch raised usage from {counted} to {after} bytes.")
+    expect(f"The resent batch raised usage from {counted} to {after} bytes.", holds=after == counted)
 
 
 def test_spaced_batches_give_compaction_a_partition_to_rewrite(tenant: Tenant, announce: Callable[[str], None]) -> None:
@@ -107,5 +112,5 @@ def test_spaced_batches_give_compaction_a_partition_to_rewrite(tenant: Tenant, a
 
     hour = fill_one_hour(send)
 
-    expect(usage_above(tenant, before) > before, f"Usage stayed at {before} bytes after every batch.")
+    expect(f"Usage stayed at {before} bytes after every batch.", holds=usage_above(tenant, before) > before)
     announce(f"Compaction input: org {tenant.org_id}, logs, hour {hour:%Y-%m-%dT%H}Z.")
