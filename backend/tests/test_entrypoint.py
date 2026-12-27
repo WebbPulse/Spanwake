@@ -27,6 +27,8 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/billing/plan",
         "/v1/orgs/{org_id}",
         "/v1/orgs/{org_id}/catalog",
+        "/v1/orgs/{org_id}/saved-searches",
+        "/v1/orgs/{org_id}/saved-searches/{search_id}",
         "/v1/orgs/{org_id}/error-groups",
         "/v1/orgs/{org_id}/usage",
         "/v1/orgs/{org_id}/error-groups/{group_id}",

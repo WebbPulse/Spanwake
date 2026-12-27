@@ -69,6 +69,7 @@ from app.domains.query.dependencies import (
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
 from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
 from app.domains.query.page_tokens import PageTokenCodec
+from app.domains.saved_searches.dependencies import get_saved_search_store
 from app.settings import get_settings
 from app.wiring import build_app
 from tests.domains.analysis.conftest import FakeModel
@@ -125,6 +126,12 @@ KEYS_PATH: Final = "/v1/orgs/{org_id}/projects/{project_id}/api-keys"
 KEY_REQUEST: Final[JsonValue] = {"name": "ci", "scopes": ["ingest:write"]}
 """A key request that passes validation."""
 
+SEARCHES_PATH: Final = "/v1/orgs/{org_id}/saved-searches"
+"""Where an org's saved searches are listed and created."""
+
+SEARCH_PATH: Final = "/v1/orgs/{org_id}/saved-searches/{search_id}"
+"""The route that renames or edits a saved search."""
+
 GROUP_PATH: Final = "/v1/orgs/{org_id}/error-groups/{group_id}"
 """The route that changes an error group's state."""
 
@@ -140,6 +147,7 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_record_sink,
     get_error_group_store,
     get_catalog_store,
+    get_saved_search_store,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -341,7 +349,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, an ingest key, a trace, an error group, a catalog entry and a started query in one org.
+    """Create a project, a key, a trace, an error group, a catalog entry, a saved search and a query in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -384,6 +392,12 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
             org_id=org_id, kind="service", value=f"service of {tenant.org.name}", service="", retention_days=30
         )
         asyncio.run(get_catalog_store().upsert(sighting, seen_unix_nano=time.time_ns()))
+        saved = tenant.requester.request(
+            "POST",
+            SEARCHES_PATH.format(org_id=org_id),
+            json={"name": f"search of {tenant.org.name}", "range": {"kind": "relative", "duration_seconds": 3600}},
+        )
+        assert saved.status_code == status.HTTP_201_CREATED, saved.text
         query = tenant.requester.request("POST", "/v1/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
@@ -393,8 +407,14 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 "query_id": _field(query.text, "query_id"),
                 "trace_id": trace_id,
                 "group_id": group.group_id,
+                "search_id": _field(saved.text, "search_id"),
             },
-            bodies={("POST", KEYS_PATH): KEY_REQUEST, ("PATCH", GROUP_PATH): {"state": "resolved"}},
+            bodies={
+                ("POST", KEYS_PATH): KEY_REQUEST,
+                ("PATCH", GROUP_PATH): {"state": "resolved"},
+                ("POST", SEARCHES_PATH): {"name": "probe", "range": {"kind": "relative", "duration_seconds": 60}},
+                ("PATCH", SEARCH_PATH): {"name": "renamed"},
+            },
         )
 
     return seed
