@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Final
@@ -43,6 +44,8 @@ from webbpulse.tenancy import Org, OrgContext, OrgId
 
 from app.domains.analysis.dependencies import get_analysis_settings, get_model_client
 from app.domains.analysis.settings import AnalysisSettings
+from app.domains.catalog.dependencies import get_catalog_store
+from app.domains.catalog.models import CatalogSighting
 from app.domains.error_groups.dependencies import get_error_group_store
 from app.domains.error_groups.grouping import aggregate, log_occurrences
 from app.domains.ingest.dependencies import get_key_resolver, get_record_sink
@@ -136,6 +139,7 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_key_resolver,
     get_record_sink,
     get_error_group_store,
+    get_catalog_store,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -337,7 +341,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, an ingest key, a trace, an error group and a started query in one org.
+    """Create a project, an ingest key, a trace, an error group, a catalog entry and a started query in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -376,6 +380,10 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
         error = exception_log("KeyError", f"secret for {tenant.org.name}", PYTHON_TRACEBACK_V1, tenant_id=org_id)
         asyncio.run(groups.record(aggregate(log_occurrences([replace(error, project_id=project_id)]))))
         [group] = asyncio.run(groups.list(org_id, limit=10)).items
+        sighting = CatalogSighting(
+            org_id=org_id, kind="service", value=f"service of {tenant.org.name}", service="", retention_days=30
+        )
+        asyncio.run(get_catalog_store().upsert(sighting, seen_unix_nano=time.time_ns()))
         query = tenant.requester.request("POST", "/v1/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
