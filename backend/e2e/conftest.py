@@ -1,8 +1,9 @@
 """Fixtures the `webbpulse.e2e` plugin cannot know about Spanwake.
 
 The OpenAPI document is built from the same factory the deployed function uses, so it
-describes exactly the commit under test. The suite has no Spanwake test user yet, so every case
-that signs in, mints a token or writes is skipped in every environment.
+describes exactly the commit under test. On staging the `tenant` fixture gives Spanwake's own
+journeys a throwaway user and org. The plugin's signed-in cases stay skipped everywhere, so the
+placeholder credentials the shared workflow requires never sign in.
 """
 
 from __future__ import annotations
@@ -11,12 +12,20 @@ import os
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from _pytest.capture import CaptureManager
 from webbpulse.e2e import ExpectVisible, Goto, Journey, RouteSpec
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+from e2e.staging import StagingIdentity
+from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+
+    from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
+    from webbpulse.e2e.client import E2EClient
+
+    from e2e.tenant import Tenant
 
 pytest_plugins = ["webbpulse.e2e"]
 
@@ -30,7 +39,8 @@ DOCUMENT_ENVIRONMENT: Final = {
 """Settings that let the app factory build without AWS."""
 
 NO_SIGN_IN_REASON: Final = (
-    "The suite has no Spanwake test user yet, so there is no one to sign in as and nothing to write."
+    "Only Spanwake's own journeys sign in, as a throwaway user. The shared cases would use the durable user, "
+    "which does not exist."
 )
 
 SIGN_IN_FIXTURES: Final = frozenset(
@@ -40,6 +50,9 @@ SIGN_IN_FIXTURES: Final = frozenset(
 
 NO_SIGN_IN_GROUPS: Final = frozenset({"TestIdentity"})
 """Plugin groups that need a test user in the identity service."""
+
+TENANT_FIXTURE: Final = "tenant"
+"""The fixture that marks a case as one of Spanwake's own journeys."""
 
 SCHEMA_ONLY_PATHS: Final = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 """Paths FastAPI adds for its own documentation, which the gateway does not route."""
@@ -81,8 +94,163 @@ def cors_request_headers() -> tuple[str, ...]:
     return ("authorization", "content-type", "x-request-id", "x-retry-attempt")
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    """Force short tracebacks, because longer ones print arguments, which can be credentials.
+
+    Args:
+        config: The pytest configuration.
+    """
+    config.option.tbstyle = "short"
+    config.option.showlocals = False
+
+
+def _write_to_runner(request: pytest.FixtureRequest, write: Callable[[], None]) -> None:
+    """Write to the real standard error, which pytest otherwise captures into the report.
+
+    Args:
+        request: The requesting fixture.
+        write: Does the writing.
+    """
+    capture = request.config.pluginmanager.getplugin("capturemanager")
+    if not isinstance(capture, CaptureManager):
+        write()
+        return
+    with capture.global_and_fixture_disabled():
+        write()
+
+
+@pytest.fixture(scope="session")
+def announce(request: pytest.FixtureRequest) -> Callable[[str], None]:
+    """Return a way to put one line in the runner log from any xdist worker.
+
+    Args:
+        request: The fixture request.
+
+    Returns:
+        A function that writes a line.
+    """
+    return lambda line: _write_to_runner(request, lambda: _write_line(line))
+
+
+def _write_line(line: str) -> None:
+    """Write one whole line to standard error at once, so workers do not interleave.
+
+    Args:
+        line: The line.
+    """
+    os.write(2, f"\n{line}\n".encode())
+
+
+@pytest.fixture(scope="session")
+def mask(request: pytest.FixtureRequest) -> Callable[[str], None]:
+    """Return a way to hide a value in the runner log from any xdist worker.
+
+    Args:
+        request: The fixture request.
+
+    Returns:
+        A function that hides a value.
+    """
+    return lambda value: _write_to_runner(request, lambda: mask_in_runner_log(value))
+
+
+def _identity(env: E2EEnvironment, session: Session) -> StagingIdentity:
+    """Describe the identity key of the environment under test.
+
+    Args:
+        env: The environment under test.
+        session: The run's AWS session.
+
+    Returns:
+        The identity key.
+    """
+    return StagingIdentity(
+        kms=session.client("kms"),
+        key_id=env.kms_key_id,
+        environment=env.environment,
+        issuer=env.issuer,
+        audience=env.audience,
+    )
+
+
+@pytest.fixture(scope="session")
+def admin_mint_token(e2e_env: E2EEnvironment, mask: Callable[[str], None], request: pytest.FixtureRequest) -> str:
+    """Mint the token the plugin sweeps leftover users with, alive for minutes rather than an hour.
+
+    Nothing else uses it: the plugin's other admin cases are skipped, and `tenant` mints its own.
+
+    Args:
+        e2e_env: The environment under test.
+        mask: Hides the token in the log.
+        request: The fixture request.
+
+    Returns:
+        The token, or an empty string when the run may not write.
+    """
+    if e2e_env.read_only or not e2e_env.mint_enabled:
+        return ""
+    token = _identity(e2e_env, request.getfixturevalue("boto3_session")).mint_admin()
+    mask(token)
+    return token
+
+
+@pytest.fixture(scope="session")
+def tenant(
+    request: pytest.FixtureRequest,
+    e2e_env: E2EEnvironment,
+    anon: E2EClient,
+    boto3_session: Session,
+    mask: Callable[[str], None],
+) -> Iterator[Tenant]:
+    """Create this run's user, org, project and ingest key, and delete them all at the end.
+
+    A failure to create them fails the journeys; there is no other user to fall back to. A failure
+    to delete them is a warning, because the workflow's cleanup job deletes them again and fails if
+    it cannot.
+
+    Args:
+        request: The fixture request.
+        e2e_env: The environment under test.
+        anon: A client carrying no identity.
+        boto3_session: The run's AWS session.
+        mask: Hides each credential in the log.
+
+    Yields:
+        The tenant.
+    """
+    identity = _identity(e2e_env, boto3_session)
+    account = derive_account(identity.signer(), e2e_env.run_id)
+    housekeeping = anon.unrecorded(None)
+    opened: Tenant | None = None
+    try:
+        opened = open_tenant(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+        yield opened
+    finally:
+        try:
+            if opened is not None:
+                revoke_key(opened)
+        except TenantError as error:
+            _warn(request, str(error))
+        try:
+            remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+        except TenantError as error:
+            _warn(request, str(error))
+
+
+def _warn(request: pytest.FixtureRequest, failure: str) -> None:
+    """Report a removal that failed, leaving the finished cases' results alone.
+
+    Args:
+        request: The fixture request.
+        failure: What failed.
+    """
+    request.config.issue_config_time_warning(
+        UserWarning(f"{failure} The workflow's cleanup job removes the run again."), stacklevel=2
+    )
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Skip every plugin case that signs in, mints or writes.
+    """Skip every plugin case that signs in, mints or writes, and keep Spanwake's own journeys.
 
     Args:
         config: The pytest configuration, unused.
@@ -93,12 +261,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         group = getattr(getattr(item, "cls", None), "__name__", "")
         fixtures = set(getattr(item, "fixturenames", ()))
+        if TENANT_FIXTURE in fixtures:
+            continue
         if group in NO_SIGN_IN_GROUPS or fixtures & SIGN_IN_FIXTURES or item.get_closest_marker("e2e_writes"):
             item.add_marker(skip)
 
 
 def pytest_e2e_cleanup(env: E2EEnvironment, phase: str, created: Sequence[object]) -> None:
-    """Clean up nothing, because no case writes.
+    """Clean up nothing here: the `tenant` fixture and the workflow's cleanup job own what is made.
 
     Args:
         env: The environment under test, unused.

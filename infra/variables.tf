@@ -174,3 +174,15 @@ variable "ses_verified_recipients" {
     error_message = "ses_verified_recipients must be email addresses."
   }
 }
+
+variable "firehose_buffering_seconds" {
+  description = "Seconds Firehose holds telemetry before it writes a Parquet file, unless the 64 MiB size limit is reached first. Shorter makes new telemetry queryable sooner and writes more, smaller files. Staging shortens it so the deployed e2e suite can put several files in one hour for compaction."
+  type        = number
+  default     = 240
+  nullable    = false
+
+  validation {
+    condition     = var.firehose_buffering_seconds >= 60 && var.firehose_buffering_seconds <= 900 && floor(var.firehose_buffering_seconds) == var.firehose_buffering_seconds
+    error_message = "firehose_buffering_seconds must be a whole number from 60 to 900; dynamic partitioning accepts no less than 60."
+  }
+}
