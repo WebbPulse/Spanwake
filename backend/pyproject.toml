@@ -58,7 +58,7 @@ extend = "../.webbpulse/ruff.toml"
 extend-exclude = ["build", "dist", "htmlcov", ".venv", "venv"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "e2e"]
 
 [tool.bandit]
 exclude_dirs = [".venv", "venv", "__pycache__", ".pytest_cache", ".ruff_cache"]

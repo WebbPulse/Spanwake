@@ -120,7 +120,7 @@ resource "aws_kinesis_firehose_delivery_stream" "telemetry" {
     file_extension      = ".parquet"
 
     buffering_size     = 64
-    buffering_interval = 240
+    buffering_interval = var.firehose_buffering_seconds
 
     dynamic_partitioning_configuration {
       enabled = true
