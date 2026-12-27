@@ -259,21 +259,132 @@ time {
 
 .sw-histogram {
   margin: 0;
-  height: 4rem;
-  border-bottom: 1px solid var(--sw-line);
 }
 
-.sw-histogram svg {
+.sw-histogram__plot {
+  height: 4rem;
+  border-bottom: 1px solid var(--sw-line);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.sw-histogram__plot:focus-visible {
+  outline: 2px solid var(--sw-accent);
+  outline-offset: 2px;
+}
+
+.sw-histogram__plot svg {
+  display: block;
   width: 100%;
   height: 100%;
 }
 
-.sw-histogram rect {
-  fill: var(--sw-chart-bar-muted);
+.sw-histogram__bar {
+  opacity: 0.85;
 }
 
-.sw-histogram rect:hover {
+.sw-histogram__bar--active {
+  opacity: 1;
+}
+
+.sw-histogram__bar--active .sw-histogram__seg {
+  stroke: var(--sw-text);
+  stroke-width: 0.3px;
+  vector-effect: non-scaling-stroke;
+}
+
+.sw-histogram__seg--fatal {
+  fill: var(--sw-sev-fatal);
+  background: var(--sw-sev-fatal);
+}
+
+.sw-histogram__seg--error {
+  fill: var(--sw-sev-error);
+  background: var(--sw-sev-error);
+}
+
+.sw-histogram__seg--warn {
+  fill: var(--sw-sev-warn);
+  background: var(--sw-sev-warn);
+}
+
+.sw-histogram__seg--info {
+  fill: var(--sw-sev-info);
+  background: var(--sw-sev-info);
+}
+
+.sw-histogram__seg--debug {
+  fill: var(--sw-sev-debug);
+  background: var(--sw-sev-debug);
+}
+
+.sw-histogram__seg--trace {
+  fill: var(--sw-sev-trace);
+  background: var(--sw-sev-trace);
+}
+
+.sw-histogram__seg--other {
+  fill: var(--sw-sev-other);
+  background: var(--sw-sev-other);
+}
+
+.sw-histogram__brush {
   fill: var(--sw-chart-bar);
+  opacity: 0.2;
+}
+
+.sw-histogram__axis {
+  position: relative;
+  height: 1.25rem;
+  color: var(--sw-muted);
+  font-size: var(--sw-text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.sw-histogram__tick {
+  position: absolute;
+  top: 0.2rem;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.sw-histogram__tick:first-child {
+  transform: none;
+}
+
+.sw-histogram__caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  color: var(--sw-muted);
+  font-size: var(--sw-text-xs);
+}
+
+.sw-histogram__readout {
+  font-variant-numeric: tabular-nums;
+}
+
+.sw-histogram__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sw-histogram__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.sw-histogram__swatch {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: var(--sw-radius-xs);
 }
 
 .sw-loading {

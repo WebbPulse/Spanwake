@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOG_SEARCH,
+  histogramBucket,
   parseLogSearch,
   resolveTimeRange,
   toHistogramBody,
@@ -17,6 +18,7 @@ describe('log search filter state', () => {
       services: ['checkout', 'api'],
       environments: ['production'],
       range: '24h',
+      since: '2026-12-26T09:30:00.000Z',
       until: '2026-12-26T10:00:00.000Z',
     };
     const params = new URLSearchParams();
@@ -100,6 +102,43 @@ describe('log search filter state', () => {
         text: null,
       },
       bucket: '6h',
+      group_by: 'severity',
     });
+  });
+
+  it('searches a dragged range exactly, with a bucket that keeps bars readable', () => {
+    const state: LogSearchState = {
+      ...DEFAULT_LOG_SEARCH,
+      range: '7d',
+      since: '2026-12-26T10:00:00.000Z',
+      until: '2026-12-26T10:30:00.000Z',
+    };
+    const range = resolveTimeRange(state, new Date('2026-12-27T00:00:00Z'));
+
+    expect(range).toEqual({
+      start: '2026-12-26T10:00:00.000Z',
+      end: '2026-12-26T10:30:00.000Z',
+    });
+    expect(histogramBucket(state, range)).toBe('1m');
+    expect(
+      histogramBucket(
+        { ...state, since: '2026-12-20T10:30:00.000Z' },
+        { start: '2026-12-20T10:30:00.000Z', end: '2026-12-26T10:30:00.000Z' }
+      )
+    ).toBe('6h');
+    expect(histogramBucket({ ...state, since: null }, range)).toBe('6h');
+  });
+
+  it('ignores a dragged start that is missing its end or comes after it', () => {
+    expect(
+      parseLogSearch(new URLSearchParams('since=2026-12-26T10:00:00Z')).since
+    ).toBeNull();
+    expect(
+      parseLogSearch(
+        new URLSearchParams(
+          'since=2026-12-26T11:00:00Z&until=2026-12-26T10:00:00Z'
+        )
+      ).since
+    ).toBeNull();
   });
 });

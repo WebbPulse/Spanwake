@@ -163,8 +163,10 @@ export interface SpanEntry {
 export interface HistogramBucket {
   /** The bucket's start, in Unix nanoseconds. */
   readonly bucketStartUnixNano: number;
-  /** The matching records in it. */
+  /** The matching records in it, or of {@link HistogramBucket.severity}. */
   readonly count: number;
+  /** The severity counted when the histogram is split by severity. */
+  readonly severity: string | null;
 }
 
 /**
@@ -247,6 +249,7 @@ export const histogramBucketDecoder: Decoder<HistogramBucket> = object(
   (field) => ({
     bucketStartUnixNano: field('bucket_start_unix_nano', number),
     count: field('count', number),
+    severity: field('severity', withDefault(nullableString, null)),
   })
 );
 

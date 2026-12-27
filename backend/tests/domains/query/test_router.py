@@ -201,11 +201,36 @@ def test_histogram_flow_counts_buckets(query_client: TestClient, store: Store) -
     assert results.model_dump() == {
         "shape": "histogram",
         "items": [
-            {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 2},
-            {"bucket_start_unix_nano": to_unix_nano(BASE + timedelta(minutes=15)), "count": 1},
+            {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 2, "severity": None},
+            {"bucket_start_unix_nano": to_unix_nano(BASE + timedelta(minutes=15)), "count": 1, "severity": None},
         ],
         "next_page_token": None,
     }
+
+
+def test_histogram_flow_splits_buckets_by_severity(query_client: TestClient, store: Store) -> None:
+    """A histogram grouped by severity returns one count per severity in each bucket."""
+    store.logs(
+        TENANT_A,
+        [Log(at=BASE + timedelta(minutes=m), body="x", severity_number=n) for m, n in ((1, 17), (2, 9), (3, 17))],
+    )
+
+    query_id = _start(query_client, "histograms", {"time_range": HOUR, "bucket": "15m", "group_by": "severity"})
+    results = _page(query_client, query_id)
+
+    assert results.model_dump()["items"] == [
+        {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 2, "severity": "ERROR"},
+        {"bucket_start_unix_nano": to_unix_nano(BASE), "count": 1, "severity": "INFO"},
+    ]
+
+
+def test_histogram_refuses_an_unknown_grouping(query_client: TestClient) -> None:
+    """A histogram grouped by anything but severity gets 422."""
+    response = query_client.post(
+        "/v1/query/histograms", json={"time_range": HOUR, "bucket": "15m", "group_by": "service"}, headers=AUTH_A
+    )
+
+    assert response.status_code == 422
 
 
 def test_error_counts_flow_counts_the_callers_error_spans_per_service(

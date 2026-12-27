@@ -465,7 +465,7 @@ def compile_histogram(
     dialect: Dialect = "duckdb",
     window: PartitionWindow | None = None,
 ) -> CompiledQuery:
-    """Compile a count of matching log records per bucket, oldest bucket first.
+    """Compile a count of matching log records per bucket, oldest bucket first, optionally split by severity.
 
     Args:
         request: The histogram.
@@ -486,9 +486,12 @@ def compile_histogram(
     where, partitions, start, end = _pinned(caller, "logs", request.time_range, window or PartitionWindow())
     _log_filter(where, dialect, request.filter)
     width_nanos = width // timedelta(microseconds=1) * NANOS_PER_MICROSECOND
+    by_severity = request.group_by == "severity"
+    columns = ", severity" if by_severity else ""
+    groups = "1, 2" if by_severity else "1"
     sql = (
-        f"SELECT {_TIMESTAMP} - ({_TIMESTAMP} % ?) AS bucket_start_unix_nano, count(*) AS count "  # noqa: S608  # nosec B608
-        f"FROM logs WHERE {' AND '.join(where.clauses)} GROUP BY 1 ORDER BY 1"
+        f"SELECT {_TIMESTAMP} - ({_TIMESTAMP} % ?) AS bucket_start_unix_nano{columns}, count(*) AS count "  # noqa: S608  # nosec B608
+        f"FROM logs WHERE {' AND '.join(where.clauses)} GROUP BY {groups} ORDER BY {groups}"
     )
     return CompiledQuery(
         shape="histogram",

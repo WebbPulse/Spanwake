@@ -64,6 +64,8 @@ export interface HistogramBody {
   readonly filter: LogFilterBody;
   /** The bucket width. */
   readonly bucket: BucketWidth;
+  /** `severity` to count each severity separately within a bucket. */
+  readonly group_by?: 'severity';
 }
 
 /** A trace lookup request body. */

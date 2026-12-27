@@ -161,11 +161,13 @@ class HistogramRequest(_Model):
         time_range: The event time range to count over.
         filter: The conditions a record must meet.
         bucket: The bucket width.
+        group_by: `severity` to count each severity separately within a bucket, or None for one count per bucket.
     """
 
     time_range: TimeRange
     filter: LogFilter = LogFilter()
     bucket: BucketWidth = "5m"
+    group_by: Literal["severity"] | None = None
 
 
 class SpanFilter(_Model):

@@ -21,7 +21,7 @@ import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
 import { ErrorNotice, Loading } from '../ui/Status';
 import {
-  RANGE_BUCKET,
+  histogramBucket,
   resolveTimeRange,
   SEARCH_LIMIT,
   toHistogramBody,
@@ -134,7 +134,10 @@ export function LogSearchPage({
         onSearch={(next) => {
           navigate({
             view: 'logs',
-            search: { ...next, until: now().toISOString() },
+            search:
+              next.since === null
+                ? { ...next, until: now().toISOString() }
+                : next,
           });
         }}
       />
@@ -151,6 +154,16 @@ export function LogSearchPage({
             search={search}
             range={range}
             shown={logs.status === 'ready' ? logs.items.length : null}
+            onBrush={(startMs, endMs) => {
+              navigate({
+                view: 'logs',
+                search: {
+                  ...search,
+                  since: new Date(startMs).toISOString(),
+                  until: new Date(endMs).toISOString(),
+                },
+              });
+            }}
           />
         )}
       </div>
@@ -191,17 +204,26 @@ interface VolumeSummaryProps {
   readonly range: ReturnType<typeof resolveTimeRange>;
   /** How many rows are listed, or null while they load. */
   readonly shown: number | null;
+  /** Narrows the search to a range dragged on the chart. */
+  readonly onBrush: (startMs: number, endMs: number) => void;
 }
 
 /**
  * Shows the histogram and the real number of matching records.
  *
- * @param props - The buckets, search, range and how many rows are listed.
+ * @param props - The buckets, search, range, how many rows are listed and
+ *   the brush handler.
  * @returns The summary.
  */
-function VolumeSummary({ buckets, search, range, shown }: VolumeSummaryProps) {
+function VolumeSummary({
+  buckets,
+  search,
+  range,
+  shown,
+  onBrush,
+}: VolumeSummaryProps) {
   const total = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
-  const bars = layoutHistogram(buckets, range, RANGE_BUCKET[search.range]);
+  const bars = layoutHistogram(buckets, range, histogramBucket(search, range));
   return (
     <>
       <p className="sw-total" data-testid="log-total">
@@ -216,7 +238,7 @@ function VolumeSummary({ buckets, search, range, shown }: VolumeSummaryProps) {
           </>
         )}
       </p>
-      <Histogram bars={bars} total={total} />
+      <Histogram bars={bars} total={total} range={range} onBrush={onBrush} />
     </>
   );
 }
