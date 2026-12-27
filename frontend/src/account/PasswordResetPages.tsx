@@ -7,10 +7,11 @@
 import { readLinkToken, RESET_PASSWORD_PATH } from '@webbpulse/auth';
 import { useAuthClient } from '@webbpulse/auth/react';
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ErrorNotice } from '../ui/Status';
 import { AccountField, AccountForm, AccountScreen } from './AccountScreen';
 import { FORGOT_PASSWORD_PATH, SIGN_IN_PATH, signInWithNotice } from './paths';
+import { useMailedLink } from './useMailedLink';
 import { useSubmission } from './useSubmission';
 import { LINK_INCOMPLETE } from './VerifyEmailPage';
 
@@ -83,13 +84,13 @@ export function ForgotPasswordPage() {
 export function ResetPasswordPage() {
   const client = useAuthClient();
   const navigate = useNavigate();
-  const location = useLocation();
+  const link = useMailedLink();
   const submission = useSubmission();
   const [password, setPassword] = useState('');
   const [repeated, setRepeated] = useState('');
   const token = readLinkToken({
     expectedPath: RESET_PASSWORD_PATH,
-    url: `${location.pathname}${location.search}`,
+    url: link,
   });
 
   if (token === null) {

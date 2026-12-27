@@ -5,11 +5,12 @@
  */
 
 import { useAuthClient, useEmailVerificationLink } from '@webbpulse/auth/react';
-import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { ErrorNotice, Loading } from '../ui/Status';
 import { AccountScreen } from './AccountScreen';
 import { SIGN_IN_PATH, signInWithNotice } from './paths';
 import { ResendVerificationForm } from './ResendVerificationForm';
+import { useMailedLink } from './useMailedLink';
 import { UNREACHABLE } from './useSubmission';
 
 /** Shown for a link that arrived without its token. */
@@ -24,10 +25,10 @@ export const LINK_INCOMPLETE =
  */
 export function VerifyEmailPage() {
   const client = useAuthClient();
-  const location = useLocation();
+  const link = useMailedLink();
   const state = useEmailVerificationLink({
     client,
-    url: `${location.pathname}${location.search}`,
+    url: link,
   });
 
   if (state.kind === 'confirmed') {
