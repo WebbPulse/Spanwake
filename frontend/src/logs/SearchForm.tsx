@@ -23,6 +23,8 @@ export interface SearchFormProps {
   readonly initial: LogSearchState;
   /** The services and environments to offer. */
   readonly facets: LogFacets;
+  /** The org the facet values belong to. */
+  readonly orgId: string;
   /** Pushes a route onto the history. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** Runs the edited search. */
@@ -34,13 +36,14 @@ export interface SearchFormProps {
  * log search, and runs it on submit. On a narrow screen the filters fold
  * behind a Filters button that counts the ones in use.
  *
- * @param props - The starting search, the facet values, the navigator and the
- *   submit handler.
+ * @param props - The starting search, the facet values and their org, the
+ *   navigator and the submit handler.
  * @returns The form.
  */
 export function SearchForm({
   initial,
   facets,
+  orgId,
   navigate,
   onSearch,
 }: SearchFormProps) {
@@ -72,7 +75,6 @@ export function SearchForm({
       range,
       since: custom ? initial.since : null,
       until: custom ? initial.until : null,
-      orgId: initial.orgId,
     });
   }
 
@@ -133,7 +135,7 @@ export function SearchForm({
           label="Services"
           noun="service"
           options={facets.services}
-          orgId={initial.orgId}
+          orgId={orgId}
           navigate={navigate}
           selected={services}
           onChange={setServices}
@@ -142,7 +144,7 @@ export function SearchForm({
           label="Environments"
           noun="environment"
           options={facets.environments}
-          orgId={initial.orgId}
+          orgId={orgId}
           navigate={navigate}
           selected={environments}
           onChange={setEnvironments}

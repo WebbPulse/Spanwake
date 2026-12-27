@@ -16,14 +16,9 @@ const LISTED: FacetOptions = {
  *
  * @param options - The values to offer.
  * @param selected - The values picked.
- * @param orgId - The open org, or null.
  * @returns The change and navigation spies.
  */
-function renderPicker(
-  options: FacetOptions,
-  selected: readonly string[] = [],
-  orgId: string | null = 'org_1'
-) {
+function renderPicker(options: FacetOptions, selected: readonly string[] = []) {
   const onChange = vi.fn<(selected: readonly string[]) => void>();
   const navigate = vi.fn<(route: ConsoleRoute) => void>();
   render(
@@ -31,7 +26,7 @@ function renderPicker(
       label="Services"
       noun="service"
       options={options}
-      orgId={orgId}
+      orgId="org_1"
       navigate={navigate}
       selected={selected}
       onChange={onChange}
@@ -117,17 +112,6 @@ describe('FacetPicker', () => {
     expect(navigate).toHaveBeenCalledWith({
       view: 'projects',
       orgId: 'org_1',
-      projectId: null,
-    });
-  });
-
-  it('asks for an org when none is open', () => {
-    const { navigate } = renderPicker({ status: 'no-org' }, [], null);
-    expect(trigger()).toBeDisabled();
-    fireEvent.click(screen.getByRole('link', { name: 'Open an org' }));
-    expect(navigate).toHaveBeenCalledWith({
-      view: 'projects',
-      orgId: null,
       projectId: null,
     });
   });

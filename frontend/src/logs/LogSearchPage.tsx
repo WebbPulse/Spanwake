@@ -43,6 +43,8 @@ const LOG_PAGE_SIZE = 100;
 export interface LogSearchPageProps {
   /** The search the URL names. */
   readonly search: LogSearchState;
+  /** The org whose catalog fills the pickers. */
+  readonly orgId: string;
   /** Pushes a new route. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** The clock; injectable for tests. */
@@ -70,11 +72,12 @@ const systemNow = (): Date => new Date();
 /**
  * Searches logs over the URL's filters and time range.
  *
- * @param props - The search, navigator and clock.
+ * @param props - The search, org, navigator and clock.
  * @returns The page.
  */
 export function LogSearchPage({
   search,
+  orgId,
   navigate,
   now = systemNow,
 }: LogSearchPageProps) {
@@ -114,7 +117,7 @@ export function LogSearchPage({
   );
 
   const histogram = useAsyncResult(histogramTask);
-  const facets = useLogFacets(search.orgId);
+  const facets = useLogFacets(orgId);
   const [logs, loadMore] = usePagedQuery(logSource);
 
   return (
@@ -134,6 +137,7 @@ export function LogSearchPage({
         key={routeHref({ view: 'logs', search })}
         initial={search}
         facets={facets}
+        orgId={orgId}
         navigate={navigate}
         onSearch={(next) => {
           navigate({

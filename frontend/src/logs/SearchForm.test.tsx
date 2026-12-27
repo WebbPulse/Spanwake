@@ -9,9 +9,9 @@ const LISTED: LogFacets = {
   environments: { status: 'ready', values: ['production'], more: false },
 };
 
-const NO_ORG: LogFacets = {
-  services: { status: 'no-org' },
-  environments: { status: 'no-org' },
+const LOADING: LogFacets = {
+  services: { status: 'loading' },
+  environments: { status: 'loading' },
 };
 
 /**
@@ -30,6 +30,7 @@ function renderForm(
     <SearchForm
       initial={initial}
       facets={facets}
+      orgId="org_1"
       navigate={vi.fn()}
       onSearch={onSearch}
     />
@@ -39,7 +40,7 @@ function renderForm(
 
 describe('SearchForm', () => {
   it('folds the filters behind a Filters button that counts the ones in use', () => {
-    renderForm(NO_ORG, {
+    renderForm(LOADING, {
       ...DEFAULT_LOG_SEARCH,
       severities: ['ERROR'],
       services: ['api'],
@@ -59,7 +60,7 @@ describe('SearchForm', () => {
   });
 
   it('shows severities as chips that toggle a checkbox', () => {
-    const onSearch = renderForm(NO_ORG);
+    const onSearch = renderForm(LOADING);
     const warn = screen.getByRole('checkbox', { name: 'WARN' });
     expect(warn.closest('label')).toHaveClass('sw-chip');
     fireEvent.click(warn);
@@ -70,7 +71,7 @@ describe('SearchForm', () => {
   });
 
   it('keeps values from the link removable when the list is unavailable', () => {
-    const onSearch = renderForm(NO_ORG, {
+    const onSearch = renderForm(LOADING, {
       ...DEFAULT_LOG_SEARCH,
       services: ['api', 'checkout'],
     });
@@ -84,7 +85,6 @@ describe('SearchForm', () => {
   it('searches several services and an environment from the listed values', () => {
     const onSearch = renderForm(LISTED, {
       ...DEFAULT_LOG_SEARCH,
-      orgId: 'org_1',
     });
     fireEvent.click(screen.getByRole('button', { name: 'Add service' }));
     fireEvent.click(screen.getByRole('option', { name: 'api' }));
@@ -102,7 +102,6 @@ describe('SearchForm', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     expect(onSearch).toHaveBeenCalledWith({
       ...DEFAULT_LOG_SEARCH,
-      orgId: 'org_1',
       services: ['api', 'checkout'],
       environments: ['production'],
     });
@@ -114,7 +113,7 @@ describe('SearchForm', () => {
       since: '2026-12-26T10:00:00.000Z',
       until: '2026-12-26T10:30:00.000Z',
     };
-    const onSearch = renderForm(NO_ORG, dragged);
+    const onSearch = renderForm(LOADING, dragged);
     const range = screen.getByRole('combobox', { name: 'Range' });
 
     expect(range).toHaveDisplayValue('Selected range');

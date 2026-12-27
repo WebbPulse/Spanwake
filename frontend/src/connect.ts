@@ -8,6 +8,7 @@
 import type { AnyAuthClient } from '@webbpulse/auth/react';
 import { identityOriginFrom } from '@webbpulse/auth/browser';
 import { createApiRequester, createQueryClient } from './api/client';
+import { createCatalogClient } from './logs/catalog';
 import { createOrgCreator, createOrgListClient } from './orgs/client';
 import { createProjectsClient } from './projects/client';
 import type { RootProps } from './Root';
@@ -51,5 +52,6 @@ export function connectConsole({
     identityOrigin: identityOriginFrom(baseUrl),
     queryClientFor: (orgId) => createQueryClient(orgId, connection),
     projects: createProjectsClient(request),
+    catalog: createCatalogClient(request),
   };
 }

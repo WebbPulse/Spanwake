@@ -35,11 +35,11 @@ function clientWith(responses: readonly (readonly [number, unknown])[]) {
  * Reads the facets of an org through a client.
  *
  * @param client - The catalog client.
- * @param orgId - The org, or null.
+ * @param orgId - The org.
  * @returns The rendered hook.
  */
-function renderFacets(client: CatalogClient, orgId: string | null) {
-  return renderHook((id: string | null) => useLogFacets(id), {
+function renderFacets(client: CatalogClient, orgId: string) {
+  return renderHook((id: string) => useLogFacets(id), {
     initialProps: orgId,
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <CatalogClientContext value={client}>{children}</CatalogClientContext>
@@ -102,18 +102,6 @@ describe('createCatalogClient', () => {
 });
 
 describe('useLogFacets', () => {
-  it('reads nothing while no org is open', () => {
-    const client = makeCatalogClient();
-
-    const { result } = renderFacets(client, null);
-
-    expect(result.current).toEqual({
-      services: { status: 'no-org' },
-      environments: { status: 'no-org' },
-    });
-    expect(client.listCatalog).not.toHaveBeenCalled();
-  });
-
   it('loads each facet, then offers its values', async () => {
     const client = makeCatalogClient({
       listCatalog: vi.fn<CatalogClient['listCatalog']>((_orgId, kind) =>
@@ -149,7 +137,11 @@ describe('useLogFacets', () => {
 
     await waitFor(() => {
       expect(result.current).toEqual({
-        services: { status: 'error', message: 'The catalog is unavailable.' },
+        services: {
+          status: 'error',
+          message:
+            'Spanwake could not complete this request. Try again shortly.',
+        },
         environments: { status: 'ready', values: ['production'], more: false },
       });
     });

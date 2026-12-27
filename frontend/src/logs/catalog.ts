@@ -102,32 +102,28 @@ interface Listed {
  * Reads one facet's values for an org, and reports where that read is.
  *
  * @param client - The catalog client.
- * @param orgId - The org, or null when none is open.
+ * @param orgId - The org.
  * @param kind - The facet's catalog kind.
  * @returns The facet's options.
  */
 function useFacet(
   client: CatalogClient,
-  orgId: string | null,
+  orgId: string,
   kind: CatalogKind
 ): FacetOptions {
-  const task = useMemo<AsyncTask<Listed> | null>(
-    () =>
-      orgId === null
-        ? null
-        : async (signal) => {
-            const page = await client.listCatalog(orgId, kind, signal);
-            return {
-              values: page.items.map((entry) => entry.value),
-              more: page.nextCursor !== null,
-            };
-          },
+  const task = useMemo<AsyncTask<Listed>>(
+    () => async (signal) => {
+      const page = await client.listCatalog(orgId, kind, signal);
+      return {
+        values: page.items.map((entry) => entry.value),
+        more: page.nextCursor !== null,
+      };
+    },
     [client, orgId, kind]
   );
   const state = useAsyncResult(task);
   switch (state.status) {
     case 'idle':
-      return { status: 'no-org' };
     case 'loading':
       return { status: 'loading' };
     case 'error':
@@ -140,10 +136,10 @@ function useFacet(
 /**
  * Reads the services and environments an org's telemetry carried.
  *
- * @param orgId - The org whose catalog to read, or null when none is open.
+ * @param orgId - The org whose catalog to read.
  * @returns Each facet's options, loading until its read settles.
  */
-export function useLogFacets(orgId: string | null): LogFacets {
+export function useLogFacets(orgId: string): LogFacets {
   const client = useCatalogClient();
   return {
     services: useFacet(client, orgId, 'service'),

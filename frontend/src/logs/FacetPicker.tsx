@@ -19,8 +19,8 @@ export interface FacetPickerProps {
   readonly noun: string;
   /** The values to pick from. */
   readonly options: FacetOptions;
-  /** The org the values belong to, or null when none is open. */
-  readonly orgId: string | null;
+  /** The org the values belong to. */
+  readonly orgId: string;
   /** Pushes a route onto the history. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** The values picked. */
@@ -48,12 +48,6 @@ interface Hint {
  */
 function facetHint(noun: string, options: FacetOptions): Hint | null {
   switch (options.status) {
-    case 'no-org':
-      return {
-        text: `No org is open, so there are no ${noun}s to list.`,
-        error: false,
-        projectsLink: 'Open an org',
-      };
     case 'loading':
       return { text: `Loading ${noun}s…`, error: false, projectsLink: null };
     case 'error':

@@ -205,7 +205,7 @@ export class FakeApi {
         return json(201, { ...org, created_at: '2026-12-27T00:00:00Z' });
       }
       default:
-        return path.endsWith('/projects')
+        return path.endsWith('/projects') || path.endsWith('/catalog')
           ? json(200, { items: [], next_cursor: null })
           : json(404, { detail: 'Not found' });
     }

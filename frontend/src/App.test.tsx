@@ -1,12 +1,14 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { OrgProvider } from '@webbpulse/tenancy/react';
 import { AuthProvider } from '@webbpulse/auth/react';
 import { App } from './App';
 import { appConfig } from './config/app';
+import type { CatalogClient } from './logs/catalog';
 import { createOrgListClient, PROFILE_PATH } from './orgs/client';
-import { FakeApi } from './test/FakeApi';
+import { makeCatalogClient, makeCatalogPage } from './test/catalogFixtures';
+import { FakeApi, ORG_A } from './test/FakeApi';
 import { accepted, makeClient, makeSpan } from './test/fixtures';
 import { makeProjectsClient } from './test/projectFixtures';
 
@@ -31,8 +33,12 @@ function pendingClient() {
   });
 }
 
-/** Renders the console for a signed-in user, with queries that never finish. */
-function renderApp(): void {
+/**
+ * Renders the console for a signed-in user, with queries that never finish.
+ *
+ * @param catalog - The catalog client.
+ */
+function renderApp(catalog: CatalogClient = makeCatalogClient()): void {
   const api = new FakeApi();
   const client = pendingClient();
   render(
@@ -47,7 +53,11 @@ function renderApp(): void {
           })}
           path={PROFILE_PATH}
         >
-          <App queryClientFor={() => client} projects={makeProjectsClient()} />
+          <App
+            queryClientFor={() => client}
+            projects={makeProjectsClient()}
+            catalog={catalog}
+          />
         </OrgProvider>
       </AuthProvider>
     </MemoryRouter>
@@ -103,6 +113,57 @@ describe('App', () => {
     expect(screen.getByTestId('page-projects')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Projects' })).toHaveClass(
       'sw-nav--active'
+    );
+  });
+
+  it('puts a service picked from the current org’s catalog in the URL', async () => {
+    const listCatalog = vi.fn<CatalogClient['listCatalog']>((_orgId, kind) =>
+      Promise.resolve(
+        makeCatalogPage(kind, kind === 'service' ? ['api', 'checkout'] : [])
+      )
+    );
+    renderApp(makeCatalogClient({ listCatalog }));
+
+    const picker = await screen.findByRole('button', { name: 'Add service' });
+    await waitFor(() => {
+      expect(picker).toBeEnabled();
+    });
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: 'checkout' }));
+    fireEvent.keyDown(
+      screen.getByRole('combobox', { name: 'Search services' }),
+      { key: 'Escape' }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    expect(new URLSearchParams(window.location.search).get('service')).toBe(
+      'checkout'
+    );
+    expect(listCatalog).toHaveBeenCalledWith(
+      ORG_A.org_id,
+      'service',
+      expect.any(AbortSignal)
+    );
+  });
+
+  it('keeps a service from a pasted link that the catalog does not hold', async () => {
+    window.history.replaceState(null, '', '/?view=logs&service=chekout');
+    renderApp(
+      makeCatalogClient({
+        listCatalog: vi.fn<CatalogClient['listCatalog']>((_orgId, kind) =>
+          Promise.resolve(makeCatalogPage(kind, ['checkout']))
+        ),
+      })
+    );
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Remove service chekout, not seen in this org',
+      })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(new URLSearchParams(window.location.search).get('service')).toBe(
+      'chekout'
     );
   });
 });

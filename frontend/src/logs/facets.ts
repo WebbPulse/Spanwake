@@ -6,7 +6,6 @@
 
 /** Where reading a facet's values is, and the values once read. */
 export type FacetOptions =
-  | { readonly status: 'no-org' }
   | { readonly status: 'loading' }
   | { readonly status: 'error'; readonly message: string }
   | {
