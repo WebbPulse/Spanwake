@@ -1,5 +1,6 @@
 locals {
-  api_table_arns = [for key in sort(keys(module.dynamodb.table_arns)) : module.dynamodb.table_arns[key] if key != "usage"]
+  dedicated_grant_tables = ["usage", "org-directory", "org-members"]
+  api_table_arns         = [for key in sort(keys(module.dynamodb.table_arns)) : module.dynamodb.table_arns[key] if !contains(local.dedicated_grant_tables, key)]
 
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
@@ -36,6 +37,30 @@ locals {
           "dynamodb:UpdateItem",
         ]
         Resource = [module.dynamodb.table_arns["usage"]]
+      },
+      {
+        Sid    = "OrgDirectoryTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:ConditionCheckItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["org-directory"]]
+      },
+      {
+        Sid    = "OrgMembersTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+        ]
+        Resource = [module.dynamodb.table_arns["org-members"]]
       },
     ]
   })
