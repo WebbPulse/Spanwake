@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from mypy_boto3_dynamodb.service_resource import DynamoDBServiceResource
-    from webbpulse.tenancy import OrgId, OrgRole, OrgStatus
+    from webbpulse.tenancy import Membership, OrgId, OrgRole, OrgStatus
 
 ALICE: Final = "user-alice"
 """The owner of the org under test."""
@@ -206,6 +206,102 @@ def test_an_interrupted_delete_is_finished_by_a_retry(client: TestClient, monkey
     assert _status(org_id) == "deleted"
 
 
+def test_a_delete_that_failed_to_revoke_keys_is_finished_by_a_retry(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org is already closed when revoking fails, and the owner's next delete revokes its keys."""
+    org_id = _create_org(client, ALICE, "acme")
+    secret = _create_key(client, ALICE, org_id)
+
+    def fail(tenant_id: str) -> int:
+        """Fail as DynamoDB being unavailable would.
+
+        Args:
+            tenant_id: The org.
+
+        Raises:
+            ConnectionError: Always.
+        """
+        raise ConnectionError(tenant_id)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(get_api_key_store(), "revoke_all_for_tenant", fail)
+        with pytest.raises(ConnectionError):
+            client.delete(f"/v1/orgs/{org_id}", headers=signed_in(ALICE))
+    assert _status(org_id) == "deleting"
+
+    retried = client.delete(f"/v1/orgs/{org_id}", headers=signed_in(ALICE))
+
+    assert retried.status_code == 204
+    assert _status(org_id) == "deleted"
+    assert _ingest(client, secret) == 401
+
+
+@pytest.mark.parametrize("new_role", ["admin", None], ids=["demoted", "removed"])
+def test_an_owner_who_loses_ownership_after_the_check_deletes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, new_role: OrgRole | None
+) -> None:
+    """Ownership is checked again in the write that closes the org, before any key is revoked."""
+    org_id = _create_org(client, ALICE, "acme")
+    secret = _create_key(client, ALICE, org_id)
+    directory = get_org_directory()
+    asyncio.run(directory.set_role(org_id, BOB, "owner"))
+    read_membership = directory.get_membership
+
+    async def lose_ownership_after_reading(org: OrgId, user_id: str) -> Membership | None:
+        """Read the membership, then take the caller's ownership away before the route acts on it.
+
+        Args:
+            org: The org.
+            user_id: The caller.
+
+        Returns:
+            The membership as it was before the change.
+        """
+        membership = await read_membership(org, user_id)
+        if new_role is None:
+            await directory.remove_member(org, user_id)
+        else:
+            await directory.set_role(org, user_id, new_role)
+        return membership
+
+    with monkeypatch.context() as patched:
+        patched.setattr(directory, "get_membership", lose_ownership_after_reading)
+        response = client.delete(f"/v1/orgs/{org_id}", headers=signed_in(ALICE))
+
+    assert response.status_code == 403, response.text
+    assert _status(org_id) == "pending"
+    assert _ingest(client, secret) == 200
+
+
+def test_an_org_deleted_by_a_concurrent_request_answers_success(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete that loses the race to another delete still answers 204."""
+    org_id = _create_org(client, ALICE, "acme")
+    directory = get_org_directory()
+    read_membership = directory.get_membership
+
+    async def delete_after_reading(org: OrgId, user_id: str) -> Membership | None:
+        """Read the membership, then finish another delete before the route acts on it.
+
+        Args:
+            org: The org.
+            user_id: The caller.
+
+        Returns:
+            The membership.
+        """
+        membership = await read_membership(org, user_id)
+        await directory.set_status(org, "deleted")
+        return membership
+
+    monkeypatch.setattr(directory, "get_membership", delete_after_reading)
+
+    assert client.delete(f"/v1/orgs/{org_id}", headers=signed_in(ALICE)).status_code == 204
+    assert _status(org_id) == "deleted"
+
+
 def test_the_owner_of_a_suspended_org_can_delete_it(client: TestClient) -> None:
     """A suspension blocks other writes but never traps an owner in an org."""
     org_id = _create_org(client, ALICE, "acme")
@@ -284,6 +380,28 @@ def test_a_malformed_rename_is_refused(client: TestClient, body: dict[str, str])
     org_id = _create_org(client, ALICE, "acme")
 
     assert client.patch(f"/v1/orgs/{org_id}", json=body, headers=signed_in(ALICE)).status_code == 422
+
+
+@pytest.mark.parametrize("character", ["\x00", "\n", "\x1b", "\x7f", "\x85", "\x9f"])
+def test_a_name_with_a_control_character_is_refused(client: TestClient, character: str) -> None:
+    """Neither creating nor renaming an org accepts a control character inside its name."""
+    org_id = _create_org(client, ALICE, "acme")
+    name = f"Ac{character}me"
+
+    created = client.post("/v1/orgs", json={"name": name, "slug": "other"}, headers=signed_in(ALICE))
+    renamed = client.patch(f"/v1/orgs/{org_id}", json={"name": name}, headers=signed_in(ALICE))
+
+    assert (created.status_code, renamed.status_code) == (422, 422)
+
+
+def test_a_name_in_any_script_is_accepted(client: TestClient) -> None:
+    """Accents, other scripts and joined emoji are not control characters."""
+    org_id = _create_org(client, ALICE, "acme")
+    name = "Café 東京 👩‍💻"
+
+    renamed = client.patch(f"/v1/orgs/{org_id}", json={"name": name}, headers=signed_in(ALICE))
+
+    assert (renamed.status_code, renamed.json()["name"]) == (200, name)
 
 
 def test_an_unverified_request_or_an_ingest_key_cannot_delete(client: TestClient) -> None:

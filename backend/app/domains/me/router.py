@@ -17,6 +17,7 @@ from webbpulse.identity import AuthorizerClaims, DynamoUsersRepository, User
 from webbpulse.tenancy import OrgDirectory, OrgId, OrgRole, OrgStatus  # noqa: TC002
 
 from app.domains.projects.dependencies import caller_claims, get_org_directory
+from app.domains.projects.orgs import GONE_STATUSES
 from app.identity_bearer import REQUIRES_IDENTITY
 from app.settings import get_settings
 
@@ -100,7 +101,7 @@ def caller_subject(claims: Annotated[AuthorizerClaims, Depends(caller_claims)]) 
 
 
 async def live_orgs(directory: OrgDirectory, memberships: Sequence[Membership]) -> list[OrgSummary]:
-    """Pair each membership with its org, oldest membership first, leaving out deleted orgs.
+    """Pair each membership with its org, oldest membership first, leaving out deleting and deleted orgs.
 
     Args:
         directory: The org directory.
@@ -114,7 +115,7 @@ async def live_orgs(directory: OrgDirectory, memberships: Sequence[Membership]) 
     return [
         OrgSummary(org_id=org.org_id, slug=org.slug, name=org.name, status=org.status, role=membership.role)
         for org, membership in zip(orgs, ordered, strict=True)
-        if org is not None and org.status != "deleted"
+        if org is not None and org.status not in GONE_STATUSES
     ]
 
 
