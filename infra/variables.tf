@@ -156,6 +156,13 @@ variable "identity_jwt_enabled" {
   nullable    = false
 }
 
+variable "ephemeral_users_enabled" {
+  description = "Whether the API mounts the admin-only ephemeral e2e user routes under /api/auth/e2e/users, the API role may Scan the users table to sweep leftovers, and the deploy role may sign the admin token that calls them with the active identity signing key. The deployed e2e suite then creates its own throwaway user and deletes it at the end. Staging only: every other environment ignores it."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "ses_verified_recipients" {
   description = "Addresses to verify as SES recipients while the account is in the SES sandbox, so sign-up and reset mail reaches them. Empty once the account has production access."
   type        = list(string)
