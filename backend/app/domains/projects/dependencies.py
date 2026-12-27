@@ -1,19 +1,29 @@
 """FastAPI dependencies and process-wide singletons for the projects domain.
 
-The caller's org membership is not wired yet: `get_org_context` refuses every request until
-Spanwake's sign-in and org directory land, so the management routes are closed rather than
-open. Tests and that later wiring override it.
+`get_org_context` resolves the caller's membership of the org the path names through the shared
+`webbpulse.tenancy.fastapi.org_context_dependency`, over a `DynamoOrgDirectory` on the
+`org-directory` table with memberships on the org-scoped `org-members` table. The caller is the
+`sub` of the claims an authorizer verified (the product JWT authorizer, or the staging access
+gate); an ingest key never resolves a membership here.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Final
 
-from fastapi import HTTPException, status
-from webbpulse.dynamodb import Repository
+from fastapi import Depends, Request
+from webbpulse.dynamodb import Repository, TableSpec
+from webbpulse.identity import AuthorizerClaims, claims_or_api_key
 from webbpulse.identity.api_keys import API_KEYS_TABLE, ApiKeyStore, DynamoApiKeyStore
-from webbpulse.tenancy import OrgContext  # noqa: TC002
+from webbpulse.tenancy import OrgContext, OrgDirectory  # noqa: TC002
+from webbpulse.tenancy.fastapi import org_context_dependency
+from webbpulse.tenancy.store import (
+    DIRECTORY_TABLE_NAME,
+    DynamoOrgDirectory,
+    directory_table_spec,
+    org_scoped_table_spec,
+)
 
 from app.db import repository
 from app.domains.billing.meters import build_usage_counter
@@ -26,6 +36,50 @@ if TYPE_CHECKING:
     from webbpulse.billing.metering import DynamoUsageCounter
 
     from app.domains.projects.ports import ProjectStore
+    from app.settings import Settings
+
+ORG_MEMBERS_TABLE: Final = "org-members"
+"""The logical name of the org-scoped table holding each org's `<org_id>#MEMBER` items."""
+
+ORG_DIRECTORY_TABLE_SPEC: Final[TableSpec] = directory_table_spec(DIRECTORY_TABLE_NAME)
+"""The org directory table: orgs, slugs, the membership mirror and billing state, keyed `pk` and `sk`."""
+
+ORG_MEMBERS_TABLE_SPEC: Final[TableSpec] = org_scoped_table_spec(ORG_MEMBERS_TABLE)
+"""The org-scoped memberships table, keyed `pk` and `sk`."""
+
+caller_claims: Final = claims_or_api_key()
+"""The dependency answering the claims an authorizer verified, with no API key path, or a 401."""
+
+
+def _repository(logical_name: str, settings: Settings) -> Repository:
+    """Return a repository over one of this environment's tables.
+
+    Args:
+        logical_name: The table's name without the environment prefix.
+        settings: The settings naming the table prefix and endpoint.
+
+    Returns:
+        The repository.
+    """
+    return Repository(
+        logical_name,
+        prefix=settings.dynamodb_table_prefix,
+        endpoint_url=settings.dynamodb_endpoint_url,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_org_directory() -> OrgDirectory:
+    """Return the shared org directory, over the `org-directory` and `org-members` tables.
+
+    Returns:
+        The directory.
+    """
+    settings = get_settings()
+    return DynamoOrgDirectory(
+        _repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, settings),
+        _repository(ORG_MEMBERS_TABLE_SPEC.logical_name, settings),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -35,14 +89,7 @@ def get_api_key_store() -> ApiKeyStore:
     Returns:
         The store.
     """
-    settings = get_settings()
-    return DynamoApiKeyStore(
-        Repository(
-            API_KEYS_TABLE,
-            prefix=settings.dynamodb_table_prefix,
-            endpoint_url=settings.dynamodb_endpoint_url,
-        )
-    )
+    return DynamoApiKeyStore(_repository(API_KEYS_TABLE, get_settings()))
 
 
 @lru_cache(maxsize=1)
@@ -84,14 +131,22 @@ def build_key_resolver() -> ProjectKeyResolver:
     )
 
 
-def get_org_context(org_id: str) -> OrgContext:
+async def get_org_context(
+    request: Request,
+    claims: Annotated[AuthorizerClaims, Depends(caller_claims)],
+) -> OrgContext:
     """Resolve the caller's membership of the org the path names.
 
-    Args:
-        org_id: The org the path names.
+    Every refusal is the shared dependency's: 401 without verified claims, and the same 404 for
+    a malformed, unknown or deleted org and for a caller who is not a member, so a caller cannot
+    learn which orgs exist. A write to a suspended org is refused as well.
 
-    Raises:
-        HTTPException: Always 401, until sign-in and the org directory are wired.
+    Args:
+        request: The incoming request, whose `org_id` path parameter names the org.
+        claims: The claims an authorizer verified.
+
+    Returns:
+        The caller's membership.
     """
-    _ = org_id
-    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign-in is required.")
+    resolve = org_context_dependency(get_org_directory(), claims_dependency=caller_claims)
+    return await resolve(request, claims)

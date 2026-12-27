@@ -87,8 +87,8 @@ def _sign_in(client: TestClient, role: OrgRole, member_of: OrgId = ORG_ID) -> No
     app.dependency_overrides[get_org_context] = signed_in
 
 
-def test_management_routes_refuse_until_sign_in_is_wired(aws_credentials: None) -> None:
-    """With no org membership resolver, every project route answers 401."""
+def test_management_routes_refuse_a_caller_no_authorizer_verified(aws_credentials: None) -> None:
+    """Without verified claims, every project route answers 401."""
     _ = aws_credentials
     with TestClient(build_app([DOMAINS["projects"]])) as client:
         assert client.get(PROJECTS).status_code == 401
