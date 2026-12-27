@@ -244,6 +244,9 @@ time {
 
 .sw-volume {
   margin: 1rem 0;
+}
+
+.sw-volume--reserved {
   min-height: 5.5rem;
 }
 

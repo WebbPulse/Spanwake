@@ -109,6 +109,7 @@ describe('LogSearchPage', () => {
     expect(
       screen.getByRole('status', { name: 'Loading log volume' })
     ).toBeInTheDocument();
+    expect(screen.getByTestId('log-volume')).toHaveClass('sw-volume--reserved');
     expect(
       screen.getByRole('status', { name: 'Loading logs' })
     ).toBeInTheDocument();
@@ -314,7 +315,12 @@ describe('LogSearchPage', () => {
     expect(await screen.findByTestId('log-total')).toHaveTextContent(
       '0 matching logs'
     );
-    expect(screen.getByTestId('histogram-readout')).toBeEmptyDOMElement();
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('histogram-plot')).not.toBeInTheDocument();
+    expect(screen.getByTestId('log-volume')).not.toHaveClass(
+      'sw-volume--reserved'
+    );
+    expect(screen.getByText('No logs match this search.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(navigate).toHaveBeenCalledWith({
