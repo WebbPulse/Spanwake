@@ -9,6 +9,7 @@ import type { ProjectsClient } from './projects/client';
 import { ProjectsClientContext } from './projects/context';
 import { ProjectsPage } from './projects/ProjectsPage';
 import { TracePage } from './traces/TracePage';
+import { Logo } from './ui/Logo';
 
 /** Props for {@link App}. */
 export interface AppProps {
@@ -32,7 +33,7 @@ export function App({ client, projects }: AppProps) {
       <ProjectsClientContext value={projects}>
         <div className="sw-console" data-testid="page-console">
           <header className="sw-topbar">
-            <h1 className="sw-brand">Spanwake</h1>
+            <Logo />
             <nav aria-label="Console">
               <RouteLink
                 navigate={navigate}
