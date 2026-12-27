@@ -192,6 +192,7 @@ time {
 }
 
 .sw-chip--on {
+  gap: 0.35rem;
   font: inherit;
   font-size: var(--sw-text-sm);
   color: var(--sw-text);
@@ -224,7 +225,6 @@ time {
 }
 
 .sw-chip__note {
-  margin: 0 0.35rem;
   font-size: var(--sw-text-2xs);
   color: var(--sw-warn);
 }
