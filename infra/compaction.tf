@@ -20,6 +20,12 @@ locals {
         Resource = local.telemetry_data_object_arns
       },
       {
+        Sid      = "CompactionLease"
+        Effect   = "Allow"
+        Action   = ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"]
+        Resource = ["${module.telemetry_bucket.bucket_arn}/_leases/compaction"]
+      },
+      {
         Sid      = "TelemetryKey"
         Effect   = "Allow"
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
@@ -45,8 +51,7 @@ module "compaction" {
   memory_size   = 2048
   timeout       = local.compaction_timeout_seconds
 
-  ephemeral_storage_size         = 4096
-  reserved_concurrent_executions = 1
+  ephemeral_storage_size = 4096
 
   code = {
     s3_bucket = local.lambda_artifact_bucket_name
