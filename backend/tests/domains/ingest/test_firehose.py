@@ -30,7 +30,7 @@ from app.domains.ingest.firehose import (
 )
 from app.domains.ingest.memory import InMemoryRecordSink
 from app.domains.ingest.ports import ClientOutcome, SinkUnavailableError
-from app.domains.ingest.rows import LogRow, SpanRow, partition_key
+from app.domains.ingest.rows import LogRow, SpanEvent, SpanLink, SpanRow, partition_key
 from app.settings import Settings
 from app.storage_schema import PARTITION_KEYS, STORED_COLUMN_NAMES, TENANT_COLUMN
 from tests.domains.ingest.conftest import RECEIVED_UNIX_NANO
@@ -55,8 +55,16 @@ STORED_SCHEMA: Final = (
     "status",
     "attributes",
     "resource",
+    "project_id",
+    "trace_state",
+    "kind",
+    "status_message",
+    "scope_name",
+    "scope_version",
+    "events",
+    "links",
 )
-"""The stored schema: OBS-7's columns, with the tenant named apart from its partition key (OBS-40)."""
+"""The stored schema: OBS-7's columns, the tenant named apart from its partition key (OBS-40), then OBS-38's."""
 
 LOGS_STREAM: Final = "spanwake-test-logs"
 """The logs delivery stream the sink under test writes to."""
@@ -125,7 +133,7 @@ def make_span() -> SpanRow:
         trace_id="5b8efff798038103d269b633813fc60c",
         span_id="eee19b7ec3c1b174",
         parent_span_id="1a2b3c4d5e6f7a8b",
-        trace_state="",
+        trace_state="rojo=00f067aa0ba902b7",
         name="POST /charge",
         kind="server",
         status="error",
@@ -134,8 +142,21 @@ def make_span() -> SpanRow:
         scope_version="2.1.0",
         attributes={"http.route": "/charge"},
         resource=RESOURCE,
-        events=(),
-        links=(),
+        events=(
+            SpanEvent(
+                timestamp_unix_nano=1_796_801_400_041_000_000,
+                name="exception",
+                attributes={"exception.type": "CardDeclined", "exception.message": "déclinée"},
+            ),
+        ),
+        links=(
+            SpanLink(
+                trace_id="0af7651916cd43dd8448eb211c80319c",
+                span_id="b7ad6b7169203331",
+                trace_state="congo=t61rcWkgMzE",
+                attributes={"link.reason": "retry"},
+            ),
+        ),
     )
 
 
@@ -294,6 +315,14 @@ def test_log_line_maps_the_row_onto_the_columns() -> None:
         "status": "",
         "attributes": {"payment.retry": "true"},
         "resource": RESOURCE,
+        "project_id": "01PROJECT",
+        "trace_state": "",
+        "kind": "",
+        "status_message": "",
+        "scope_name": "checkout.payments",
+        "scope_version": "2.1.0",
+        "events": "",
+        "links": "",
     }
 
 
@@ -316,7 +345,63 @@ def test_span_line_maps_the_row_onto_the_columns() -> None:
         "status": "error",
         "attributes": {"http.route": "/charge"},
         "resource": RESOURCE,
+        "project_id": "01PROJECT",
+        "trace_state": "rojo=00f067aa0ba902b7",
+        "kind": "server",
+        "status_message": "card declined",
+        "scope_name": "checkout.http",
+        "scope_version": "2.1.0",
+        "events": (
+            '[{"timestamp_unix_nano":1796801400041000000,"name":"exception",'
+            '"attributes":{"exception.type":"CardDeclined","exception.message":"déclinée"}}]'
+        ),
+        "links": (
+            '[{"trace_id":"0af7651916cd43dd8448eb211c80319c","span_id":"b7ad6b7169203331",'
+            '"trace_state":"congo=t61rcWkgMzE","attributes":{"link.reason":"retry"}}]'
+        ),
     }
+
+
+def test_span_fields_round_trip_through_the_record_encoding() -> None:
+    """Every span field the stored columns carry decodes back from the encoded line to the row's own value."""
+    row = make_span()
+    line = json.loads(encode_line(span_line(row)) or b"")
+
+    assert line["timestamp"] == row.timestamp_unix_nano
+    assert line["duration_ns"] == row.duration_ns
+    assert (line["tenant_id"], line["project_id"]) == (row.tenant_id, row.project_id)
+    assert (line["service"], line["environment"]) == (row.service, row.environment)
+    assert (line["trace_id"], line["span_id"], line["parent_span_id"]) == (
+        row.trace_id,
+        row.span_id,
+        row.parent_span_id,
+    )
+    assert (line["trace_state"], line["name"], line["kind"]) == (row.trace_state, row.name, row.kind)
+    assert (line["status"], line["status_message"]) == (row.status, row.status_message)
+    assert (line["scope_name"], line["scope_version"]) == (row.scope_name, row.scope_version)
+    assert (line["attributes"], line["resource"]) == (row.attributes, dict(row.resource))
+    assert tuple(SpanEvent(**event) for event in json.loads(line["events"])) == row.events
+    assert tuple(SpanLink(**link) for link in json.loads(line["links"])) == row.links
+
+
+def test_log_fields_round_trip_through_the_record_encoding() -> None:
+    """Every log field the stored columns carry decodes back from the encoded line to the row's own value."""
+    row = make_log()
+    line = json.loads(encode_line(log_line(row)) or b"")
+
+    assert line["timestamp"] == row.timestamp_unix_nano
+    assert (line["tenant_id"], line["project_id"]) == (row.tenant_id, row.project_id)
+    assert (line["service"], line["environment"], line["body"]) == (row.service, row.environment, row.body)
+    assert (line["trace_id"], line["span_id"]) == (row.trace_id, row.span_id)
+    assert (line["scope_name"], line["scope_version"]) == (row.scope_name, row.scope_version)
+    assert (line["attributes"], line["resource"]) == (row.attributes, dict(row.resource))
+
+
+def test_a_span_without_events_or_links_stores_empty_arrays() -> None:
+    """A span with no events or links stores `[]`, so a reader can always parse the column."""
+    line = span_line(replace(make_span(), events=(), links=()))
+
+    assert (line["events"], line["links"]) == ("[]", "[]")
 
 
 def test_partition_keys_rebuild_the_arrival_prefix() -> None:

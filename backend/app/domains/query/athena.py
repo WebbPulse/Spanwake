@@ -3,8 +3,9 @@
 Statements compile in the `athena` dialect against Glue tables named for each signal, with
 partition projection over `ret`, `tenant`, `signal`, `dt` and `hour`. The start, poll and page
 methods map onto StartQueryExecution with execution parameters, GetQueryExecution (whose
-`DataScannedInBytes` feeds the scan meter) and GetQueryResults. Until the staging account,
-workgroup and tables exist, every call refuses.
+`DataScannedInBytes` feeds the scan meter) and GetQueryResults, whose `NextToken` reaches the
+client only inside a `PageTokenCodec`-signed token bound to the execution, never raw. Until the
+staging account, workgroup and tables exist, every call refuses.
 """
 
 from __future__ import annotations

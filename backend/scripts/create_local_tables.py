@@ -1,4 +1,4 @@
-"""Create the single DynamoDB table in DynamoDB Local, with its TTL attribute."""
+"""Create the main table, with its TTL attribute, and the shared `api-keys` table in DynamoDB Local."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from botocore.exceptions import ClientError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from webbpulse.identity.api_keys import API_KEY_TABLE
+
 from app.db import TTL_ATTRIBUTE, table_definition
 
 
@@ -21,7 +23,7 @@ def parse_args() -> argparse.Namespace:
     Returns:
         The parsed arguments.
     """
-    parser = argparse.ArgumentParser(description="Create the DynamoDB table locally")
+    parser = argparse.ArgumentParser(description="Create the DynamoDB tables locally")
     parser.add_argument("--prefix", default=os.environ.get("DYNAMODB_TABLE_PREFIX", "spanwake-local"))
     parser.add_argument("--endpoint-url", default=os.environ.get("DYNAMODB_ENDPOINT_URL", "http://localhost:8001"))
     parser.add_argument("--region", default=os.environ.get("AWS_DEFAULT_REGION", "us-west-2"))
@@ -65,6 +67,34 @@ def create_table(prefix: str, endpoint_url: str, region: str) -> str:
     return name
 
 
+def create_api_keys_table(prefix: str, endpoint_url: str, region: str) -> str:
+    """Create the shared `api-keys` table, with its indexes, when it is missing.
+
+    Args:
+        prefix: The table prefix.
+        endpoint_url: The DynamoDB Local endpoint.
+        region: The region the client signs for.
+
+    Returns:
+        The physical table name.
+
+    Raises:
+        ClientError: When DynamoDB refuses the table for any reason but it existing already.
+    """
+    client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
+    request = API_KEY_TABLE.create_table_request(prefix)
+    name = request["TableName"]
+    try:
+        client.create_table(**request)
+        client.get_waiter("table_exists").wait(TableName=name)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") != "ResourceInUseException":
+            raise
+    sys.stdout.write(f"ready {name}\n")
+    return name
+
+
 if __name__ == "__main__":
     arguments = parse_args()
     create_table(arguments.prefix, arguments.endpoint_url, arguments.region)
+    create_api_keys_table(arguments.prefix, arguments.endpoint_url, arguments.region)

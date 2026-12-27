@@ -5,7 +5,8 @@ configured on Lambda. The engine reads only the files under the compiled query's
 prefixes, registers them as the relation the statement names, and binds the statement's
 parameters. It runs the statement during `start`, so `poll` always finds a terminal state.
 Bytes scanned is the compressed size of every row group in the files read, an upper bound on
-what the statement touched.
+what the statement touched. Page tokens are signed offsets from `PageTokenCodec`, bound to
+the execution they page.
 """
 
 from __future__ import annotations
@@ -23,16 +24,24 @@ from app.domains.query.ports import (
     ResultPage,
     UnknownExecutionError,
 )
+from app.storage_schema import DUCKDB_TYPES, STORED_COLUMNS
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery, Dialect
+    from app.domains.query.page_tokens import PageTokenCodec
     from app.domains.query.ports import Cell
 
+_STORED_SHAPE: Final = ", ".join(
+    f'CAST(NULL AS {DUCKDB_TYPES[column.type]}) AS "{column.name}"' for column in STORED_COLUMNS
+)
+"""A null of every stored column, which gives the relation the full schema even when every file predates a column."""
+
 _READ_PARQUET: Final = (
+    f"SELECT {_STORED_SHAPE} WHERE false UNION ALL BY NAME "  # noqa: S608  # nosec B608
     "SELECT * FROM read_parquet(?, hive_partitioning = true, union_by_name = true, "
     "hive_types = {'ret': VARCHAR, 'tenant': VARCHAR, 'signal': VARCHAR, 'dt': VARCHAR, 'hour': VARCHAR})"
 )
-"""Reads a file list with every partition column kept as text."""
+"""Reads a file list with every partition column kept as text, and a stored column a file lacks as null."""
 
 _GLOB: Final = "SELECT file FROM glob(?)"
 """Expands one glob to the files that exist."""
@@ -71,14 +80,16 @@ def _cell(value: object) -> Cell:
 class DuckDBQueryEngine:
     """Runs compiled statements with an in-process DuckDB over a Parquet root."""
 
-    def __init__(self, root: str, *, threads: int | None = None) -> None:
-        """Hold the root and connection settings.
+    def __init__(self, root: str, *, page_tokens: PageTokenCodec, threads: int | None = None) -> None:
+        """Hold the root, the page token codec and connection settings.
 
         Args:
             root: The directory or URI the `ret=` partitions sit under, without a trailing slash.
+            page_tokens: The codec that signs and checks page tokens.
             threads: DuckDB's thread count, or None for its default.
         """
         self._root = root.rstrip("/")
+        self._page_tokens = page_tokens
         self._threads = threads
         self._executions: dict[str, _Execution] = {}
 
@@ -112,7 +123,7 @@ class DuckDBQueryEngine:
         return self._execution(execution_id).status
 
     async def page(self, execution_id: str, *, token: str | None, size: int) -> ResultPage:
-        """Read one page of rows, the token being the offset of the page's first row.
+        """Read one page of rows, the token being the signed offset of the page's first row.
 
         Args:
             execution_id: The id `start` returned.
@@ -123,16 +134,18 @@ class DuckDBQueryEngine:
             The page.
 
         Raises:
-            InvalidPageTokenError: When the token is not an offset within the rows.
+            InvalidCursor: When the token is not one this engine signed for this execution.
+            InvalidPageTokenError: When the signed offset lies past the rows.
         """
         rows = self._execution(execution_id).rows
         offset = 0
         if token is not None:
-            if not token.isdigit() or int(token) > len(rows):
+            offset = self._page_tokens.decode(execution_id, token)
+            if offset > len(rows):
                 raise InvalidPageTokenError(token)
-            offset = int(token)
         end = offset + size
-        return ResultPage(rows=rows[offset:end], next_token=str(end) if end < len(rows) else None)
+        next_token = self._page_tokens.encode(execution_id, end) if end < len(rows) else None
+        return ResultPage(rows=rows[offset:end], next_token=next_token)
 
     def _execution(self, execution_id: str) -> _Execution:
         """Find an execution.

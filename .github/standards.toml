@@ -1,18 +1,2 @@
-[[allow]]
-rule = "floor"
-path = "backend/pyproject.toml"
-ticket = "OBS-50"
-expires = 2027-02-28
-
-[[allow]]
-rule = "floor"
-path = "backend/pyrightconfig.json"
-ticket = "OBS-50"
-expires = 2027-02-28
-
-[[allow]]
-rule = "floor"
-path = ".github/standards.toml"
-contains = "[presets] python"
-ticket = "OBS-50"
-expires = 2027-02-28
+[presets]
+python = "0.139.0"

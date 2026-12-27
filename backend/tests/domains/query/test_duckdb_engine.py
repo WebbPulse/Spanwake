@@ -6,7 +6,9 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pytest
+from webbpulse.http import InvalidCursor
 
+from app.domains.ingest.rows import SpanEvent, SpanLink
 from app.domains.query.compiler import (
     Caller,
     PartitionWindow,
@@ -28,9 +30,10 @@ from app.domains.query.filters import (
     TimeRange,
     TraceRequest,
 )
+from app.domains.query.page_tokens import PageTokenCodec
 from app.domains.query.ports import InvalidPageTokenError, UnknownExecutionError
 from app.domains.query.router import LogEntry, SpanEntry
-from tests.domains.query.conftest import BASE, TENANT_A, TENANT_B, TRACE_ID, Log, Span
+from tests.domains.query.conftest import BASE, PAGE_TOKEN_KEY, TENANT_A, TENANT_B, TRACE_ID, Log, Span
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery
@@ -391,16 +394,81 @@ async def test_pages_walk_every_row_once(store: Store, engine: DuckDBQueryEngine
     assert pages == 3
 
 
+async def test_page_tokens_are_not_raw_offsets(store: Store, engine: DuckDBQueryEngine, caller_a: Caller) -> None:
+    """The next token is signed, not the bare offset of the next row."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    page = await engine.page(execution_id, token=None, size=2)
+
+    assert page.next_token is not None
+    assert not page.next_token.isdigit()
+
+
 @pytest.mark.parametrize("token", ["-1", "abc", "99", "1.5", ""])
-async def test_bad_page_tokens_are_refused(
+async def test_unsigned_page_tokens_are_refused(
     store: Store, engine: DuckDBQueryEngine, caller_a: Caller, token: str
 ) -> None:
-    """A token that is not an offset inside the result is refused."""
+    """A token the engine did not sign, including a bare offset, is refused."""
     store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
     execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
 
-    with pytest.raises(InvalidPageTokenError):
+    with pytest.raises(InvalidCursor):
         await engine.page(execution_id, token=token, size=10)
+
+
+async def test_tampered_page_tokens_are_refused(store: Store, engine: DuckDBQueryEngine, caller_a: Caller) -> None:
+    """Changing one character of an issued token makes it invalid."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+    token = (await engine.page(execution_id, token=None, size=1)).next_token
+    assert token is not None
+
+    tampered = token[:4] + ("A" if token[4] != "A" else "B") + token[5:]
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(execution_id, token=tampered, size=1)
+
+
+async def test_page_tokens_from_another_execution_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A token issued for one execution does not page another, even of the same statement."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    query = compile_log_search(LogSearchRequest(time_range=HOUR), caller_a)
+    first = await engine.start(query)
+    second = await engine.start(query)
+    token = (await engine.page(first, token=None, size=1)).next_token
+    assert token is not None
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(second, token=token, size=1)
+
+
+async def test_page_tokens_signed_under_another_key_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A well-formed token for the right execution but signed under another key is refused."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    forged = PageTokenCodec(PAGE_TOKEN_KEY + "-other").encode(execution_id, 0)
+
+    with pytest.raises(InvalidCursor):
+        await engine.page(execution_id, token=forged, size=10)
+
+
+async def test_signed_offsets_past_the_rows_are_refused(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A correctly signed token pointing past the last row is refused."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="a")])
+    execution_id = await engine.start(compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    past = PageTokenCodec(PAGE_TOKEN_KEY).encode(execution_id, 99)
+
+    with pytest.raises(InvalidPageTokenError):
+        await engine.page(execution_id, token=past, size=10)
 
 
 async def test_unknown_executions_are_refused(engine: DuckDBQueryEngine) -> None:
@@ -423,3 +491,106 @@ async def test_engine_errors_fail_the_query_without_leaking_detail(
 
     assert status.state == "failed"
     assert status.error == "The engine could not run the query."
+
+
+async def test_log_search_narrows_to_the_requested_projects(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A project filter keeps only that project's rows within the tenant, and each row names its project."""
+    store.logs(
+        TENANT_A,
+        [
+            Log(at=BASE + timedelta(minutes=1), body="web", project_id="web"),
+            Log(at=BASE + timedelta(minutes=2), body="api", project_id="api"),
+        ],
+    )
+    request = LogSearchRequest(time_range=HOUR, filter=LogFilter(projects=("web",)))
+
+    page = await _run(engine, compile_log_search(request, caller_a))
+
+    assert [(row["project_id"], row["body"]) for row in page.rows] == [("web", "web")]
+    assert LogEntry.model_validate(page.rows[0]).scope_name == ""
+
+
+async def test_span_aggregates_narrow_to_the_requested_projects(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Error counts filtered to a project count only that project's spans."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="a" * 16, name="GET /", project_id="web", status="error"),
+            Span(at=BASE + timedelta(minutes=2), span_id="b" * 16, name="GET /", project_id="api", status="error"),
+            Span(at=BASE + timedelta(minutes=3), span_id="c" * 16, name="GET /", project_id="api"),
+        ],
+    )
+    request = ErrorCountsRequest(time_range=HOUR, filter=SpanFilter(projects=("api",)))
+
+    page = await _run(engine, compile_error_counts(request, caller_a))
+
+    assert [(row["error_count"], row["span_count"]) for row in page.rows] == [(1, 2)]
+
+
+async def test_trace_returns_kind_status_message_events_and_links(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A stored span reads back with its kind, status message, trace state, scope, events and links intact."""
+    event = SpanEvent(
+        timestamp_unix_nano=to_unix_nano(BASE + timedelta(minutes=5)),
+        name="exception",
+        attributes={"exception.type": "Timeout"},
+    )
+    link = SpanLink(trace_id="1" * 32, span_id="2" * 16, trace_state="rojo=1", attributes={"link.kind": "retry"})
+    store.spans(
+        TENANT_A,
+        [
+            Span(
+                at=BASE + timedelta(minutes=5),
+                span_id="d" * 16,
+                name="POST /pay",
+                kind="client",
+                status="error",
+                status_message="deadline exceeded",
+                trace_state="congo=t61",
+                events=(event,),
+                links=(link,),
+            )
+        ],
+    )
+
+    page = await _run(engine, compile_trace(TraceRequest(trace_id=TRACE_ID, time_range=HOUR), caller_a, now=BASE))
+    span = SpanEntry.model_validate(page.rows[0])
+
+    assert (span.project_id, span.kind, span.status_message, span.trace_state) == (
+        "project",
+        "client",
+        "deadline exceeded",
+        "congo=t61",
+    )
+    assert (span.scope_name, span.scope_version) == ("checkout.http", "1.4.0")
+    assert [(item.timestamp_unix_nano, item.name, item.attributes) for item in span.events] == [
+        (event.timestamp_unix_nano, "exception", {"exception.type": "Timeout"})
+    ]
+    assert [(item.trace_id, item.span_id, item.trace_state, item.attributes) for item in span.links] == [
+        (link.trace_id, link.span_id, "rojo=1", {"link.kind": "retry"})
+    ]
+
+
+async def test_partitions_stored_before_the_new_columns_stay_readable(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """Files with only the original 14 columns read back with the new columns empty, alone or beside new files."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="old")], legacy=True)
+    store.spans(TENANT_A, [Span(at=BASE + timedelta(minutes=1), span_id="e" * 16, name="old")], legacy=True)
+
+    logs = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+    spans = await _run(engine, compile_trace(TraceRequest(trace_id=TRACE_ID, time_range=HOUR), caller_a, now=BASE))
+
+    assert [(row["body"], row["project_id"], row["scope_name"]) for row in logs.rows] == [("old", "", "")]
+    old_span = SpanEntry.model_validate(spans.rows[0])
+    assert (old_span.project_id, old_span.kind, old_span.events, old_span.links) == ("", "unspecified", [], [])
+
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=2), body="new")])
+    mixed = await _run(engine, compile_log_search(LogSearchRequest(time_range=HOUR), caller_a))
+
+    assert [(row["body"], row["project_id"]) for row in mixed.rows] == [("new", "project"), ("old", "")]

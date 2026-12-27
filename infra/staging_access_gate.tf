@@ -1,0 +1,14 @@
+module "staging_access_gate" {
+  count = local.staging_gate_count
+
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/staging-access-gate"
+  version = "2.97.0"
+
+  name           = local.prefix
+  cookie_domain  = local.console_host
+  site_host      = local.console_host
+  allowed_emails = var.staging_access_users
+
+  http_api_id       = module.api.api_id
+  http_api_attached = true
+}

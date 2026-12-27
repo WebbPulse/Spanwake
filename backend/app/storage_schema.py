@@ -43,8 +43,20 @@ STORED_COLUMNS: Final = (
     StoredColumn("status", "string"),
     StoredColumn("attributes", "map<string,string>"),
     StoredColumn("resource", "map<string,string>"),
+    StoredColumn("project_id", "string"),
+    StoredColumn("trace_state", "string"),
+    StoredColumn("kind", "string"),
+    StoredColumn("status_message", "string"),
+    StoredColumn("scope_name", "string"),
+    StoredColumn("scope_version", "string"),
+    StoredColumn("events", "string"),
+    StoredColumn("links", "string"),
 )
-"""Every stored column, in storage order, shared by the logs and spans tables."""
+"""Every stored column, in storage order, shared by the logs and spans tables.
+
+Columns are only ever appended, so a table altered to this list still reads older files: their
+missing columns read as null.
+"""
 
 STORED_COLUMN_NAMES: Final = tuple(column.name for column in STORED_COLUMNS)
 """The stored column names, in storage order."""

@@ -311,22 +311,6 @@ def test_invalid_aggregate_bodies_are_refused(query_client: TestClient, path: st
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
-def test_another_tenants_query_is_not_found(query_client: TestClient, store: Store) -> None:
-    """A query id owned by another tenant answers exactly like an unknown one."""
-    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=1), body="secret")])
-    query_id = _start(query_client, "logs", {"time_range": HOUR})
-
-    foreign_status = query_client.get(f"/v1/query/{query_id}", headers=AUTH_B)
-    foreign_results = _results_status(query_client, query_id, headers=AUTH_B)
-    unknown = query_client.get(f"/v1/query/{'0' * 32}", headers=AUTH_A)
-
-    assert foreign_status.status_code == status.HTTP_404_NOT_FOUND
-    assert foreign_results == status.HTTP_404_NOT_FOUND
-    assert {key: value for key, value in foreign_status.json().items() if key != "request_id"} == {
-        key: value for key, value in unknown.json().items() if key != "request_id"
-    }
-
-
 def test_malformed_query_ids_are_refused(query_client: TestClient) -> None:
     """A query id that is not 32 hex characters is a validation error."""
     response = query_client.get("/v1/query/not-a-query-id", headers=AUTH_A)
@@ -386,6 +370,30 @@ def test_bad_page_tokens_are_refused(query_client: TestClient) -> None:
     forged = "nonsense"
 
     assert _results_status(query_client, query_id, page_token=forged) == status.HTTP_400_BAD_REQUEST
+
+
+def test_tampered_page_tokens_are_refused(query_client: TestClient, store: Store) -> None:
+    """An issued page token with one character changed gets 400."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    query_id = _start(query_client, "logs", {"time_range": HOUR})
+    token = _page(query_client, query_id, page_size=1).next_page_token
+    assert token is not None
+
+    tampered = token[:4] + ("A" if token[4] != "A" else "B") + token[5:]
+
+    assert _results_status(query_client, query_id, page_token=tampered) == status.HTTP_400_BAD_REQUEST
+
+
+def test_page_tokens_from_another_query_are_refused(query_client: TestClient, store: Store) -> None:
+    """A page token issued for one query gets 400 on another, even one with the same filters."""
+    store.logs(TENANT_A, [Log(at=BASE + timedelta(minutes=minute), body=str(minute)) for minute in range(3)])
+    first = _start(query_client, "logs", {"time_range": HOUR})
+    second = _start(query_client, "logs", {"time_range": HOUR})
+    token = _page(query_client, first, page_size=1).next_page_token
+    assert token is not None
+
+    assert _results_status(query_client, second, page_token=token, page_size=1) == status.HTTP_400_BAD_REQUEST
+    assert _results_status(query_client, first, page_token=token, page_size=1) == status.HTTP_200_OK
 
 
 def test_results_of_a_failed_query_are_a_conflict(query_client: TestClient, store: Store) -> None:

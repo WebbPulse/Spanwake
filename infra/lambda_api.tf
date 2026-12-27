@@ -29,7 +29,7 @@ locals {
 
 module "api_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
-  version = "2.54.0"
+  version = "2.95.2"
 
   name = local.prefix
 
@@ -48,13 +48,14 @@ module "api_lambda" {
     SERVICE_NAME          = "spanwake-api"
     DYNAMODB_TABLE_PREFIX = local.prefix
     CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
+    PROJECTS_INGEST_HOST  = local.ingest_host
   }
 
   api_role = {
     inline_policies = {
       api-runtime = local.api_runtime_policy
     }
-    kms_key_arns     = [aws_kms_key.main.arn]
+    kms_key_arns     = [module.tenant_foundation.pooled_key_arn]
     kms_via_services = ["dynamodb"]
   }
 

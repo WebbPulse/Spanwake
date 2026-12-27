@@ -146,7 +146,8 @@ class QueryEngine(Protocol):
 
         Raises:
             UnknownExecutionError: When the id is unknown.
-            InvalidPageTokenError: When the token was not issued for this execution.
+            InvalidCursor: When the token is not signed, or was signed for another execution.
+            InvalidPageTokenError: When a signed token points outside this execution's rows.
         """
         ...
 

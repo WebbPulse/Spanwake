@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.domains.ingest.firehose import FirehoseLine, log_line, span_line
-from app.domains.ingest.rows import LogRow, SpanRow, SpanStatus, partition_key
+from app.domains.ingest.rows import LogRow, SpanEvent, SpanKind, SpanLink, SpanRow, SpanStatus, partition_key
 from app.domains.query.compiler import Caller, to_unix_nano
 from app.domains.query.dependencies import (
     get_caller_resolver,
@@ -28,6 +28,7 @@ from app.domains.query.dependencies import (
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
 from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.domains.query.page_tokens import PageTokenCodec
 from app.storage_schema import DUCKDB_TABLE_COLUMNS, STORED_COLUMNS
 from app.wiring import DOMAINS, build_app
 
@@ -50,8 +51,24 @@ BEARER_A: Final = "token-a"
 BEARER_B: Final = "token-b"
 """`TENANT_B`'s bearer token."""
 
+PAGE_TOKEN_KEY: Final = "test-page-token-key"  # noqa: S105
+"""The key the test engine signs page tokens under."""
+
 TRACE_ID: Final = "0af7651916cd43dd8448eb211c80319c"
 """The trace both tenants have spans under."""
+
+PROJECT: Final = "project"
+"""The project fixture rows belong to unless a test names another."""
+
+LEGACY_COLUMNS: Final = (
+    '"timestamp" BIGINT, tenant_id VARCHAR, service VARCHAR, environment VARCHAR, severity VARCHAR, body VARCHAR, '
+    "trace_id VARCHAR, span_id VARCHAR, parent_span_id VARCHAR, name VARCHAR, duration_ns BIGINT, status VARCHAR, "
+    "attributes MAP(VARCHAR, VARCHAR), resource MAP(VARCHAR, VARCHAR)"
+)
+"""The 14 columns files were stored with before OBS-38 appended project, scope, kind, events and links."""
+
+LEGACY_COLUMN_COUNT: Final = 14
+"""How many leading stored columns `LEGACY_COLUMNS` holds."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -69,6 +86,7 @@ class Log:
         span_id: The span id.
         attributes: The record attributes.
         resource: The resource attributes.
+        project_id: The owning project.
     """
 
     at: datetime
@@ -81,6 +99,7 @@ class Log:
     span_id: str = ""
     attributes: dict[str, str] = field(default_factory=dict)
     resource: dict[str, str] = field(default_factory=dict)
+    project_id: str = PROJECT
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -96,6 +115,12 @@ class Span:
         duration_ns: The duration.
         service: The service.
         status: The status code.
+        project_id: The owning project.
+        kind: The span kind.
+        status_message: The status description.
+        trace_state: The W3C trace state.
+        events: The events recorded on the span.
+        links: The span's links.
     """
 
     at: datetime
@@ -106,6 +131,12 @@ class Span:
     duration_ns: int = 1_000_000
     service: str = "checkout"
     status: SpanStatus = "ok"
+    project_id: str = PROJECT
+    kind: SpanKind = "server"
+    status_message: str = ""
+    trace_state: str = ""
+    events: tuple[SpanEvent, ...] = ()
+    links: tuple[SpanLink, ...] = ()
 
 
 class Store:
@@ -120,11 +151,12 @@ class Store:
         self.root = root
         self._files = 0
 
-    def _write(self, lines: list[FirehoseLine]) -> None:
+    def _write(self, lines: list[FirehoseLine], *, legacy: bool = False) -> None:
         """Write the stored columns of lines as one Parquet file under the first line's partition.
 
         Args:
             lines: The sink's lines, all in one partition.
+            legacy: Write only the 14 columns stored before OBS-38, as files written then hold.
         """
         keys = lines[0]["partition"]
         directory = (
@@ -134,23 +166,25 @@ class Store:
         directory.mkdir(parents=True, exist_ok=True)
         self._files += 1
         stored: list[Mapping[str, object]] = list(lines)
-        rows = [[line[column.name] for column in STORED_COLUMNS] for line in stored]
-        placeholders = ", ".join("?" for _ in STORED_COLUMNS)
+        columns = STORED_COLUMNS[:LEGACY_COLUMN_COUNT] if legacy else STORED_COLUMNS
+        rows = [[line[column.name] for column in columns] for line in stored]
+        placeholders = ", ".join("?" for _ in columns)
         connection = duckdb.connect()
         try:
-            connection.execute(f"CREATE TABLE rows ({DUCKDB_TABLE_COLUMNS})")
+            connection.execute(f"CREATE TABLE rows ({LEGACY_COLUMNS if legacy else DUCKDB_TABLE_COLUMNS})")
             connection.executemany(f"INSERT INTO rows VALUES ({placeholders})", rows)  # noqa: S608
             connection.table("rows").write_parquet(str(directory / f"part-{self._files}.parquet"))
         finally:
             connection.close()
 
-    def logs(self, tenant: str, logs: list[Log], *, arrival: datetime | None = None) -> None:
+    def logs(self, tenant: str, logs: list[Log], *, arrival: datetime | None = None, legacy: bool = False) -> None:
         """Write log rows as the sink stores them, partitioned by arrival time.
 
         Args:
             tenant: The owning tenant.
             logs: The rows.
             arrival: The arrival time, or None for the first row's event time.
+            legacy: Write only the columns stored before OBS-38.
         """
         partition = partition_key(
             retention_days=30,
@@ -163,7 +197,7 @@ class Store:
                 log_line(
                     LogRow(
                         tenant_id=tenant,
-                        project_id="project",
+                        project_id=log.project_id,
                         retention_days=30,
                         partition=partition,
                         timestamp_unix_nano=to_unix_nano(log.at),
@@ -182,16 +216,18 @@ class Store:
                     )
                 )
                 for log in logs
-            ]
+            ],
+            legacy=legacy,
         )
 
-    def spans(self, tenant: str, spans: list[Span], *, arrival: datetime | None = None) -> None:
+    def spans(self, tenant: str, spans: list[Span], *, arrival: datetime | None = None, legacy: bool = False) -> None:
         """Write span rows as the sink stores them, partitioned by arrival time.
 
         Args:
             tenant: The owning tenant.
             spans: The rows.
             arrival: The arrival time, or None for the first row's start time.
+            legacy: Write only the columns stored before OBS-38.
         """
         partition = partition_key(
             retention_days=30,
@@ -204,7 +240,7 @@ class Store:
                 span_line(
                     SpanRow(
                         tenant_id=tenant,
-                        project_id="project",
+                        project_id=span.project_id,
                         retention_days=30,
                         partition=partition,
                         timestamp_unix_nano=to_unix_nano(span.at),
@@ -215,21 +251,22 @@ class Store:
                         trace_id=span.trace_id,
                         span_id=span.span_id,
                         parent_span_id=span.parent_span_id,
-                        trace_state="",
+                        trace_state=span.trace_state,
                         name=span.name,
-                        kind="server",
+                        kind=span.kind,
                         status=span.status,
-                        status_message="",
-                        scope_name="",
-                        scope_version="",
+                        status_message=span.status_message,
+                        scope_name="checkout.http",
+                        scope_version="1.4.0",
                         attributes={},
                         resource={"service.name": span.service},
-                        events=(),
-                        links=(),
+                        events=span.events,
+                        links=span.links,
                     )
                 )
                 for span in spans
-            ]
+            ],
+            legacy=legacy,
         )
 
 
@@ -266,7 +303,7 @@ def engine(store: Store) -> DuckDBQueryEngine:
     Returns:
         The engine.
     """
-    return DuckDBQueryEngine(str(store.root), threads=2)
+    return DuckDBQueryEngine(str(store.root), page_tokens=PageTokenCodec(PAGE_TOKEN_KEY), threads=2)
 
 
 @pytest.fixture

@@ -35,13 +35,11 @@ uv run uvicorn app.main:app --reload       # every route
 PORT=8013 uv run python -m app.lambda_api  # as deployed
 ```
 
-`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. Fetch the
-token inside the command that uses it, never in a separate `export` line, and
-never echo it:
-
-```bash
-UV_INDEX_CODEARTIFACT_USERNAME=aws UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token --profile WebbPulse-Artifacts/AgentToolkit --region us-west-2 --domain webbpulse --query authorizationToken --output text)" uv sync --locked
-```
+`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. uv
+authenticates through the `keyrings.codeartifact` keyring backend, so no token
+ever appears on a command line: `UV_INDEX_CODEARTIFACT_USERNAME=aws uv sync --frozen`.
+The username is required; without it CodeArtifact answers 401. Never run
+`aws codeartifact get-authorization-token` or `keyring get`.
 
 ### Infra (`infra/`)
 
@@ -98,8 +96,10 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Database**: one single-table DynamoDB table, `spanwake-<env>-main`
   (string `PK`/`SK`, on-demand, TTL `expires_at`). Definition in `app/db.py`
 - **Encryption**: one customer managed KMS key per environment,
-  `alias/spanwake-<env>`, shared by every tenant. The main table is encrypted
-  under it and the API role may use it only through DynamoDB. Later telemetry
+  `alias/spanwake-<env>/tenant`, shared by every tenant. The main table is
+  encrypted under it. The API role may use it through DynamoDB, or directly to
+  wrap and unwrap tenant keys when the encryption context names
+  `product=spanwake` and an `org_id`. Later telemetry
   storage reuses this key; do not create per-tenant keys
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `CORS_ALLOW_ORIGINS`, `LOG_LEVEL`
