@@ -21,6 +21,8 @@ from app.domains.ingest.rows import LogRow, RetentionDays, partition_key
 from app.settings import get_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from mypy_boto3_dynamodb.service_resource import Table
     from webbpulse.billing.metering import BatchSink
 
@@ -161,6 +163,37 @@ def test_a_retry_after_a_refused_write_is_stored_and_counted_once(counter: Dynam
     with pytest.raises(SinkUnavailableError):
         asyncio.run(sink.write_logs([_log("01A")]))
     memory.unavailable = False
+
+    asyncio.run(sink.write_logs([_log("01A")]))
+
+    assert len(memory.logs) == 1
+    assert _day_total(counter, INGEST_METER.name) == stored_bytes([log_line(_log("01A"))])
+
+
+def test_a_retry_after_an_unexpected_storage_error_is_stored_and_counted_once(
+    counter: DynamoUsageCounter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that breaks in a way the port does not name still frees its claim for the retry."""
+    memory = InMemoryRecordSink()
+    sink = _metered(memory, counter)
+
+    async def break_once(rows: Sequence[LogRow]) -> None:
+        """Fail like a row the encoder cannot serialize.
+
+        Args:
+            rows: The rows, unused.
+
+        Raises:
+            TypeError: Always.
+        """
+        del rows
+        message = "Object is not JSON serializable"
+        raise TypeError(message)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(memory, "write_logs", break_once)
+        with pytest.raises(TypeError):
+            asyncio.run(sink.write_logs([_log("01A")]))
 
     asyncio.run(sink.write_logs([_log("01A")]))
 

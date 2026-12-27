@@ -126,7 +126,7 @@ class StoredRow(TypedDict):
     duration_ns: int | None
     status: str
     attributes: Mapping[str, str]
-    resource: Mapping[str, str]
+    resource: dict[str, str]
     project_id: str
     trace_state: str
     kind: str
@@ -288,7 +288,7 @@ def log_line(row: LogRow) -> FirehoseLine:
         duration_ns=None,
         status="",
         attributes=row.attributes,
-        resource=row.resource,
+        resource=dict(row.resource),
         project_id=row.project_id,
         trace_state="",
         kind="",
@@ -324,7 +324,7 @@ def span_line(row: SpanRow) -> FirehoseLine:
         duration_ns=row.duration_ns,
         status=row.status,
         attributes=row.attributes,
-        resource=row.resource,
+        resource=dict(row.resource),
         project_id=row.project_id,
         trace_state=row.trace_state,
         kind=row.kind,

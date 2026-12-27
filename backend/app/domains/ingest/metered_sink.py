@@ -11,7 +11,8 @@ counter item is full, is refused for the sender to retry and never stored unmete
 is summed in a shared `UsageAggregator` and flushed once: to the org's ingest meter, which is
 billed, to the project's scoped ingest counter, which only the daily project quota reads, and
 to the retention add-on meter of the tier the rows are stored on. When the wrapped sink then
-refuses the rows, the count stays, and the counter ignores the retry's within that UTC hour.
+fails for any reason, the claim is released and the count stays, and the counter ignores the
+retry's within that UTC hour.
 """
 
 from __future__ import annotations
@@ -72,9 +73,7 @@ def _encode(line: FirehoseLine) -> bytes:
     """Encode a line at its stored size, the same on every attempt to send it.
 
     The arrival date and hour are replaced by placeholders of the same width, so the size is
-    the stored one while a retry in a later hour still encodes alike. The resource is copied
-    into a plain dict, since rows may carry it as a read-only mapping that the JSON encoder
-    does not accept.
+    the stored one while a retry in a later hour still encodes alike.
 
     Args:
         line: The line.
@@ -83,7 +82,6 @@ def _encode(line: FirehoseLine) -> bytes:
         The encoded line, empty when it is too large to be stored.
     """
     copy = line.copy()
-    copy["resource"] = dict(line["resource"])
     partition = line["partition"]
     copy["partition"] = PartitionFields(
         ret=partition["ret"], tenant=partition["tenant"], signal=partition["signal"], dt="0000-00-00", hour="00"
@@ -177,7 +175,7 @@ class MeteredRecordSink:
         try:
             await self._count(batch_id, sizes)
             await store()
-        except SinkUnavailableError:
+        except Exception:
             await self._release(org_id, batch_id)
             raise
         try:
