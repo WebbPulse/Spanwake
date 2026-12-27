@@ -6,7 +6,7 @@ locals {
 
   api_runtime_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "MainTable"
         Effect = "Allow"
@@ -62,7 +62,7 @@ locals {
         ]
         Resource = [module.dynamodb.table_arns["org-members"]]
       },
-    ]
+    ], local.api_query_policy_statements)
   })
 }
 
