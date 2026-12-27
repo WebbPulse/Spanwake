@@ -1,4 +1,4 @@
-"""Create the main table, with its TTL attribute, and the shared `api-keys` table in DynamoDB Local."""
+"""Create the main and usage tables, with their TTL attribute, and the shared `api-keys` table in DynamoDB Local."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from webbpulse.identity.api_keys import API_KEY_TABLE
 
-from app.db import TTL_ATTRIBUTE, table_definition
+from app.db import TTL_ATTRIBUTE, TableDefinition, table_definition, usage_table_definition
 
 
 def parse_args() -> argparse.Namespace:
@@ -30,13 +30,13 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def create_table(prefix: str, endpoint_url: str, region: str) -> str:
-    """Create the table when it is missing and enable its TTL attribute.
+def create_table(definition: TableDefinition, endpoint_url: str, region: str) -> str:
+    """Create a table when it is missing and enable its TTL attribute.
 
     An existing table is left alone, so the script is safe to rerun.
 
     Args:
-        prefix: The table prefix.
+        definition: The table's CreateTable request.
         endpoint_url: The DynamoDB Local endpoint.
         region: The region the client signs for.
 
@@ -49,7 +49,6 @@ def create_table(prefix: str, endpoint_url: str, region: str) -> str:
     os.environ.setdefault("AWS_ACCESS_KEY_ID", "local")
     os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "local")
     client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
-    definition = table_definition(prefix)
     name = definition["TableName"]
     try:
         client.create_table(**definition)
@@ -96,5 +95,6 @@ def create_api_keys_table(prefix: str, endpoint_url: str, region: str) -> str:
 
 if __name__ == "__main__":
     arguments = parse_args()
-    create_table(arguments.prefix, arguments.endpoint_url, arguments.region)
+    create_table(table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
+    create_table(usage_table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
     create_api_keys_table(arguments.prefix, arguments.endpoint_url, arguments.region)

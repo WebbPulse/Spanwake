@@ -1,4 +1,4 @@
-"""What a project is, the limits its org ingests under, and the day's usage counted against them."""
+"""What a project is, and the limits its org ingests under."""
 
 from __future__ import annotations
 
@@ -54,16 +54,3 @@ class OrgLimits:
 
     retention_days: RetentionDays
     daily_quota_bytes: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class DailyUsage:
-    """Bytes ingested so far in one UTC day.
-
-    Attributes:
-        org_bytes: Across every project in the org.
-        project_bytes: By the one project asked about.
-    """
-
-    org_bytes: int
-    project_bytes: int

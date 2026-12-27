@@ -14,8 +14,8 @@ class ProjectsSettings(BaseSettings):
         key_cache_seconds: How long a resolved key is trusted before it is read again, which
             bounds how long a revoked key keeps ingesting.
         miss_cache_seconds: How long an unknown key is remembered as unknown.
-        usage_cache_seconds: How long a day's usage counters are trusted before they are read
-            again, which bounds how far past its quota a tenant can run.
+        usage_cache_seconds: How long the shared usage counter trusts the open hour's total
+            before reading it again, which bounds how far past its quota a tenant can run.
         cache_entries: The most keys, and separately the most projects, held in each cache.
     """
 

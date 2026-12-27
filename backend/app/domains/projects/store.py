@@ -1,8 +1,8 @@
 """The DynamoDB implementations of the projects ports, on the single main table.
 
 Projects live under their org, `ORG#<org_id>` / `PROJECT#<project_id>`, beside the org's
-limits at `LIMITS` and its daily usage counters at `USAGE#<day>` and
-`USAGE#<day>#PROJECT#<project_id>`. Numeric Sentry ids come from one atomic counter at
+limits at `LIMITS`. Ingest usage is counted on the shared usage table instead; see
+`app.domains.billing.meters`. Numeric Sentry ids come from one atomic counter at
 `COUNTER` / `SENTRY_PROJECT`, so they are unique across every org.
 """
 
@@ -13,15 +13,14 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Final, cast, get_args
 
 from boto3.dynamodb.conditions import Attr, Key
-from webbpulse.dynamodb import decode_start_key, encode_start_key, ttl_in
+from webbpulse.dynamodb import decode_start_key, encode_start_key
 from webbpulse.pagination import PageResult
 
 from app.domains.ingest.rows import RetentionDays
-from app.domains.projects.models import PROJECT_PAGE_SIZE, DailyUsage, OrgLimits, Project
+from app.domains.projects.models import PROJECT_PAGE_SIZE, OrgLimits, Project
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from datetime import date
 
     from webbpulse.dynamodb import Repository
 
@@ -31,14 +30,8 @@ PROJECT_PREFIX: Final = "PROJECT#"
 LIMITS_SK: Final = "LIMITS"
 """The sort key of an org's limits item."""
 
-USAGE_PREFIX: Final = "USAGE#"
-"""The sort key prefix of a daily usage counter."""
-
 SENTRY_COUNTER_KEY: Final[dict[str, str]] = {"PK": "COUNTER", "SK": "SENTRY_PROJECT"}
 """The key of the counter numeric Sentry project ids are allocated from."""
-
-USAGE_RETENTION_SECONDS: Final = 7 * 24 * 60 * 60
-"""How long a daily usage counter is kept after it was last written."""
 
 _RETENTION_TIERS: Final = frozenset(get_args(RetentionDays))
 
@@ -53,20 +46,6 @@ def org_pk(org_id: str) -> str:
         The partition key.
     """
     return f"ORG#{org_id}"
-
-
-def usage_sk(day: date, project_id: str | None = None) -> str:
-    """Build the sort key of an org's, or one of its projects', usage counter for a day.
-
-    Args:
-        day: The UTC day.
-        project_id: The project, or None for the org's counter.
-
-    Returns:
-        The sort key.
-    """
-    base = f"{USAGE_PREFIX}{day.isoformat()}"
-    return base if project_id is None else f"{base}#{PROJECT_PREFIX}{project_id}"
 
 
 def _project_item(project: Project) -> dict[str, object]:
@@ -229,79 +208,3 @@ class DynamoProjectStore:
         """
         item = await asyncio.to_thread(self._repo.get, {"PK": org_pk(org_id), "SK": LIMITS_SK})
         return None if item is None else _limits_from_item(item)
-
-
-class DynamoUsageLedger:
-    """Counts ingested bytes per org and per project per UTC day on the main table."""
-
-    def __init__(self, repository: Repository) -> None:
-        """Bind the ledger to the main table.
-
-        Args:
-            repository: The repository over the main table.
-        """
-        self._repo = repository
-
-    def _add(self, key: dict[str, str], size: int) -> None:
-        """Add to one counter and push its expiry out.
-
-        Args:
-            key: The counter's key.
-            size: The bytes to add.
-        """
-        self._repo.update(
-            key,
-            update_expression="ADD #bytes :size SET #expires = :expires",
-            expression_names={"#bytes": "bytes", "#expires": "expires_at"},
-            expression_values={":size": size, ":expires": ttl_in(USAGE_RETENTION_SECONDS)},
-        )
-
-    async def add(self, org_id: str, project_id: str, day: date, size: int) -> None:
-        """Add ingested bytes to the org's and the project's counters for a day.
-
-        Args:
-            org_id: The org.
-            project_id: The project.
-            day: The UTC day.
-            size: The bytes accepted.
-        """
-        if size <= 0:
-            return
-        pk = org_pk(org_id)
-        await asyncio.gather(
-            asyncio.to_thread(self._add, {"PK": pk, "SK": usage_sk(day)}, size),
-            asyncio.to_thread(self._add, {"PK": pk, "SK": usage_sk(day, project_id)}, size),
-        )
-
-    async def usage(self, org_id: str, project_id: str, day: date) -> DailyUsage:
-        """Read the org's and the project's counters for a day.
-
-        Args:
-            org_id: The org.
-            project_id: The project.
-            day: The UTC day.
-
-        Returns:
-            The bytes counted so far.
-        """
-        pk = org_pk(org_id)
-        org_item, project_item = await asyncio.gather(
-            asyncio.to_thread(self._repo.get, {"PK": pk, "SK": usage_sk(day)}),
-            asyncio.to_thread(self._repo.get, {"PK": pk, "SK": usage_sk(day, project_id)}),
-        )
-        return DailyUsage(org_bytes=_counter(org_item), project_bytes=_counter(project_item))
-
-
-def _counter(item: Mapping[str, object] | None) -> int:
-    """Read a usage counter's bytes, zero when it has never been written.
-
-    Args:
-        item: The counter item, or None.
-
-    Returns:
-        The bytes.
-    """
-    if item is None:
-        return 0
-    value = item.get("bytes")
-    return 0 if value is None else _as_int(value)

@@ -3,8 +3,10 @@
 A key is looked up through the shared `webbpulse.identity.api_keys.resolve`, which reads the
 key's hash with no cache of its own. Ingest runs per request, so this resolver keeps what it
 read for a short while: a resolved key for `key_cache_seconds`, which is how long a revoked
-key keeps ingesting, an unknown key for `miss_cache_seconds`, and the day's usage counters for
-`usage_cache_seconds`, which is how far past its quota a tenant can run.
+key keeps ingesting, and an unknown key for `miss_cache_seconds`. The daily quotas are the
+shared `webbpulse.billing.metering.require_quota`, checked for the org and then for the
+project; the shared counter caches the open hour's total, which bounds how far past its quota
+a tenant can run.
 """
 
 from __future__ import annotations
@@ -13,28 +15,85 @@ import asyncio
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
+from webbpulse.billing import Entitlements
+from webbpulse.billing.metering import QuotaWindowExceeded, require_quota
 from webbpulse.identity.api_keys import KeyFormat, hash_key, key_format_of, resolve
+from webbpulse.tenancy import Org, OrgContext, parse_org_id
 
-from app.domains.ingest.ports import Tenancy
-from app.domains.projects.models import INGEST_SCOPE
-from app.domains.projects.quota import default_limits, over_quota
+from app.domains.billing.catalogue import quotas_for
+from app.domains.billing.meters import INGEST_METER
+from app.domains.ingest.ports import RateLimit, Tenancy
+from app.domains.projects.models import INGEST_SCOPE, OrgLimits
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from webbpulse.billing.metering import UsageCounter
     from webbpulse.identity.api_keys import ApiKeyStore
 
-    from app.domains.projects.models import DailyUsage, OrgLimits, Project
-    from app.domains.projects.ports import ProjectStore, UsageLedger
+    from app.domains.ingest.rows import RetentionDays
+    from app.domains.projects.models import Project
+    from app.domains.projects.ports import ProjectStore
 
 INGEST_KEY_FORMATS: Final[frozenset[KeyFormat]] = frozenset({KeyFormat.HEX32, KeyFormat.PREFIXED})
 """The key shapes ingest accepts: hex keys double as DSN public keys, prefixed ones are OTLP only."""
 
 type WallClock = Callable[[], float]
 """Returns the current time in Unix seconds."""
+
+DEFAULT_RETENTION_DAYS: Final[RetentionDays] = 30
+"""The retention tier an org without its own limits ingests under."""
+
+DAILY_SHARE_OF_MONTHLY_INGEST: Final = 5
+"""The default daily quota is the plan's monthly included ingest divided by this.
+
+A fifth of the month in one day is far past any steady workload yet stops a runaway client
+from spending the month's allowance, and the bill past it, in an afternoon.
+"""
+
+NO_ENTITLEMENTS: Final = Entitlements(state="none", plan=None, features=frozenset(), limits={})
+"""The entitlements the quota checks are given: each check passes its own allowance instead."""
+
+INGEST_CALLER: Final = "ingest-key"
+"""The caller an ingest key's quota check acts as, since no user signs ingest in."""
+
+
+def default_limits(retention_days: RetentionDays = DEFAULT_RETENTION_DAYS) -> OrgLimits:
+    """Return the limits an org gets from its plan when it has none of its own.
+
+    Args:
+        retention_days: The org's retention tier.
+
+    Returns:
+        The tier's retention and a daily quota of a fifth of its monthly included ingest.
+    """
+    included = quotas_for(retention_days).included_ingest_bytes
+    return OrgLimits(retention_days=retention_days, daily_quota_bytes=included // DAILY_SHARE_OF_MONTHLY_INGEST)
+
+
+def ingest_context(org_id: str) -> OrgContext:
+    """Build the org context an ingest key's quota check runs in.
+
+    The shared quota check reads only the org id from it; ingest has no signed-in member, so
+    the org's other fields are placeholders that nothing reads.
+
+    Args:
+        org_id: The org the key belongs to.
+
+    Returns:
+        The context.
+    """
+    org = Org(
+        org_id=parse_org_id(org_id),
+        slug=INGEST_CALLER,
+        name=INGEST_CALLER,
+        status="active",
+        created_at=datetime.fromtimestamp(0, tz=UTC),
+    )
+    return OrgContext(org=org, user_id=INGEST_CALLER, role="member")
 
 
 class TtlCache[K, V]:
@@ -107,13 +166,11 @@ class CacheWindows:
     Attributes:
         key_seconds: A resolved key.
         miss_seconds: An unknown, revoked or unusable key.
-        usage_seconds: A project's usage counters for the day.
         max_entries: The most entries each cache holds.
     """
 
     key_seconds: float
     miss_seconds: float
-    usage_seconds: float
     max_entries: int
 
 
@@ -125,7 +182,7 @@ class ProjectKeyResolver:
         *,
         keys: ApiKeyStore,
         projects: ProjectStore,
-        usage: UsageLedger,
+        usage: UsageCounter,
         windows: CacheWindows,
         clock: WallClock = time.time,
     ) -> None:
@@ -134,7 +191,7 @@ class ProjectKeyResolver:
         Args:
             keys: The shared API key store holding ingest keys.
             projects: The project store.
-            usage: The daily usage ledger.
+            usage: The shared usage counter the daily quotas read.
             windows: How long each read is trusted.
             clock: The time source, in Unix seconds.
         """
@@ -144,9 +201,6 @@ class ProjectKeyResolver:
         self._windows = windows
         self._clock = clock
         self._grants: TtlCache[str, KeyGrant | None] = TtlCache(max_entries=windows.max_entries, clock=clock)
-        self._usage_cache: TtlCache[tuple[str, str, date], DailyUsage] = TtlCache(
-            max_entries=windows.max_entries, clock=clock
-        )
 
     async def resolve(self, key: str) -> Tenancy | None:
         """Map a presented key to the tenancy its data is written under.
@@ -163,12 +217,11 @@ class ProjectKeyResolver:
             return None
         project = grant.project
         now = datetime.fromtimestamp(self._clock(), tz=UTC)
-        usage = await self._day_usage(project, now.date())
         return Tenancy(
             tenant_id=project.org_id,
             project_id=project.project_id,
             retention_days=grant.limits.retention_days,
-            rate_limit=over_quota(project=project, limits=grant.limits, usage=usage, now=now),
+            rate_limit=await self._over_quota(grant, now),
             sentry_project_id=project.sentry_project_id if grant.is_dsn_key else None,
         )
 
@@ -209,20 +262,42 @@ class ProjectKeyResolver:
         limits = await self._projects.org_limits(project.org_id) or default_limits()
         return KeyGrant(project=project, limits=limits, is_dsn_key=key_format_of(key) is KeyFormat.HEX32)
 
-    async def _day_usage(self, project: Project, day: date) -> DailyUsage:
-        """Read a project's usage for a day, from the cache while its entry is live.
+    async def _over_quota(self, grant: KeyGrant, now: datetime) -> RateLimit | None:
+        """Decide whether a key's project may ingest more today.
+
+        The org's quota is checked first, since it binds every project at once and is what the
+        response should name when both are spent.
 
         Args:
-            project: The project.
-            day: The UTC day.
+            grant: The key's project and its org's limits.
+            now: The current time, which picks the UTC day and when its quota resets.
 
         Returns:
-            The org's and the project's bytes so far.
+            A quota-exceeded rate limit naming the org or the project, lasting until the next
+            UTC midnight, or None while under both.
         """
-        cache_key = (project.org_id, project.project_id, day)
-        found, cached = self._usage_cache.get(cache_key)
-        if found and cached is not None:
-            return cached
-        usage = await self._usage.usage(project.org_id, project.project_id, day)
-        self._usage_cache.put(cache_key, usage, self._windows.usage_seconds)
-        return usage
+        project = grant.project
+        context = ingest_context(project.org_id)
+        checks: list[tuple[str | None, int]] = [(None, grant.limits.daily_quota_bytes)]
+        if project.daily_quota_bytes is not None:
+            checks.append((project.project_id, project.daily_quota_bytes))
+        try:
+            for scope, allowance in checks:
+                await require_quota(
+                    context,
+                    self._usage,
+                    NO_ENTITLEMENTS,
+                    INGEST_METER.name,
+                    now=now,
+                    period="day",
+                    scope=scope,
+                    allowance=allowance,
+                    refusal="rate_limited",
+                )
+        except QuotaWindowExceeded as refused:
+            return RateLimit(
+                retry_after_seconds=refused.retry_after_seconds,
+                scope="organization" if refused.scope is None else "project",
+                reason="quota_exceeded",
+            )
+        return None

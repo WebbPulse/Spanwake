@@ -1,4 +1,4 @@
-"""In-memory ledger and account store, the defaults until DynamoDB-backed ones exist."""
+"""The in-memory account store, the default until a DynamoDB-backed one exists."""
 
 from __future__ import annotations
 
@@ -7,34 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from app.domains.billing.ports import BillingAccount, ReportKey
-
-
-class InMemoryUsageReportLedger:
-    """Remembers sent usage figures for the life of the process."""
-
-    def __init__(self) -> None:
-        """Start with nothing reported."""
-        self._reported: set[ReportKey] = set()
-
-    def is_reported(self, key: ReportKey) -> bool:
-        """Check whether a figure was sent.
-
-        Args:
-            key: The tenant, hour and meter.
-
-        Returns:
-            True when it was recorded.
-        """
-        return key in self._reported
-
-    def mark_reported(self, key: ReportKey) -> None:
-        """Record that a figure was sent.
-
-        Args:
-            key: The tenant, hour and meter.
-        """
-        self._reported.add(key)
+    from app.domains.billing.ports import BillingAccount
 
 
 class InMemoryBillingAccountStore:

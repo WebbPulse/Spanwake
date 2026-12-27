@@ -2,7 +2,7 @@
 
 The resolver reads the project ingest keys the projects domain mints, so an unknown key is
 refused. The sink writes to Firehose when the settings name its streams, and keeps rows in
-memory otherwise; either way each accepted row is counted against its project's daily quota.
+memory otherwise; either way each accepted row is counted on the shared usage counters.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ from typing import Annotated, Final
 from fastapi import Depends
 
 from app.domains.ingest.firehose import build_record_sink
+from app.domains.ingest.metered_sink import MeteredRecordSink
 from app.domains.ingest.ports import KeyResolver, RecordSink  # noqa: TC001
-from app.domains.projects.dependencies import build_key_resolver, get_usage_ledger
-from app.domains.projects.metering import MeteredRecordSink
+from app.domains.projects.dependencies import build_key_resolver, get_usage_counter
 from app.settings import get_settings
 
 Clock = Callable[[], int]
@@ -85,9 +85,9 @@ def get_record_sink() -> RecordSink:
 
     Returns:
         The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory
-        sink, metered against the daily ingest quotas.
+        sink, metered on the shared usage counters.
     """
-    return MeteredRecordSink(build_record_sink(get_settings()), get_usage_ledger())
+    return MeteredRecordSink(build_record_sink(get_settings()), get_usage_counter())
 
 
 def get_limits() -> IngestLimits:
