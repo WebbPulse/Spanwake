@@ -22,6 +22,9 @@ locals {
     "GET /v1/billing/plan"                                                  = { integration = "api" }
     "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
     "POST /v1/orgs"                                                         = { integration = "api" }
+    "GET /v1/orgs/{org_id}"                                                 = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}"                                               = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}"                                              = { integration = "api" }
     "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
