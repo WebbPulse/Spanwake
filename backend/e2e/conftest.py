@@ -15,7 +15,7 @@ import pytest
 from _pytest.capture import CaptureManager
 from webbpulse.e2e import ExpectVisible, Goto, Journey, LoginForm, RouteSpec
 
-from e2e.staging import SUITE_ADMIN_TOKEN_SECONDS, StagingIdentity
+from e2e.staging import StagingIdentity
 from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
 
 if TYPE_CHECKING:
@@ -25,8 +25,6 @@ if TYPE_CHECKING:
     from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
-    from webbpulse.e2e.ephemeral import Credentials
-    from webbpulse.e2e.identity import IdentitySession
 
     from e2e.tenant import Tenant
 
@@ -106,7 +104,8 @@ def browser_artifacts_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     artifacts are too (SEC-88). This replaces the plugin's fixture in every environment and ignores
     `E2E_BROWSER_ARTIFACTS_DIR`, so the upload step finds nothing.
 
-    Remove it only once Spanwake is on the webbpulse release that contains webbpulse-python #438.
+    Remove it only once the shared workflow scans artifacts before uploading them (PLAT-1014) and
+    Spanwake calls that step.
     The pull request that removes it goes to SEC for review (OBS-177).
 
     Args:
@@ -195,61 +194,6 @@ def _identity(env: E2EEnvironment, session: Session) -> StagingIdentity:
         issuer=env.issuer,
         audience=env.audience,
     )
-
-
-@pytest.fixture(scope="session")
-def admin_mint_token(e2e_env: E2EEnvironment, mask: Callable[[str], None], request: pytest.FixtureRequest) -> str:
-    """Mint and mask the token the plugin creates, deletes and sweeps its throwaway users with.
-
-    The plugin holds one token for the whole run and deletes each worker's user with it at the
-    end, so it outlives the two-minute tokens `tenant` mints for itself.
-
-    Args:
-        e2e_env: The environment under test.
-        mask: Hides the token in the log.
-        request: The fixture request.
-
-    Returns:
-        The token, or an empty string when the run may not write.
-    """
-    if e2e_env.read_only or not e2e_env.mint_enabled:
-        return ""
-    token = _identity(e2e_env, request.getfixturevalue("boto3_session")).mint_admin(
-        expires_in=SUITE_ADMIN_TOKEN_SECONDS
-    )
-    mask(token)
-    return token
-
-
-@pytest.fixture(scope="session")
-def credentials(credentials: Credentials, mask: Callable[[str], None]) -> Credentials:
-    """Mask the password of the plugin's throwaway user, because this repository's logs are public.
-
-    Args:
-        credentials: The plugin's own fixture, empty on a read-only run.
-        mask: Hides the password in the log.
-
-    Returns:
-        The same credentials.
-    """
-    mask(credentials.password)
-    return credentials
-
-
-@pytest.fixture(scope="session")
-def user_session(user_session: IdentitySession, mask: Callable[[str], None]) -> IdentitySession:
-    """Mask what signing the plugin's throwaway user in returned.
-
-    Args:
-        user_session: The plugin's own fixture, which skips on a read-only run.
-        mask: Hides each credential in the log.
-
-    Returns:
-        The same session.
-    """
-    for value in (user_session.access_token, user_session.refresh_token, *user_session.refresh_cookies.values()):
-        mask(value)
-    return user_session
 
 
 @pytest.fixture(scope="session")
