@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final, cast, get_args
 
 from boto3.dynamodb.conditions import Attr, Key
 from webbpulse.dynamodb import decode_start_key, encode_start_key
-from webbpulse.pagination import PageResult
+from webbpulse.pagination import PageResult, iter_all
 
 from app.domains.ingest.rows import RetentionDays
 from app.domains.projects.models import PROJECT_PAGE_SIZE, OrgLimits, Project
@@ -32,6 +32,9 @@ LIMITS_SK: Final = "LIMITS"
 
 SENTRY_COUNTER_KEY: Final[dict[str, str]] = {"PK": "COUNTER", "SK": "SENTRY_PROJECT"}
 """The key of the counter numeric Sentry project ids are allocated from."""
+
+DELETED_AT: Final = "deleted_at"
+"""The attribute a deleted project carries: when its org was deleted, ISO 8601."""
 
 _RETENTION_TIERS: Final = frozenset(get_args(RetentionDays))
 
@@ -159,7 +162,7 @@ class DynamoProjectStore:
             The project, or None.
         """
         item = await asyncio.to_thread(self._repo.get, {"PK": org_pk(org_id), "SK": f"{PROJECT_PREFIX}{project_id}"})
-        return None if item is None else _project_from_item(item)
+        return None if item is None or DELETED_AT in item else _project_from_item(item)
 
     async def list(
         self, org_id: str, *, cursor: str | None = None, limit: int = PROJECT_PAGE_SIZE
@@ -185,9 +188,41 @@ class DynamoProjectStore:
         condition = Key("PK").eq(partition) & Key("SK").begins_with(PROJECT_PREFIX)
         page = await asyncio.to_thread(self._repo.query, condition, limit=limit, start_key=start)
         return PageResult(
-            items=[_project_from_item(item) for item in page.items],
+            items=[_project_from_item(item) for item in page.items if DELETED_AT not in item],
             next_cursor=encode_start_key(page.last_evaluated_key, scope=partition),
         )
+
+    async def mark_all_deleted(self, org_id: str, *, deleted_at: str) -> int:
+        """Mark every project of an org deleted, keeping the items.
+
+        Args:
+            org_id: The org.
+            deleted_at: When the org was deleted, ISO 8601.
+
+        Returns:
+            How many projects this call marked.
+        """
+        return await asyncio.to_thread(self._mark_all_deleted, org_pk(org_id), deleted_at)
+
+    def _mark_all_deleted(self, partition: str, deleted_at: str) -> int:
+        """Mark each live project of one partition, page by page.
+
+        Args:
+            partition: The org's partition key.
+            deleted_at: When the org was deleted, ISO 8601.
+
+        Returns:
+            How many projects this call marked.
+        """
+        marked = 0
+        condition = Key("PK").eq(partition) & Key("SK").begins_with(PROJECT_PREFIX)
+        for item in iter_all(self._repo.query_pages(condition, consistent=True), reason="bulk-edit"):
+            if DELETED_AT in item:
+                continue
+            key = {"PK": partition, "SK": str(item["SK"])}
+            self._repo.set_attributes(key, {DELETED_AT: deleted_at}, condition=Attr("PK").exists())
+            marked += 1
+        return marked
 
     async def next_sentry_project_id(self) -> int:
         """Allocate the next numeric Sentry project id from the global counter.

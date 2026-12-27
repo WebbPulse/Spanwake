@@ -90,3 +90,32 @@ def test_a_project_cursor_is_refused_under_another_org(index: int) -> None:
 
     with pytest.raises(InvalidStartKey):
         asyncio.run(store.list("01Y", cursor=cursor))
+
+
+@pytest.mark.usefixtures("table")
+@pytest.mark.parametrize("index", [0, 1], ids=["dynamodb", "memory"])
+def test_marking_an_orgs_projects_deleted_hides_only_that_orgs_projects(index: int) -> None:
+    """Marked projects are no longer read or listed, another org's are untouched, and a repeat marks none."""
+    store = _stores()[index]
+    for org_id, project_id in (("01X", "01A"), ("01X", "01B"), ("01Y", "01C")):
+        asyncio.run(store.create(_project(org_id, project_id)))
+
+    first = asyncio.run(store.mark_all_deleted("01X", deleted_at="2026-12-27T00:00:00+00:00"))
+    second = asyncio.run(store.mark_all_deleted("01X", deleted_at="2026-12-28T00:00:00+00:00"))
+
+    assert (first, second) == (2, 0)
+    assert asyncio.run(store.get("01X", "01A")) is None
+    assert asyncio.run(store.list("01X")).items == []
+    assert asyncio.run(store.get("01Y", "01C")) is not None
+
+
+def test_a_deleted_project_stays_stored(table: Table) -> None:
+    """Deleting marks the item with when it happened and erases nothing."""
+    store = DynamoProjectStore(repository(get_settings()))
+    asyncio.run(store.create(_project("01X", "01A")))
+
+    asyncio.run(store.mark_all_deleted("01X", deleted_at="2026-12-27T00:00:00+00:00"))
+
+    item = table.get_item(Key={"PK": "ORG#01X", "SK": "PROJECT#01A"}).get("Item")
+    assert item is not None
+    assert (item["name"], item["deleted_at"]) == ("01A", "2026-12-27T00:00:00+00:00")

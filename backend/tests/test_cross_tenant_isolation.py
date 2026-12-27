@@ -49,6 +49,7 @@ from app.domains.ingest.dependencies import get_key_resolver, get_record_sink
 from app.domains.ingest.sentry_router import ENVELOPE_PATH, SDK_ENVELOPE_PATH
 from app.domains.projects.dependencies import (
     get_api_key_store,
+    get_deletion_context,
     get_org_context,
     get_project_store,
     get_usage_counter,
@@ -234,6 +235,7 @@ def isolation_app(
     meter = InMemoryScanMeter()
     model = FakeModel()
     app.dependency_overrides[get_org_context] = membership
+    app.dependency_overrides[get_deletion_context] = membership
     app.dependency_overrides[get_caller_resolver] = lambda: resolver
     app.dependency_overrides[get_query_engine] = lambda: engine
     app.dependency_overrides[get_query_registry] = lambda: registry

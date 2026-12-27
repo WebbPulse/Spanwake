@@ -20,6 +20,7 @@ class InMemoryProjectStore:
         """Start with no projects, no org limits and the Sentry id sequence at zero."""
         self.projects: dict[tuple[str, str], Project] = {}
         self.limits: dict[str, OrgLimits] = {}
+        self.deleted: dict[tuple[str, str], str] = {}
         self._sequence = 0
 
     async def create(self, project: Project) -> None:
@@ -40,7 +41,7 @@ class InMemoryProjectStore:
         Returns:
             The project, or None.
         """
-        return self.projects.get((org_id, project_id))
+        return None if (org_id, project_id) in self.deleted else self.projects.get((org_id, project_id))
 
     async def list(
         self, org_id: str, *, cursor: str | None = None, limit: int = PROJECT_PAGE_SIZE
@@ -63,8 +64,8 @@ class InMemoryProjectStore:
         owned = sorted(
             (
                 project
-                for (owner, _), project in self.projects.items()
-                if owner == org_id and project.project_id > after
+                for key, project in self.projects.items()
+                if key[0] == org_id and key not in self.deleted and project.project_id > after
             ),
             key=lambda project: project.project_id,
         )
@@ -75,6 +76,20 @@ class InMemoryProjectStore:
             if len(owned) > limit
             else None,
         )
+
+    async def mark_all_deleted(self, org_id: str, *, deleted_at: str) -> int:
+        """Mark every project of an org deleted.
+
+        Args:
+            org_id: The org.
+            deleted_at: When the org was deleted, ISO 8601.
+
+        Returns:
+            How many projects this call marked.
+        """
+        live = [key for key in self.projects if key[0] == org_id and key not in self.deleted]
+        self.deleted.update(dict.fromkeys(live, deleted_at))
+        return len(live)
 
     async def next_sentry_project_id(self) -> int:
         """Allocate the next numeric Sentry project id.
