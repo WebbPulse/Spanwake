@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { appConfig } from './config/app';
 import { accepted, makeClient, makeSpan } from './test/fixtures';
+import { makeProjectsClient } from './test/projectFixtures';
 
 const TRACE = 'a'.repeat(32);
 
@@ -31,7 +32,7 @@ describe('App', () => {
   });
 
   it('renders the console with the log search by default', () => {
-    render(<App client={pendingClient()} />);
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
       'Spanwake'
@@ -46,11 +47,22 @@ describe('App', () => {
   it('opens the trace the URL names', async () => {
     window.history.replaceState(null, '', `/?view=trace&trace=${TRACE}`);
 
-    render(<App client={pendingClient()} />);
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
 
     expect(screen.getByTestId('page-trace')).toBeInTheDocument();
     expect(await screen.findByTestId('trace-summary')).toHaveTextContent(
       '1 span'
+    );
+  });
+
+  it('opens the projects screen the URL names', () => {
+    window.history.replaceState(null, '', '/?view=projects');
+
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+
+    expect(screen.getByTestId('page-projects')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Projects' })).toHaveClass(
+      'sw-nav--active'
     );
   });
 });

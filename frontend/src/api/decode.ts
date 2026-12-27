@@ -178,3 +178,28 @@ export function object<T>(build: (field: FieldReader) => T): Decoder<T> {
 export function decode<T>(decoder: Decoder<T>, value: unknown): T {
   return decoder(value, '$');
 }
+
+/**
+ * Builds a decoder that accepts null or a value `decoder` accepts.
+ *
+ * @param decoder - The decoder for a present value.
+ * @returns The decoder.
+ */
+export function nullable<T>(decoder: Decoder<T>): Decoder<T | null> {
+  return (value, path) => (value === null ? null : decoder(value, path));
+}
+
+/**
+ * Accepts an empty body, such as a 204 response's.
+ *
+ * @param value - The parsed body.
+ * @param path - Where the value sits, for the error.
+ * @returns Null.
+ * @throws DecodeError when a body is present.
+ */
+export const empty: Decoder<null> = (value, path) => {
+  if (value !== null) {
+    throw new DecodeError(path, 'an empty body');
+  }
+  return null;
+};

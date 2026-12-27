@@ -124,13 +124,7 @@ export type AccessTokenSource = () => Promise<string | null>;
 export type Sleep = (ms: number, signal: AbortSignal) => Promise<void>;
 
 /** How a query client is built. */
-export interface QueryClientOptions {
-  /** The API origin, without a trailing slash. */
-  readonly baseUrl: string;
-  /** The bearer token source the console's auth supplies. */
-  readonly getAccessToken: AccessTokenSource;
-  /** The fetch implementation; defaults to the global one. */
-  readonly fetch?: typeof fetch;
+export interface QueryClientOptions extends ApiConnection {
   /** The waits between status polls; the last repeats. */
   readonly pollIntervalsMs?: readonly number[];
   /** The longest a query may take before the client gives up, in ms. */
@@ -244,35 +238,54 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
-/**
- * Builds a query client over the API at `options.baseUrl`.
- *
- * @param options - Where the API is and how to authenticate to it.
- * @returns The client.
- */
-export function createQueryClient(options: QueryClientOptions): QueryClient {
-  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const intervals = options.pollIntervalsMs ?? DEFAULT_POLL_INTERVALS_MS;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const sleep = options.sleep ?? timerSleep;
-  const baseUrl = options.baseUrl.replace(/\/+$/, '');
+/** How the console reaches the Spanwake API. */
+export interface ApiConnection {
+  /** The API origin, without a trailing slash. */
+  readonly baseUrl: string;
+  /** The bearer token source the console's auth supplies. */
+  readonly getAccessToken: AccessTokenSource;
+  /** The fetch implementation; defaults to the global one. */
+  readonly fetch?: typeof fetch;
+}
 
-  /**
-   * Sends one request and decodes its success body.
-   *
-   * @param path - The path under the API origin.
-   * @param init - The method, body and signal.
-   * @param decoder - The decoder for a success body.
-   * @returns The decoded body.
-   * @throws ApiError on a non-success status.
-   */
-  async function request<T>(
+/** One API call: its method, JSON body and cancellation signal. */
+export interface ApiRequestInit {
+  /** The HTTP method. */
+  readonly method: 'GET' | 'POST' | 'DELETE';
+  /** The JSON body, if any. */
+  readonly body?: unknown;
+  /** Cancels the call. */
+  readonly signal: AbortSignal;
+}
+
+/**
+ * Sends one authenticated API call and decodes its success body.
+ *
+ * @template T - The decoded body type.
+ */
+export type ApiRequester = <T>(
+  path: string,
+  init: ApiRequestInit,
+  decoder: Decoder<T>
+) => Promise<T>;
+
+/**
+ * Builds the authenticated request function every API client shares.
+ *
+ * @param connection - Where the API is and how to authenticate to it.
+ * @returns The request function. It throws NotSignedInError without sending
+ *   anything when there is no token, and ApiError on a non-success status.
+ */
+export function createApiRequester(connection: ApiConnection): ApiRequester {
+  const fetchImpl = connection.fetch ?? globalThis.fetch.bind(globalThis);
+  const baseUrl = connection.baseUrl.replace(/\/+$/, '');
+  return async <T>(
     path: string,
-    init: { method: 'GET' | 'POST'; body?: unknown; signal: AbortSignal },
+    init: ApiRequestInit,
     decoder: Decoder<T>
-  ): Promise<T> {
+  ): Promise<T> => {
     const headers = new Headers({ Accept: 'application/json' });
-    const token = await options.getAccessToken();
+    const token = await connection.getAccessToken();
     if (token === null) {
       throw new NotSignedInError();
     }
@@ -295,7 +308,20 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
       );
     }
     return decode(decoder, body);
-  }
+  };
+}
+
+/**
+ * Builds a query client over the API at `options.baseUrl`.
+ *
+ * @param options - Where the API is and how to authenticate to it.
+ * @returns The client.
+ */
+export function createQueryClient(options: QueryClientOptions): QueryClient {
+  const intervals = options.pollIntervalsMs ?? DEFAULT_POLL_INTERVALS_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const sleep = options.sleep ?? timerSleep;
+  const request = createApiRequester(options);
 
   /**
    * Builds the results path for one page.

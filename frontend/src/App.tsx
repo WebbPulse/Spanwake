@@ -5,56 +5,83 @@ import { LogSearchPage } from './logs/LogSearchPage';
 import { DEFAULT_LOG_SEARCH } from './logs/filters';
 import { RouteLink } from './navigation/RouteLink';
 import { useConsoleRoute } from './navigation/route';
+import type { ProjectsClient } from './projects/client';
+import { ProjectsClientContext } from './projects/context';
+import { ProjectsPage } from './projects/ProjectsPage';
 import { TracePage } from './traces/TracePage';
 
 /** Props for {@link App}. */
 export interface AppProps {
   /** The query API client every view reads through. */
   readonly client: QueryClient;
+  /** The projects and ingest keys client. */
+  readonly projects: ProjectsClient;
 }
 
 /**
- * The Spanwake console: log search and the trace waterfall, picked by the URL.
+ * The Spanwake console: log search, the trace waterfall and projects, picked
+ * by the URL.
  *
- * @param props - The query client.
+ * @param props - The query and projects clients.
  * @returns The page's root element.
  */
-export function App({ client }: AppProps) {
+export function App({ client, projects }: AppProps) {
   const [route, navigate] = useConsoleRoute();
   return (
     <QueryClientContext value={client}>
-      <div className="sw-console" data-testid="page-console">
-        <header className="sw-topbar">
-          <h1 className="sw-brand">Spanwake</h1>
-          <nav aria-label="Console">
-            <RouteLink
-              navigate={navigate}
-              to={{ view: 'logs', search: DEFAULT_LOG_SEARCH }}
-              className={
-                route.view === 'logs' ? 'sw-nav sw-nav--active' : 'sw-nav'
-              }
-            >
-              Logs
-            </RouteLink>
-          </nav>
-        </header>
-        <main className="sw-main">
-          {route.view === 'trace' ? (
-            <TracePage
-              key={route.traceId}
-              traceId={route.traceId}
-              spanId={route.spanId}
-              aroundMs={route.aroundMs}
-              navigate={navigate}
-            />
-          ) : (
-            <LogSearchPage search={route.search} navigate={navigate} />
-          )}
-        </main>
-        <footer className="sw-footer" data-testid="console-api">
-          API: {appConfig.apiBaseUrl}
-        </footer>
-      </div>
+      <ProjectsClientContext value={projects}>
+        <div className="sw-console" data-testid="page-console">
+          <header className="sw-topbar">
+            <h1 className="sw-brand">Spanwake</h1>
+            <nav aria-label="Console">
+              <RouteLink
+                navigate={navigate}
+                to={{ view: 'logs', search: DEFAULT_LOG_SEARCH }}
+                className={
+                  route.view === 'logs' ? 'sw-nav sw-nav--active' : 'sw-nav'
+                }
+              >
+                Logs
+              </RouteLink>
+              <RouteLink
+                navigate={navigate}
+                to={{
+                  view: 'projects',
+                  orgId: route.view === 'projects' ? route.orgId : null,
+                  projectId: null,
+                }}
+                className={
+                  route.view === 'projects' ? 'sw-nav sw-nav--active' : 'sw-nav'
+                }
+              >
+                Projects
+              </RouteLink>
+            </nav>
+          </header>
+          <main className="sw-main">
+            {route.view === 'projects' ? (
+              <ProjectsPage
+                orgId={route.orgId}
+                projectId={route.projectId}
+                navigate={navigate}
+              />
+            ) : route.view === 'trace' ? (
+              <TracePage
+                key={route.traceId}
+                traceId={route.traceId}
+                spanId={route.spanId}
+                aroundMs={route.aroundMs}
+                navigate={navigate}
+              />
+            ) : (
+              <LogSearchPage search={route.search} navigate={navigate} />
+            )}
+          </main>
+          <footer className="sw-footer" data-testid="console-api">
+            API: {appConfig.apiBaseUrl}
+          </footer>
+        </div>
+      </ProjectsClientContext>
     </QueryClientContext>
   );
 }
