@@ -4,7 +4,7 @@ version = "0"
 requires-python = ">=3.13"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 dependencies = [
-  "webbpulse[fastapi,dynamodb,identity,otel,aws-otel]==0.228.0",
+  "webbpulse[fastapi,dynamodb,identity,otel,aws-otel]==0.242.0",
   "fastapi>=0.165.1",
   "boto3>=1.44.19",
   "pydantic>=2.14.4",
@@ -20,14 +20,14 @@ dependencies = [
 
 [dependency-groups]
 e2e = [
-  "webbpulse[e2e,fastapi,dynamodb]==0.228.0",
+  "webbpulse[e2e,fastapi,dynamodb]==0.242.0",
   "axe-playwright-python==0.1.10",
   "httpx>=0.29.0",
   "pytest>=9.2.0",
   "pytest-xdist>=3.8.0",
 ]
 dev = [
-  "webbpulse[testing,stripe]==0.228.0",
+  "webbpulse[testing,stripe]==0.242.0",
   "moto[dynamodb]>=5.2.4",
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",

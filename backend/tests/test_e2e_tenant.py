@@ -6,12 +6,14 @@ import base64
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
+from webbpulse.e2e import browser
 from webbpulse.e2e.client import E2EClient
 
 from e2e import cleanup, conftest
@@ -35,6 +37,8 @@ from e2e.tenant import (
 RUN_ID = "12345678901-1"
 INGEST_KEY = "swk_live_plaintext"
 GATE = "gate-header-value"
+
+browser_artifacts_dir = conftest.browser_artifacts_dir
 
 
 class FakeKms:
@@ -285,6 +289,14 @@ def test_reports_never_print_arguments(pytestconfig: pytest.Config, monkeypatch:
     conftest.pytest_configure(pytestconfig)
     assert pytestconfig.option.tbstyle == "short"
     assert pytestconfig.option.showlocals is False
+
+
+def test_browser_traces_stay_out_of_the_uploaded_directory(browser_artifacts_dir: Path) -> None:
+    """The override replaces the plugin's fixture by name and points outside the working directory."""
+    working_directory = Path(conftest.__file__).resolve().parents[1]
+    assert hasattr(browser, "browser_artifacts_dir")
+    assert browser_artifacts_dir.is_dir()
+    assert not browser_artifacts_dir.resolve().is_relative_to(working_directory)
 
 
 @pytest.mark.parametrize(("actions", "expected"), [("true", "\n::add-mask::hidden\n"), ("", "")])
