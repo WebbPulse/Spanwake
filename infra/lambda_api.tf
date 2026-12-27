@@ -1,4 +1,6 @@
 locals {
+  api_table_arns = [for key in sort(keys(module.dynamodb.table_arns)) : module.dynamodb.table_arns[key] if key != "usage"]
+
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
   api_runtime_policy = jsonencode({
@@ -19,9 +21,21 @@ locals {
           "dynamodb:UpdateItem",
         ]
         Resource = concat(
-          module.dynamodb.table_arns_list,
-          [for arn in module.dynamodb.table_arns_list : "${arn}/index/*"],
+          local.api_table_arns,
+          [for arn in local.api_table_arns : "${arn}/index/*"],
         )
+      },
+      {
+        Sid    = "UsageTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["usage"]]
       },
     ]
   })
