@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import cache
-from typing import Literal
+from typing import Final, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Response, status
@@ -15,6 +15,9 @@ from app.settings import get_settings
 from app.version import VERSION
 
 router = APIRouter()
+
+SERVICE_NAME: Final = "spanwake-api"
+"""The service `/health` reports, as the shared health router names it."""
 
 DatabaseStatus = Literal["healthy", "unavailable"]
 
@@ -30,6 +33,7 @@ class HealthResponse(BaseModel):
     """Liveness, the state of the DynamoDB table, and the deployed commit."""
 
     status: Literal["healthy"]
+    service: str
     database: DatabaseStatus
     version: str
     commit: str | None
@@ -81,4 +85,6 @@ def health(response: Response) -> HealthResponse:
     database = database_status()
     if database != "healthy":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(status="healthy", database=database, version=VERSION, commit=serving_commit())
+    return HealthResponse(
+        status="healthy", service=SERVICE_NAME, database=database, version=VERSION, commit=serving_commit()
+    )

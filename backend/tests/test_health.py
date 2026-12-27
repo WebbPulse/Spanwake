@@ -26,7 +26,13 @@ def test_health_reports_healthy_when_the_table_exists(
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "healthy", "database": "healthy", "version": VERSION, "commit": None}
+    assert response.json() == {
+        "status": "healthy",
+        "service": "spanwake-api",
+        "database": "healthy",
+        "version": VERSION,
+        "commit": None,
+    }
 
 
 @pytest.fixture(autouse=True)
