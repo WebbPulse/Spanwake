@@ -17,6 +17,7 @@ locals {
     "POST /v1/query/histograms"                                             = { integration = "api" }
     "POST /v1/query/errors"                                                 = { integration = "api" }
     "POST /v1/query/latency"                                                = { integration = "api" }
+    "POST /v1/query/trace-search"                                           = { integration = "api" }
     "GET /v1/query/{query_id}"                                              = { integration = "api" }
     "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
     "GET /v1/me"                                                            = { integration = "api" }

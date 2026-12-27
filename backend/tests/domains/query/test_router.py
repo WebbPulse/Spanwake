@@ -20,6 +20,7 @@ from app.domains.query.router import (
     LogSearchResults,
     QueryResults,
     TraceResults,
+    TraceSearchResults,
 )
 from app.wiring import DOMAINS, build_app
 from tests.domains.query.conftest import BASE, BEARER_A, BEARER_B, TENANT_A, TENANT_B, TRACE_ID, Log, Span
@@ -468,3 +469,95 @@ def test_default_resolver_knows_no_tokens(aws_credentials: None) -> None:
         response = client.post("/v1/query/logs", json={"time_range": HOUR}, headers=AUTH_A)
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_trace_search_flow_returns_the_callers_traces_slowest_first(
+    query_client: TestClient, store: Store, meter: InMemoryScanMeter
+) -> None:
+    """A trace search returns one summary per caller trace in the requested order, pages, and meters its scan."""
+    store.spans(
+        TENANT_A,
+        [
+            Span(at=BASE + timedelta(minutes=1), span_id="r1", name="GET /pay", trace_id="1" * 32, duration_ns=9),
+            Span(at=BASE + timedelta(minutes=2), span_id="r2", name="GET /cart", trace_id="2" * 32, duration_ns=30),
+            Span(
+                at=BASE + timedelta(minutes=2),
+                span_id="c2",
+                name="SELECT",
+                trace_id="2" * 32,
+                parent_span_id="r2",
+                status="error",
+            ),
+        ],
+    )
+    store.spans(TENANT_B, [Span(at=BASE + timedelta(minutes=3), span_id="b", name="GET /pay", duration_ns=10**12)])
+
+    query_id = _start(query_client, "trace-search", {"time_range": HOUR, "sort": "slowest"})
+    first = _page(query_client, query_id, page_size=1)
+    assert isinstance(first, TraceSearchResults)
+    assert first.next_page_token is not None
+    second = _page(query_client, query_id, page_size=1, page_token=first.next_page_token)
+    assert isinstance(second, TraceSearchResults)
+
+    assert query_client.get(f"/v1/query/{query_id}", headers=AUTH_A).json()["shape"] == "trace_search"
+    assert [item.model_dump() for item in (*first.items, *second.items)] == [
+        {
+            "trace_id": "2" * 32,
+            "root_service": "checkout",
+            "root_operation": "GET /cart",
+            "start_unix_nano": to_unix_nano(BASE + timedelta(minutes=2)),
+            "duration_ns": 30,
+            "span_count": 2,
+            "error_count": 1,
+        },
+        {
+            "trace_id": "1" * 32,
+            "root_service": "checkout",
+            "root_operation": "GET /pay",
+            "start_unix_nano": to_unix_nano(BASE + timedelta(minutes=1)),
+            "duration_ns": 9,
+            "span_count": 1,
+            "error_count": 0,
+        },
+    ]
+    assert second.next_page_token is None
+    assert meter.scans[query_id].shape == "trace_search"
+    assert meter.scans[query_id].bytes_scanned > 0
+
+
+def test_trace_search_queries_are_owned_by_their_tenant(query_client: TestClient) -> None:
+    """Another tenant's caller gets the same 404 for a trace search's status and results as for an unknown id."""
+    query_id = _start(query_client, "trace-search", {"time_range": HOUR})
+
+    assert query_client.get(f"/v1/query/{query_id}", headers=AUTH_B).status_code == status.HTTP_404_NOT_FOUND
+    assert _results_status(query_client, query_id, headers=AUTH_B) == status.HTTP_404_NOT_FOUND
+
+
+def test_trace_search_needs_authentication_and_holds_to_the_plan(query_client: TestClient) -> None:
+    """No token gets 401; a range over tenant B's one-hour plan gets 422."""
+    wide = {"start": _iso(BASE), "end": _iso(BASE + timedelta(hours=2))}
+
+    unauthenticated = query_client.post("/v1/query/trace-search", json={"time_range": HOUR})
+    too_wide = query_client.post("/v1/query/trace-search", json={"time_range": wide}, headers=AUTH_B)
+
+    assert unauthenticated.status_code == status.HTTP_401_UNAUTHORIZED
+    assert too_wide.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"time_range": HOUR, "sort": "oldest"},
+        {"time_range": HOUR, "filter": {"min_duration_ns": 5, "max_duration_ns": 4}},
+        {"time_range": HOUR, "filter": {"min_duration_ns": -1}},
+        {"time_range": HOUR, "filter": {"severities": ["ERROR"]}},
+        {"time_range": HOUR, "filter": {"tenant": "tenant-b"}},
+        {"time_range": HOUR, "limit": 1_001},
+        {"filter": {}},
+    ],
+)
+def test_invalid_trace_search_bodies_are_refused(query_client: TestClient, body: dict[str, object]) -> None:
+    """Unknown sorts and fields, inverted or negative durations, oversized limits and missing ranges get 422."""
+    response = query_client.post("/v1/query/trace-search", json=body, headers=AUTH_A)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT

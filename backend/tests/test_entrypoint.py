@@ -21,6 +21,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/query/histograms",
         "/v1/query/errors",
         "/v1/query/latency",
+        "/v1/query/trace-search",
         "/v1/query/{query_id}",
         "/v1/query/{query_id}/results",
         "/v1/billing/plan",

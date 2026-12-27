@@ -32,6 +32,7 @@ PROTECTED_REQUESTS: Final = (
     ("POST", "/v1/query/histograms"),
     ("POST", "/v1/query/errors"),
     ("POST", "/v1/query/latency"),
+    ("POST", "/v1/query/trace-search"),
     ("GET", "/v1/query/some-query"),
     ("GET", "/v1/query/some-query/results"),
     ("POST", f"/v1/analysis/traces/{'a' * 32}/explain"),

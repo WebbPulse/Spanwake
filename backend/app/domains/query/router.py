@@ -1,4 +1,4 @@
-"""The query API: start a log search, trace lookup, histogram, error count or latency query, then poll and page it.
+"""The query API: start a log, trace, histogram, error count or latency query, then poll and page it.
 
 Every route authenticates a bearer token to one tenant, and every statement it runs is
 compiled pinned to that tenant. A query id belonging to another tenant answers the same 404
@@ -26,6 +26,7 @@ from app.domains.query.compiler import (
     compile_latency,
     compile_log_search,
     compile_trace,
+    compile_trace_search,
 )
 from app.domains.query.dependencies import (
     Clock,
@@ -42,6 +43,7 @@ from app.domains.query.filters import (
     LatencyRequest,
     LogSearchRequest,
     TraceRequest,
+    TraceSearchRequest,
 )
 from app.domains.query.ports import (
     TERMINAL_STATES,
@@ -280,6 +282,28 @@ class OperationLatency(BaseModel):
     p99_ns: int
 
 
+class TraceSummary(BaseModel):
+    """One trace found by a trace search, described by its root span.
+
+    Attributes:
+        trace_id: The trace id.
+        root_service: The service that emitted the root span.
+        root_operation: The root span's name.
+        start_unix_nano: When the root span started.
+        duration_ns: How long the root span ran.
+        span_count: The trace's spans that started in the searched range.
+        error_count: Those spans whose status is error.
+    """
+
+    trace_id: str
+    root_service: str
+    root_operation: str
+    start_unix_nano: int
+    duration_ns: int
+    span_count: int
+    error_count: int
+
+
 class LogSearchResults(BaseModel):
     """A page of log search results, newest first.
 
@@ -350,7 +374,23 @@ class LatencyResults(BaseModel):
     next_page_token: str | None = None
 
 
-AnyResults = LogSearchResults | TraceResults | HistogramResults | ErrorCountResults | LatencyResults
+class TraceSearchResults(BaseModel):
+    """A page of trace search results, in the search's sort order.
+
+    Attributes:
+        shape: Always `trace_search`.
+        items: The traces.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["trace_search"] = "trace_search"
+    items: list[TraceSummary]
+    next_page_token: str | None = None
+
+
+AnyResults = (
+    LogSearchResults | TraceResults | HistogramResults | ErrorCountResults | LatencyResults | TraceSearchResults
+)
 """Any results page."""
 
 QueryResults = Annotated[AnyResults, Field(discriminator="shape")]
@@ -566,6 +606,8 @@ def _results(shape: QueryShape, rows: Sequence[dict[str, Cell]], next_token: str
         return ErrorCountResults(
             items=[ServiceErrorCount.model_validate(row) for row in rows], next_page_token=next_token
         )
+    if shape == "trace_search":
+        return TraceSearchResults(items=[TraceSummary.model_validate(row) for row in rows], next_page_token=next_token)
     if shape == "latency_percentiles":
         return LatencyResults(items=[OperationLatency.model_validate(row) for row in rows], next_page_token=next_token)
     return HistogramResults(items=[HistogramBucket.model_validate(row) for row in rows], next_page_token=next_token)
@@ -616,6 +658,28 @@ async def start_trace_lookup(
     """
     try:
         compiled = compile_trace(body, caller, now=clock(), dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/trace-search", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_trace_search(body: TraceSearchRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a search for traces whose root span started in a time range, newest or slowest first.
+
+    Args:
+        body: The search.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_trace_search(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
     return await _start(compiled, context.engine, context.registry)
