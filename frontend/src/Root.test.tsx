@@ -81,6 +81,16 @@ function logSearchOf(orgId: string): string {
   return `/v1/orgs/${orgId}/query/logs`;
 }
 
+/**
+ * Builds an org's catalog path.
+ *
+ * @param orgId - The org.
+ * @returns The path.
+ */
+function catalogOf(orgId: string): string {
+  return `/v1/orgs/${orgId}/catalog`;
+}
+
 afterEach(() => {
   window.history.replaceState(null, '', '/');
   window.localStorage.clear();
@@ -170,6 +180,20 @@ describe('orgs', () => {
       expect(api.callsTo(logSearchOf(ORG_B.org_id))).toHaveLength(1);
     });
     expect(api.callsTo(logSearchOf(ORG_A.org_id))).toHaveLength(1);
+  });
+
+  it('reads the pickers’ values from the org switched to', async () => {
+    const api = new FakeApi();
+    openConsole('/', api);
+    await waitFor(() => {
+      expect(api.callsTo(catalogOf(ORG_A.org_id))).toHaveLength(2);
+    });
+    expect(api.callsTo(catalogOf(ORG_B.org_id))).toEqual([]);
+    await pickOrg(ORG_B.org_id);
+    await waitFor(() => {
+      expect(api.callsTo(catalogOf(ORG_B.org_id))).toHaveLength(2);
+    });
+    expect(api.callsTo(catalogOf(ORG_A.org_id))).toHaveLength(2);
   });
 
   it('shows not found for an org the user is not in', async () => {

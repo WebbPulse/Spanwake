@@ -61,6 +61,7 @@ export function Root({
   identityOrigin,
   queryClientFor,
   projects,
+  catalog,
 }: RootProps) {
   return (
     <AuthProvider client={auth}>
@@ -105,7 +106,11 @@ export function Root({
                   <OrgsUnavailable retry={retry} />
                 )}
               >
-                <App queryClientFor={queryClientFor} projects={projects} />
+                <App
+                  queryClientFor={queryClientFor}
+                  projects={projects}
+                  catalog={catalog}
+                />
               </OrgProvider>
             }
           />

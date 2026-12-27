@@ -9,6 +9,8 @@ import { ApiError, NetworkError, type QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, LogEntry } from '../api/schemas';
 import { accepted, BASE_NANO, makeClient, makeLog } from '../test/fixtures';
+import { makeCatalogClient, makeCatalogPage } from '../test/catalogFixtures';
+import { CatalogClientContext } from './catalog';
 import { DEFAULT_LOG_SEARCH } from './filters';
 import { LogSearchPage } from './LogSearchPage';
 
@@ -16,15 +18,25 @@ const NOW = new Date('2026-12-26T12:00:00.000Z');
 const fixedNow = () => NOW;
 const TRACE = 'a'.repeat(32);
 
+/** A catalog client that lists one value of each kind. */
+const CATALOG = makeCatalogClient({
+  listCatalog: (_orgId, kind) =>
+    Promise.resolve(makeCatalogPage(kind, ['api'])),
+});
+
 /**
- * Wraps the page in a query client.
+ * Wraps the page in a query client and a catalog client.
  *
  * @param client - The client to provide.
  * @returns A wrapper component.
  */
 function withClient(client: QueryClient) {
   return function Wrapper({ children }: { readonly children: ReactNode }) {
-    return <QueryClientContext value={client}>{children}</QueryClientContext>;
+    return (
+      <QueryClientContext value={client}>
+        <CatalogClientContext value={CATALOG}>{children}</CatalogClientContext>
+      </QueryClientContext>
+    );
   };
 }
 
@@ -95,6 +107,7 @@ describe('LogSearchPage', () => {
 
     await expectNoPlaceholderWhilePending(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -125,7 +138,12 @@ describe('LogSearchPage', () => {
     };
 
     render(
-      <LogSearchPage search={search} navigate={vi.fn()} now={fixedNow} />,
+      <LogSearchPage
+        orgId="org_1"
+        search={search}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
       { wrapper: withClient(client) }
     );
 
@@ -176,6 +194,7 @@ describe('LogSearchPage', () => {
     const navigate = vi.fn();
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={navigate}
         now={fixedNow}
@@ -202,6 +221,7 @@ describe('LogSearchPage', () => {
     const navigate = vi.fn();
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={navigate}
         now={fixedNow}
@@ -237,6 +257,7 @@ describe('LogSearchPage', () => {
   it('moves between results with the arrow keys', async () => {
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -273,6 +294,7 @@ describe('LogSearchPage', () => {
 
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -294,6 +316,7 @@ describe('LogSearchPage', () => {
       .mockResolvedValue(accepted('l1'));
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -322,6 +345,7 @@ describe('LogSearchPage', () => {
     };
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -352,6 +376,7 @@ describe('LogSearchPage', () => {
     const navigate = vi.fn();
     render(
       <LogSearchPage
+        orgId="org_1"
         search={{ ...DEFAULT_LOG_SEARCH, text: 'declined' }}
         navigate={navigate}
         now={fixedNow}
