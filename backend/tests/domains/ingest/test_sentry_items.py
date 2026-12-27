@@ -95,6 +95,7 @@ EVENT_ROW: Final = LogRow(
         "exception.type": "CardDeclined",
         "exception.message": "card declined",
         "sentry.exception": json.dumps(EXCEPTION_VALUES, separators=(",", ":"), sort_keys=True),
+        "sentry.frames": '[["pay.py","charge",null]]',
         "sentry.event_id": "9ec79c33ec9942ab8353589fcb2e04dc",
     },
     resource={

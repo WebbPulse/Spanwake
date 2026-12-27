@@ -15,6 +15,9 @@ from typing import Annotated, Final
 
 from fastapi import Depends
 
+from app.db import repository
+from app.domains.error_groups.store import DynamoErrorGroupStore
+from app.domains.ingest.error_grouping_sink import ErrorGroupingSink
 from app.domains.ingest.firehose import build_record_sink
 from app.domains.ingest.metered_sink import MeteredRecordSink
 from app.domains.ingest.ports import KeyResolver, RecordSink  # noqa: TC001
@@ -85,9 +88,10 @@ def get_record_sink() -> RecordSink:
 
     Returns:
         The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory
-        sink, metered on the shared usage counters.
+        sink, metered on the shared usage counters, with each accepted batch's errors grouped.
     """
-    return MeteredRecordSink(build_record_sink(get_settings()), get_usage_counter())
+    metered = MeteredRecordSink(build_record_sink(get_settings()), get_usage_counter())
+    return ErrorGroupingSink(metered, DynamoErrorGroupStore(repository(get_settings())))
 
 
 def get_limits() -> IngestLimits:

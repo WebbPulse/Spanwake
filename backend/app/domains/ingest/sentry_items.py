@@ -65,6 +65,9 @@ SEVERITY_BY_LEVEL: Final[dict[str, int]] = {
 }
 """The OTel severity number for each Sentry level."""
 
+MAX_COMPACT_FRAMES: Final = 50
+"""The most frames `sentry.frames` keeps for grouping, innermost first."""
+
 DEFAULT_EVENT_LEVEL: Final = "error"
 """The level Sentry assumes for an event that names none."""
 
@@ -389,6 +392,12 @@ def _event_row(event: dict[str, object], origin: _Origin) -> LogRow | None:
         fixed["exception.type"] = _string(last.get("type"))
         fixed["exception.message"] = _string(last.get("value"))
         fixed["sentry.exception"] = _text(values)
+        frames = _compact_frames(last)
+        if frames:
+            fixed["sentry.frames"] = frames
+    fingerprint = _list(event.get("fingerprint"))
+    if fingerprint:
+        fixed["sentry.fingerprint"] = _text([_text(entry) for entry in fingerprint])
     severity = SEVERITY_BY_LEVEL.get(_string(event.get("level")).lower() or DEFAULT_EVENT_LEVEL, 17)
     resource = _event_resource(event)
     timestamp = _nanos(event.get("timestamp")) or origin.received_unix_nano
@@ -412,6 +421,31 @@ def _event_row(event: dict[str, object], origin: _Origin) -> LogRow | None:
         attributes=_capped(fixed, _tag_attributes(event.get("tags"))),
         resource=resource,
     )
+
+
+def _compact_frames(exception: dict[str, object]) -> str:
+    """Render an exception's frames compactly for grouping, innermost first.
+
+    `sentry.exception` keeps the whole chain but can be cut at the attribute size cap, which
+    loses the innermost frames first; this keeps only what a fingerprint reads.
+
+    Args:
+        exception: One exception value.
+
+    Returns:
+        A JSON list of `[module, function, in_app]`, at most `MAX_COMPACT_FRAMES` long, the
+        module falling back to the file name; empty when the exception has no frames.
+    """
+    frames = [_object(frame) for frame in _list(_object(exception.get("stacktrace")).get("frames"))]
+    entries = [
+        [
+            _string(frame.get("module")) or _string(frame.get("filename")) or _string(frame.get("abs_path")),
+            _string(frame.get("function")),
+            in_app if isinstance(in_app := frame.get("in_app"), bool) else None,
+        ]
+        for frame in reversed(frames)
+    ][:MAX_COMPACT_FRAMES]
+    return _text(entries) if entries else ""
 
 
 def _event_body(event: dict[str, object], exception: dict[str, object]) -> str:

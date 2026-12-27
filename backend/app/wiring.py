@@ -90,6 +90,17 @@ def _projects_routers() -> Sequence[APIRouter]:
     return build_routers()
 
 
+def _error_groups_routers() -> Sequence[APIRouter]:
+    """Import and return the error group domain's routers.
+
+    Returns:
+        The error group domain's routers.
+    """
+    from app.domains.error_groups.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -121,6 +132,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="projects",
             title="Spanwake projects",
             load_routers=_projects_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="error_groups",
+            title="Spanwake error groups",
+            load_routers=_error_groups_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(
