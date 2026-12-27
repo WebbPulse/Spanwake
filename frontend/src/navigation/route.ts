@@ -14,6 +14,19 @@ import {
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
+const RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Reads an id parameter, dropping a missing or malformed one.
+ *
+ * @param params - The query string's parameters.
+ * @param name - The parameter.
+ * @returns The id, or null.
+ */
+function idParam(params: URLSearchParams, name: string): string | null {
+  const value = params.get(name) ?? '';
+  return RESOURCE_ID_PATTERN.test(value) ? value : null;
+}
 
 /** One place in the console. */
 export type ConsoleRoute =
@@ -23,6 +36,11 @@ export type ConsoleRoute =
       readonly traceId: string;
       readonly spanId: string | null;
       readonly aroundMs: number | null;
+    }
+  | {
+      readonly view: 'projects';
+      readonly orgId: string | null;
+      readonly projectId: string | null;
     };
 
 /**
@@ -33,6 +51,14 @@ export type ConsoleRoute =
  */
 export function parseRoute(search: string): ConsoleRoute {
   const params = new URLSearchParams(search);
+  if (params.get('view') === 'projects') {
+    const orgId = idParam(params, 'org');
+    return {
+      view: 'projects',
+      orgId,
+      projectId: orgId === null ? null : idParam(params, 'project'),
+    };
+  }
   const traceId = (params.get('trace') ?? '').toLowerCase();
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
     const spanId = (params.get('span') ?? '').toLowerCase();
@@ -58,7 +84,15 @@ export function parseRoute(search: string): ConsoleRoute {
  */
 export function routeHref(route: ConsoleRoute): string {
   const params = new URLSearchParams();
-  if (route.view === 'trace') {
+  if (route.view === 'projects') {
+    params.set('view', 'projects');
+    if (route.orgId !== null) {
+      params.set('org', route.orgId);
+      if (route.projectId !== null) {
+        params.set('project', route.projectId);
+      }
+    }
+  } else if (route.view === 'trace') {
     params.set('view', 'trace');
     params.set('trace', route.traceId);
     if (route.spanId !== null) {

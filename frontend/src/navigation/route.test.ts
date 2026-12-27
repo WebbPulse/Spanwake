@@ -41,4 +41,20 @@ describe('console routes', () => {
       aroundMs: null,
     });
   });
+
+  it('round-trips a projects route and drops a malformed org or project', () => {
+    const route: ConsoleRoute = {
+      view: 'projects',
+      orgId: 'org_01',
+      projectId: 'prj_01',
+    };
+
+    expect(routeHref(route)).toBe('?view=projects&org=org_01&project=prj_01');
+    expect(parseRoute(routeHref(route))).toEqual(route);
+    expect(parseRoute('?view=projects&org=a%2Fb&project=prj_01')).toEqual({
+      view: 'projects',
+      orgId: null,
+      projectId: null,
+    });
+  });
 });

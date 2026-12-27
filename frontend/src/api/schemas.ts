@@ -274,11 +274,19 @@ export function resultsPageDecoder<T>(
  * Pulls a human-readable message out of an API error body.
  *
  * @param body - The parsed error body, if it parsed.
- * @returns FastAPI's `detail` when it is a string, otherwise null.
+ * @returns FastAPI's `detail` when it is a string, the `message` of a
+ *   structured `detail`, otherwise null.
  */
 export function errorDetail(body: unknown): string | null {
-  if (isRecord(body) && typeof body['detail'] === 'string') {
-    return body['detail'];
+  if (!isRecord(body)) {
+    return null;
+  }
+  const detail = body['detail'];
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (isRecord(detail) && typeof detail['message'] === 'string') {
+    return detail['message'];
   }
   return null;
 }
