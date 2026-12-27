@@ -64,6 +64,7 @@ module "compaction" {
     TELEMETRY_BUCKET_NAME = module.telemetry_bucket.bucket
   }
 
+  enable_log_write      = true
   log_retention_days    = 7
   log_format            = "JSON"
   application_log_level = "INFO"
