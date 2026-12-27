@@ -1,9 +1,12 @@
 locals {
+  dedicated_grant_tables = ["usage", "org-directory", "org-members"]
+  api_table_arns         = [for key in sort(keys(module.dynamodb.table_arns)) : module.dynamodb.table_arns[key] if !contains(local.dedicated_grant_tables, key)]
+
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
   api_runtime_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "MainTable"
         Effect = "Allow"
@@ -19,11 +22,47 @@ locals {
           "dynamodb:UpdateItem",
         ]
         Resource = concat(
-          module.dynamodb.table_arns_list,
-          [for arn in module.dynamodb.table_arns_list : "${arn}/index/*"],
+          local.api_table_arns,
+          [for arn in local.api_table_arns : "${arn}/index/*"],
         )
       },
-    ]
+      {
+        Sid    = "UsageTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["usage"]]
+      },
+      {
+        Sid    = "OrgDirectoryTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:ConditionCheckItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["org-directory"]]
+      },
+      {
+        Sid    = "OrgMembersTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:DeleteItem",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+        ]
+        Resource = [module.dynamodb.table_arns["org-members"]]
+      },
+    ], local.api_query_policy_statements, local.api_ingest_policy_statements)
   })
 }
 
@@ -49,6 +88,8 @@ module "api_lambda" {
     DYNAMODB_TABLE_PREFIX = local.prefix
     CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
     PROJECTS_INGEST_HOST  = local.ingest_host
+
+    INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
   }
 
   api_role = {

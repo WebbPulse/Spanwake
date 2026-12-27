@@ -1,4 +1,4 @@
-"""The boundaries the projects domain depends on: where projects, org limits and usage live."""
+"""The boundaries the projects domain depends on: where projects and org limits live."""
 
 from __future__ import annotations
 
@@ -7,11 +7,9 @@ from typing import TYPE_CHECKING, Protocol
 from app.domains.projects.models import PROJECT_PAGE_SIZE
 
 if TYPE_CHECKING:
-    from datetime import date
-
     from webbpulse.pagination import PageResult
 
-    from app.domains.projects.models import DailyUsage, OrgLimits, Project
+    from app.domains.projects.models import OrgLimits, Project
 
 
 class ProjectStore(Protocol):
@@ -71,33 +69,5 @@ class ProjectStore(Protocol):
 
         Returns:
             The limits, or None when the org ingests under its plan's defaults.
-        """
-        ...
-
-
-class UsageLedger(Protocol):
-    """Counts the bytes each org and project ingests per UTC day."""
-
-    async def add(self, org_id: str, project_id: str, day: date, size: int) -> None:
-        """Add ingested bytes to the org's and the project's counters for a day.
-
-        Args:
-            org_id: The org.
-            project_id: The project.
-            day: The UTC day.
-            size: The bytes accepted.
-        """
-        ...
-
-    async def usage(self, org_id: str, project_id: str, day: date) -> DailyUsage:
-        """Read the org's and the project's counters for a day.
-
-        Args:
-            org_id: The org.
-            project_id: The project.
-            day: The UTC day.
-
-        Returns:
-            The bytes counted so far, zero when nothing has been.
         """
         ...

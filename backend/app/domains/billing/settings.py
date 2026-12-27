@@ -1,8 +1,8 @@
-"""The Stripe meter event sink, and the settings that build it from the environment.
+"""The billing settings, and the shared Stripe meter event gateway they build.
 
 `BillingSettings` reads `STRIPE_API_KEY` from the environment and refuses a live key: Spanwake
-bills in Stripe test mode only until a live account is activated. `build_meter_event_sink`
-turns the settings into a `StripeMeterEventSink` over the shared `webbpulse` Stripe client.
+bills in Stripe test mode only until a live account is activated. `build_meter_gateway` turns
+the settings into the shared `webbpulse.billing.metering.StripeMeterEventGateway`.
 """
 
 from __future__ import annotations
@@ -11,21 +11,14 @@ from typing import TYPE_CHECKING, Final
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from webbpulse.billing.metering import StripeMeterEventGateway
 from webbpulse.integrations.stripe import StripeSettings, stripe_client
 
 if TYPE_CHECKING:
     import stripe
 
-    from app.domains.billing.ports import MeterEvent
-
 LIVE_KEY_PREFIXES: Final = ("sk_live_", "rk_live_")
 """Prefixes of Stripe live-mode secret and restricted keys."""
-
-CUSTOMER_PAYLOAD_KEY: Final = "stripe_customer_id"
-"""The meter event payload key Stripe maps to the customer, its default."""
-
-VALUE_PAYLOAD_KEY: Final = "value"
-"""The meter event payload key Stripe reads the value from, its default."""
 
 
 class BillingNotConfiguredError(RuntimeError):
@@ -63,56 +56,17 @@ class BillingSettings(BaseSettings):
         return value
 
 
-class StripeMeterEventSink:
-    """Sends meter events through a `stripe.StripeClient`."""
-
-    def __init__(self, client: stripe.StripeClient) -> None:
-        """Hold the client.
-
-        Args:
-            client: The Stripe client.
-        """
-        self._client = client
-
-    def __repr__(self) -> str:
-        """Name the class only, since the client carries the key.
-
-        Returns:
-            The class name.
-        """
-        return "StripeMeterEventSink()"
-
-    def send(self, event: MeterEvent) -> None:
-        """Create a Stripe meter event, idempotently on the event's identifier.
-
-        Args:
-            event: The event.
-
-        Raises:
-            stripe.StripeError: When Stripe refuses the event.
-        """
-        self._client.v1.billing.meter_events.create(
-            params={
-                "event_name": event.event_name,
-                "identifier": event.identifier,
-                "timestamp": int(event.timestamp.timestamp()),
-                "payload": {CUSTOMER_PAYLOAD_KEY: event.customer_id, VALUE_PAYLOAD_KEY: str(event.value)},
-            },
-            options={"idempotency_key": f"spanwake-meter-v1-{event.identifier}"},
-        )
-
-
-def build_meter_event_sink(
+def build_meter_gateway(
     settings: BillingSettings, *, http_client: stripe.HTTPClient | None = None
-) -> StripeMeterEventSink:
-    """Build the Stripe meter event sink from the settings.
+) -> StripeMeterEventGateway:
+    """Build the shared Stripe meter event gateway from the settings.
 
     Args:
         settings: The billing settings.
         http_client: A transport to send through instead of Stripe's default, for tests.
 
     Returns:
-        The sink.
+        The gateway.
 
     Raises:
         BillingNotConfiguredError: When no Stripe key is configured.
@@ -121,4 +75,4 @@ def build_meter_event_sink(
         msg = "STRIPE_API_KEY is not set"
         raise BillingNotConfiguredError(msg)
     stripe_settings = StripeSettings.model_validate({"STRIPE_API_KEY": settings.stripe_api_key.get_secret_value()})
-    return StripeMeterEventSink(stripe_client(stripe_settings, http_client=http_client))
+    return StripeMeterEventGateway(stripe_client(stripe_settings, http_client=http_client))

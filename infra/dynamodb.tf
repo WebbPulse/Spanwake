@@ -14,6 +14,32 @@ module "dynamodb" {
       range_key     = "SK"
       ttl_attribute = "expires_at"
     }
+    usage = {
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+      ]
+      hash_key      = "pk"
+      range_key     = "sk"
+      ttl_attribute = "expires_at"
+    }
+    org-directory = {
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+      ]
+      hash_key      = "pk"
+      range_key     = "sk"
+      ttl_attribute = "expires_at"
+    }
+    org-members = {
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+      ]
+      hash_key  = "pk"
+      range_key = "sk"
+    }
     api-keys = {
       attributes = [
         { name = "key_hash", type = "S" },

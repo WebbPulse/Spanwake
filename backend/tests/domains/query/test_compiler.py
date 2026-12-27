@@ -186,6 +186,18 @@ def test_histogram_buckets_by_bound_width() -> None:
     assert compiled.parameters == (60_000_000_000, *_pin_parameters("logs"), "checkout")
 
 
+def test_histogram_grouped_by_severity_counts_each_severity_per_bucket() -> None:
+    """Grouping by severity adds the severity column to the select, the grouping and the order."""
+    request = HistogramRequest(time_range=_range(), bucket="1m", group_by="severity")
+    compiled = compile_histogram(request, CALLER)
+
+    assert compiled.sql == (
+        'SELECT "timestamp" - ("timestamp" % ?) AS bucket_start_unix_nano, severity, count(*) AS count '  # noqa: S608
+        f"FROM logs WHERE {PIN} GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    assert compiled.parameters == (60_000_000_000, *_pin_parameters("logs"))
+
+
 def test_error_counts_group_spans_by_service_most_errors_first() -> None:
     """An unfiltered error count reads spans under the pin and counts error and total spans per service."""
     compiled = compile_error_counts(ErrorCountsRequest(time_range=_range()), CALLER)

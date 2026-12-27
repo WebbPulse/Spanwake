@@ -9,7 +9,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from webbpulse.dynamodb import encode_start_key
 
+from app.db import usage_table_definition
 from app.domains.projects.dependencies import get_org_context
+from app.settings import get_settings
 from app.wiring import DOMAINS, build_app
 from tests.domains.ingest.otlp_messages import logs_request
 from tests.domains.projects.conftest import INGEST_HOST, ORG_ID, OTHER_ORG_ID, org_context
@@ -85,8 +87,8 @@ def _sign_in(client: TestClient, role: OrgRole, member_of: OrgId = ORG_ID) -> No
     app.dependency_overrides[get_org_context] = signed_in
 
 
-def test_management_routes_refuse_until_sign_in_is_wired(aws_credentials: None) -> None:
-    """With no org membership resolver, every project route answers 401."""
+def test_management_routes_refuse_a_caller_no_authorizer_verified(aws_credentials: None) -> None:
+    """Without verified claims, every project route answers 401."""
     _ = aws_credentials
     with TestClient(build_app([DOMAINS["projects"]])) as client:
         assert client.get(PROJECTS).status_code == 401
@@ -156,7 +158,7 @@ def test_a_minted_key_is_hex_and_fills_the_dsn(projects_client: TestClient) -> N
 
 
 def test_a_minted_key_authenticates_otlp_ingest_and_is_metered(projects_client: TestClient, table: Table) -> None:
-    """A fresh key is accepted on `/v1/logs`, and the bytes land on the project's counter."""
+    """A fresh key is accepted on `/v1/logs`, and the bytes land on the org's and the project's counters."""
     project = _create_project(projects_client)
     secret = _create_key(projects_client, project["project_id"])["secret"]
 
@@ -167,9 +169,12 @@ def test_a_minted_key_authenticates_otlp_ingest_and_is_metered(projects_client: 
     )
 
     assert response.status_code == 200, response.text
-    counters = [item for item in table.scan()["Items"] if str(item["SK"]).startswith("USAGE#")]
-    assert len(counters) == 2
-    assert all(int(str(item["bytes"])) > 0 for item in counters)
+    usage_table = table.meta.client.scan(
+        TableName=usage_table_definition(get_settings().dynamodb_table_prefix)["TableName"]
+    )
+    counters = {str(item["sk"]).rsplit("#", 1)[0]: int(str(item["value"])) for item in usage_table["Items"]}
+    assert set(counters) == {"COUNT#obs.ingest_bytes", f"COUNT#obs.ingest_bytes@{project['project_id']}"}
+    assert all(size > 0 for size in counters.values())
 
 
 def test_a_revoked_key_is_refused_by_a_fresh_resolver(projects_client: TestClient) -> None:

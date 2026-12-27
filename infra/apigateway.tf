@@ -15,7 +15,7 @@ module "api" {
   default_integration = null
 
   routes = {
-    "GET /health" = { integration = "api" }
+    "GET /health" = { integration = "api", authorization_type = "NONE" }
     "GET /"       = { integration = "api" }
 
     "POST /v1/query/logs"                                                   = { integration = "api" }
@@ -27,6 +27,7 @@ module "api" {
     "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
     "GET /v1/billing/plan"                                                  = { integration = "api" }
     "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
+    "POST /v1/orgs"                                                         = { integration = "api" }
     "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
     "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
@@ -34,6 +35,10 @@ module "api" {
     "GET /v1/orgs/{org_id}/projects/{project_id}/api-keys"                  = { integration = "api" }
     "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}/rotate" = { integration = "api" }
     "DELETE /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}"      = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups"                                    = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups/{group_id}"                         = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}/error-groups/{group_id}"                       = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups/{group_id}/hourly"                  = { integration = "api" }
 
     "POST /v1/logs"      = local.ingest_route
     "POST /v1/traces"    = local.ingest_route

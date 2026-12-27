@@ -22,6 +22,7 @@ from webbpulse.tenancy import OrgContext  # noqa: TC002
 from app.domains.projects.dependencies import get_api_key_store, get_org_context, get_project_store
 from app.domains.projects.dsn import dsn_template, otlp_endpoint
 from app.domains.projects.models import INGEST_SCOPE, INGEST_SCOPES, PROJECT_PAGE_SIZE, Project
+from app.domains.projects.orgs import orgs_router
 from app.domains.projects.ports import ProjectStore  # noqa: TC001
 from app.domains.projects.resolver import INGEST_KEY_FORMATS
 from app.domains.projects.settings import get_projects_settings
@@ -255,7 +256,7 @@ async def audit_key_change(event: ApiKeyEvent) -> None:
 
 
 def build_routers() -> Sequence[APIRouter]:
-    """Build the project routes and the key routes over this process's key store.
+    """Build the org creation route, the project routes and the key routes over this process's key store.
 
     Returns:
         The routers.
@@ -273,4 +274,4 @@ def build_routers() -> Sequence[APIRouter]:
             allowed_formats=INGEST_KEY_FORMATS,
         )
     )
-    return [projects_router, keys]
+    return [orgs_router, projects_router, keys]

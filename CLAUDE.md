@@ -108,12 +108,10 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 
 Follows the global delivery pipeline. Repo-specific facts:
 
-- Accounts: production `244525753875`; staging is the Spanwake Staging
-  account, not created yet. `env/staging.tfvars` carries no `aws_account_id`
-  until it exists, so a staging plan stops on the missing variable. The stack
-  is in `us-west-2`, next to CodeArtifact and the Lambda artifact buckets.
+- Accounts: production `244525753875`, staging `004170646619`. The stack is in
+  `us-west-2`, next to CodeArtifact and the Lambda artifact buckets.
 - State lives on the WebbPulse Terraform control plane, workspaces
-  `Spanwake-staging` and `Spanwake-production`, working directory `infra/`,
+  `Spanwake-staging` and `Spanwake`, working directory `infra/`,
   declared in WebbPulse-Platform. There is no `cloud` or `backend` block: the
   workspaces are VCS-driven. Each workspace passes `env/<environment>.tfvars`;
   the plan fails if the run role resolves to a different account than
@@ -126,11 +124,11 @@ Follows the global delivery pipeline. Repo-specific facts:
 - Terraform never ships application code: the API function is created from
   `lambda/spanwake-api/bootstrap.zip` in the account's
   `webbpulse-lambda-artifacts-<account>-us-west-2` bucket, and CI publishes.
-- `deploy-backend.yml` builds the zip (WebbPulse-Artifacts
-  `python-lambda-zip.yml`) when the Environment sets `LAMBDA_ARTIFACT_BUCKET`
-  and `AWS_DEPLOY_ROLE_ARN`, then runs `update-function-code --publish`, moves
-  `live` and smokes `GET /health`. Rollback is `update-alias live` to the
-  previous version.
+- `deploy-backend.yml` builds the zip with the org `.github`
+  `python-lambda-zip.yml@v3` when the Environment sets `LAMBDA_ARTIFACT_BUCKET`
+  and `AWS_DEPLOY_ROLE_ARN`, then `lambda-api-deploy.yml@v3` publishes the
+  version, moves `live` and smokes `GET /health`. Rollback is
+  `update-alias live` to the previous version.
 - `deploy-frontend.yml` deploys the console through `spa-deploy.yml@v3`.
   `resolve-env` always runs and reports `enabled=false`, so the console job
   skips, while `AWS_DEPLOY_ROLE_ARN` is unset or, off `main`, while

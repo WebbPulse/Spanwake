@@ -244,6 +244,37 @@ async def test_histogram_counts_per_bucket(store: Store, engine: DuckDBQueryEngi
     )
 
 
+async def test_histogram_grouped_by_severity_counts_each_severity(
+    store: Store, engine: DuckDBQueryEngine, caller_a: Caller
+) -> None:
+    """A severity-grouped histogram counts each severity per bucket and never another tenant's rows."""
+    store.logs(
+        TENANT_A,
+        [
+            Log(at=BASE + timedelta(minutes=1), body="a", severity_number=17),
+            Log(at=BASE + timedelta(minutes=2), body="b", severity_number=9),
+            Log(at=BASE + timedelta(minutes=3), body="c", severity_number=17),
+            Log(at=BASE + timedelta(minutes=12), body="d", severity_number=13),
+        ],
+    )
+    store.logs(
+        TENANT_B,
+        [
+            Log(at=BASE + timedelta(minutes=2), body="e", severity_number=17),
+            Log(at=BASE + timedelta(minutes=4), body="f", severity_number=5),
+        ],
+    )
+
+    request = HistogramRequest(time_range=HOUR, bucket="5m", group_by="severity")
+    page = await _run(engine, compile_histogram(request, caller_a))
+
+    assert page.rows == (
+        {"bucket_start_unix_nano": to_unix_nano(BASE), "severity": "ERROR", "count": 2},
+        {"bucket_start_unix_nano": to_unix_nano(BASE), "severity": "INFO", "count": 1},
+        {"bucket_start_unix_nano": to_unix_nano(BASE + timedelta(minutes=10)), "severity": "WARN", "count": 1},
+    )
+
+
 async def test_error_counts_per_service_are_exact_and_tenant_scoped(
     store: Store, engine: DuckDBQueryEngine, caller_a: Caller
 ) -> None:

@@ -147,8 +147,13 @@ def _compile(  # noqa: PLR0913
     if shape == "log_search":
         request = LogSearchRequest(time_range=time_range, filter=log_filter)
         return lambda caller: compile_log_search(request, caller, window=window)
-    if shape == "histogram":
-        histogram = HistogramRequest(time_range=time_range, filter=log_filter, bucket="1d")
+    if shape in {"histogram", "histogram_by_severity"}:
+        histogram = HistogramRequest(
+            time_range=time_range,
+            filter=log_filter,
+            bucket="1d",
+            group_by="severity" if shape == "histogram_by_severity" else None,
+        )
         return lambda caller: compile_histogram(histogram, caller, window=window)
     trace = TraceRequest(trace_id="ab" * 16, time_range=time_range)
     return lambda caller: compile_trace(trace, caller, now=start, window=window)
@@ -195,7 +200,9 @@ def _blank_spans(span_filter: SpanFilter) -> SpanFilter:
 
 @settings(max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(
-    shape=st.sampled_from(["log_search", "trace", "histogram", "error_counts", "latency_percentiles"]),
+    shape=st.sampled_from(
+        ["log_search", "trace", "histogram", "histogram_by_severity", "error_counts", "latency_percentiles"]
+    ),
     tenant=tenants,
     start=moments,
     duration=durations,
@@ -226,7 +233,7 @@ def test_compiled_queries_stay_inside_the_callers_tenant_and_a_bounded_range(  #
         return
     compiled = compile_for(caller)
 
-    assert compiled.shape == shape
+    assert compiled.shape == shape.removesuffix("_by_severity")
     pin_at = 1 if compiled.shape == "histogram" else 0
     pinned = compiled.parameters[pin_at : pin_at + 6]
     assert compiled.tenant_id == tenant

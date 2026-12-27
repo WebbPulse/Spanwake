@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from functools import cache
+from typing import Final, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
+from webbpulse.http import deployed_commit
 
 from app.db import repository
 from app.settings import get_settings
 from app.version import VERSION
 
 router = APIRouter()
+
+SERVICE_NAME: Final = "spanwake-api"
+"""The service `/health` reports, as the shared health router names it."""
 
 DatabaseStatus = Literal["healthy", "unavailable"]
 
@@ -25,11 +30,23 @@ class RootResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Liveness plus the state of the DynamoDB table."""
+    """Liveness, the state of the DynamoDB table, and the deployed commit."""
 
     status: Literal["healthy"]
+    service: str
     database: DatabaseStatus
     version: str
+    commit: str | None
+
+
+@cache
+def serving_commit() -> str | None:
+    """Resolve the git commit this deployment was built from, once per process.
+
+    Returns:
+        The 40 character commit sha the deploy stamped, or `None` when none was stamped.
+    """
+    return deployed_commit()
 
 
 def database_status() -> DatabaseStatus:
@@ -63,9 +80,11 @@ def health(response: Response) -> HealthResponse:
         response: The outgoing response, whose status code drops to 503 on failure.
 
     Returns:
-        The liveness and database status.
+        The liveness, database status and deployed commit.
     """
     database = database_status()
     if database != "healthy":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(status="healthy", database=database, version=VERSION)
+    return HealthResponse(
+        status="healthy", service=SERVICE_NAME, database=database, version=VERSION, commit=serving_commit()
+    )

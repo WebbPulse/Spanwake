@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from webbpulse.testing import create_table
 
-from app.db import TTL_ATTRIBUTE, table_definition
+from app.db import TTL_ATTRIBUTE, table_definition, usage_table_definition
 from app.settings import get_settings, reset_settings_cache
 from app.wiring import build_app
 
@@ -48,15 +48,18 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
-    """Create the single table in the package's mocked AWS.
+    """Create the main and usage tables in the package's mocked AWS.
 
     Args:
         dynamodb_resource: The mocked DynamoDB service resource.
 
     Returns:
-        The created table resource.
+        The main table's resource.
     """
-    definition = table_definition(get_settings().dynamodb_table_prefix)
+    prefix = get_settings().dynamodb_table_prefix
+    usage = usage_table_definition(prefix)
+    create_table(dynamodb_resource, usage["TableName"], ttl_attribute=TTL_ATTRIBUTE, request=dict(usage))
+    definition = table_definition(prefix)
     return create_table(
         dynamodb_resource,
         definition["TableName"],

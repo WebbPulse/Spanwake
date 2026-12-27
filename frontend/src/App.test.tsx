@@ -1,23 +1,76 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { appConfig } from './config/app';
+import { accepted, makeClient, makeSpan } from './test/fixtures';
+import { makeProjectsClient } from './test/projectFixtures';
+
+const TRACE = 'a'.repeat(32);
+
+/**
+ * Builds a client whose queries never finish.
+ *
+ * @returns The client.
+ */
+function pendingClient() {
+  return makeClient({
+    startHistogram: vi.fn(() => new Promise<never>(() => undefined)),
+    startLogSearch: vi.fn(() => new Promise<never>(() => undefined)),
+    startTrace: vi.fn(() => Promise.resolve(accepted('t1'))),
+    readTracePage: vi.fn(() =>
+      Promise.resolve({
+        items: [makeSpan({ traceId: TRACE })],
+        nextPageToken: null,
+      })
+    ),
+  });
+}
 
 describe('App', () => {
-  it('renders the Spanwake console heading', () => {
-    render(<App />);
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    vi.unstubAllEnvs();
+  });
+
+  it('hides the API address outside a development build', () => {
+    vi.stubEnv('DEV', false);
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+    expect(screen.queryByTestId('console-api')).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(appConfig.apiBaseUrl);
+  });
+
+  it('renders the console with the log search by default', () => {
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
       'Spanwake'
     );
     expect(screen.getByTestId('page-console')).toBeInTheDocument();
-  });
-
-  it('names the API the console is configured for', () => {
-    render(<App />);
-
+    expect(screen.getByTestId('page-logs')).toBeInTheDocument();
     expect(screen.getByTestId('console-api')).toHaveTextContent(
       appConfig.apiBaseUrl
+    );
+  });
+
+  it('opens the trace the URL names', async () => {
+    window.history.replaceState(null, '', `/?view=trace&trace=${TRACE}`);
+
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+
+    expect(screen.getByTestId('page-trace')).toBeInTheDocument();
+    expect(await screen.findByTestId('trace-summary')).toHaveTextContent(
+      '1 span'
+    );
+  });
+
+  it('opens the projects screen the URL names', () => {
+    window.history.replaceState(null, '', '/?view=projects');
+
+    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+
+    expect(screen.getByTestId('page-projects')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Projects' })).toHaveClass(
+      'sw-nav--active'
     );
   });
 });
