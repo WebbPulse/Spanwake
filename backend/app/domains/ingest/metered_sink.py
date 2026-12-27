@@ -4,22 +4,28 @@ The count is the size of each row as it is stored, measured after the wrapped si
 it, so a refused write is never counted. Each write is summed in a shared `UsageAggregator`
 and flushed once: to the org's ingest meter, which is billed, to the project's scoped ingest
 counter, which only the daily project quota reads, and to the retention add-on meter of the
-tier the rows are stored on. A counter that cannot be written is logged and skipped: losing a
+tier the rows are stored on.
+
+The batch id is a digest of the rows themselves, so a sender that repeats a batch whose
+response it lost is counted once: the shared counter refuses an id it already holds for that
+UTC hour. The arrival hour is left out of the digest, but a row the sender gave no timestamp
+is stamped on arrival and so differs on every attempt. A counter that cannot be written is logged and skipped: losing a
 few bytes of quota accounting is better than refusing data already stored.
 """
 
 from __future__ import annotations
 
+from hashlib import blake2b
 from typing import TYPE_CHECKING, Final
 
 from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.billing.metering import MeteringError, UsageAggregator
-from webbpulse.dynamodb import DynamoError, new_ulid
+from webbpulse.dynamodb import DynamoError
 from webbpulse.logging import get_logger
 from webbpulse.tenancy import parse_org_id
 
 from app.domains.billing.meters import INGEST_METER, retention_meter
-from app.domains.ingest.firehose import encode_line, log_line, span_line
+from app.domains.ingest.firehose import PartitionFields, encode_line, log_line, span_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -33,6 +39,9 @@ if TYPE_CHECKING:
 type CountedRow = tuple[str, str, RetentionDays, FirehoseLine]
 """One accepted row's tenant, project, retention tier and stored line."""
 
+BATCH_DIGEST_BYTES: Final = 12
+"""The size of a batch id's digest: every id is kept on the hour's counter item, so it stays short."""
+
 logger: Final = get_logger(__name__)
 """This module's logger."""
 
@@ -40,30 +49,36 @@ logger: Final = get_logger(__name__)
 def stored_bytes(lines: Iterable[FirehoseLine]) -> int:
     """Measure rows as they are stored, skipping any too large to be stored at all.
 
-    The resource is copied into a plain dict first, since rows may carry it as a read-only
-    mapping that the JSON encoder does not accept.
-
     Args:
         lines: The rows' stored lines.
 
     Returns:
         The total encoded size in bytes.
     """
-    return sum(len(encoded) for encoded in map(encode_line, map(_plain, lines)) if encoded is not None)
+    return sum(len(_encode(line)) for line in lines)
 
 
-def _plain(line: FirehoseLine) -> FirehoseLine:
-    """Copy a line with its resource as a plain dict.
+def _encode(line: FirehoseLine) -> bytes:
+    """Encode a line at its stored size, the same on every attempt to send it.
+
+    The arrival date and hour are replaced by placeholders of the same width, so the size is
+    the stored one while a retry in a later hour still encodes alike. The resource is copied
+    into a plain dict, since rows may carry it as a read-only mapping that the JSON encoder
+    does not accept.
 
     Args:
         line: The line.
 
     Returns:
-        The copy.
+        The encoded line, empty when it is too large to be stored.
     """
     copy = line.copy()
     copy["resource"] = dict(line["resource"])
-    return copy
+    partition = line["partition"]
+    copy["partition"] = PartitionFields(
+        ret=partition["ret"], tenant=partition["tenant"], signal=partition["signal"], dt="0000-00-00", hour="00"
+    )
+    return encode_line(copy) or b""
 
 
 class MeteredRecordSink:
@@ -111,11 +126,16 @@ class MeteredRecordSink:
         Args:
             rows: Each accepted row's tenant, project, retention tier and stored line.
         """
-        aggregator = UsageAggregator(counter=self._counter, source=new_ulid())
+        digest = blake2b(digest_size=BATCH_DIGEST_BYTES)
+        sizes: list[tuple[str, str, RetentionDays, int]] = []
         try:
             for tenant_id, project_id, retention_days, line in rows:
+                encoded = _encode(line)
+                digest.update(encoded)
+                sizes.append((tenant_id, project_id, retention_days, len(encoded)))
+            aggregator = UsageAggregator(counter=self._counter, source=digest.hexdigest())
+            for tenant_id, project_id, retention_days, size in sizes:
                 org_id = parse_org_id(tenant_id)
-                size = stored_bytes((line,))
                 aggregator.add(org_id, INGEST_METER.name, size)
                 aggregator.add(org_id, INGEST_METER.name, size, scope=project_id)
                 add_on = retention_meter(retention_days)

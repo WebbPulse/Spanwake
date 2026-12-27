@@ -12,7 +12,7 @@ from webbpulse.tenancy import parse_org_id
 
 from app.db import usage_repository
 from app.domains.billing.meters import INGEST_METER, RETENTION_90D_METER, RETENTION_365D_METER, SPANWAKE_METERS
-from app.domains.ingest.firehose import log_line
+from app.domains.ingest.firehose import encode_line, log_line
 from app.domains.ingest.memory import InMemoryRecordSink
 from app.domains.ingest.metered_sink import MeteredRecordSink, stored_bytes
 from app.domains.ingest.ports import SinkUnavailableError
@@ -28,7 +28,12 @@ ORG_ID = "01JF00000000000000000000AA"
 
 
 def _log(
-    project_id: str, *, body: str = "payment failed", retention_days: RetentionDays = 30, tenant_id: str = ORG_ID
+    project_id: str,
+    *,
+    body: str = "payment failed",
+    retention_days: RetentionDays = 30,
+    tenant_id: str = ORG_ID,
+    received_unix_nano: int = NANOS,
 ) -> LogRow:
     """Build a log row.
 
@@ -37,6 +42,7 @@ def _log(
         body: The log body.
         retention_days: The tier it is stored on.
         tenant_id: The owning tenant.
+        received_unix_nano: When the row arrived.
 
     Returns:
         The row.
@@ -46,10 +52,10 @@ def _log(
         project_id=project_id,
         retention_days=retention_days,
         partition=partition_key(
-            retention_days=retention_days, tenant_id=tenant_id, signal="logs", timestamp_unix_nano=NANOS
+            retention_days=retention_days, tenant_id=tenant_id, signal="logs", timestamp_unix_nano=received_unix_nano
         ),
         timestamp_unix_nano=NANOS,
-        observed_timestamp_unix_nano=NANOS,
+        observed_timestamp_unix_nano=received_unix_nano,
         service="checkout",
         environment="production",
         severity_number=17,
@@ -114,6 +120,52 @@ def test_accepted_rows_are_counted_for_the_org_each_project_and_their_retention_
     assert _day_total(counter, INGEST_METER.name, scope="01B") == sizes[2]
     assert _day_total(counter, RETENTION_90D_METER.name) == sizes[1]
     assert _day_total(counter, RETENTION_365D_METER.name) == sizes[2]
+
+
+def test_a_retried_batch_is_counted_once(counter: DynamoUsageCounter) -> None:
+    """A batch sent again, even one whose arrival moved to a later hour, adds nothing to any counter."""
+    sink = MeteredRecordSink(InMemoryRecordSink(), counter)
+    later = NANOS + 3_600 * 1_000_000_000
+    size = stored_bytes([log_line(_log("01A", retention_days=90))])
+
+    asyncio.run(sink.write_logs([_log("01A", retention_days=90)]))
+    asyncio.run(sink.write_logs([_log("01A", retention_days=90, received_unix_nano=later)]))
+
+    assert _day_total(counter, INGEST_METER.name) == size
+    assert _day_total(counter, INGEST_METER.name, scope="01A") == size
+    assert _day_total(counter, RETENTION_90D_METER.name) == size
+
+
+def test_a_retry_after_a_refused_write_is_counted(counter: DynamoUsageCounter) -> None:
+    """A refused batch leaves no trace, so the retry that is stored counts in full."""
+    memory = InMemoryRecordSink()
+    sink = MeteredRecordSink(memory, counter)
+    memory.unavailable = True
+    with pytest.raises(SinkUnavailableError):
+        asyncio.run(sink.write_logs([_log("01A")]))
+    memory.unavailable = False
+
+    asyncio.run(sink.write_logs([_log("01A")]))
+
+    assert _day_total(counter, INGEST_METER.name) == stored_bytes([log_line(_log("01A"))])
+
+
+def test_different_batches_are_each_counted(counter: DynamoUsageCounter) -> None:
+    """Batches that differ in one row are separate usage."""
+    sink = MeteredRecordSink(InMemoryRecordSink(), counter)
+    first, second = [_log("01A")], [_log("01A"), _log("01A", body="refund failed")]
+
+    asyncio.run(sink.write_logs(first))
+    asyncio.run(sink.write_logs(second))
+
+    assert _day_total(counter, INGEST_METER.name) == stored_bytes([log_line(row) for row in (*first, *second)])
+
+
+def test_the_measured_size_is_the_stored_size() -> None:
+    """Leaving the arrival hour out of the encoding does not change its size."""
+    line = log_line(_log("01A"))
+
+    assert stored_bytes([line]) == len(encode_line(line) or b"")
 
 
 def test_a_refused_write_is_not_counted(counter: DynamoUsageCounter) -> None:
