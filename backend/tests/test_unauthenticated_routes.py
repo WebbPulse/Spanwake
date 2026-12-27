@@ -53,6 +53,11 @@ PROTECTED_REQUESTS: Final = (
     ("PATCH", GROUP),
     ("GET", f"{GROUP}/hourly"),
     ("GET", f"{ORG}/catalog"),
+    ("GET", f"{ORG}/saved-searches"),
+    ("POST", f"{ORG}/saved-searches"),
+    ("GET", f"{ORG}/saved-searches/some-search"),
+    ("PATCH", f"{ORG}/saved-searches/some-search"),
+    ("DELETE", f"{ORG}/saved-searches/some-search"),
 )
 """One request per route the identity authorizer guards, except the public price list."""
 
