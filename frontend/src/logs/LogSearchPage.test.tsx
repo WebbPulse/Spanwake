@@ -63,10 +63,12 @@ function searchClient(): QueryClient {
           {
             bucketStartUnixNano: Date.parse('2026-12-26T11:10:00.000Z') * 1e6,
             count: 1200,
+            severity: 'INFO',
           },
           {
             bucketStartUnixNano: Date.parse('2026-12-26T11:40:00.000Z') * 1e6,
             count: 34,
+            severity: 'ERROR',
           },
         ],
         nextPageToken: null,
@@ -146,7 +148,7 @@ describe('LogSearchPage', () => {
       expect.any(AbortSignal)
     );
     expect(client.startHistogram).toHaveBeenCalledWith(
-      expect.objectContaining({ bucket: '1m' }),
+      expect.objectContaining({ bucket: '1m', group_by: 'severity' }),
       expect.any(AbortSignal)
     );
     const list = screen.getByRole('list', { name: 'Log results' });

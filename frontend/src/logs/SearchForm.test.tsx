@@ -113,4 +113,27 @@ describe('SearchForm', () => {
       screen.getByText('No services have sent telemetry yet.')
     ).toBeInTheDocument();
   });
+
+  it('keeps a range dragged on the chart until another range is picked', () => {
+    const dragged: LogSearchState = {
+      ...DEFAULT_LOG_SEARCH,
+      since: '2026-12-26T10:00:00.000Z',
+      until: '2026-12-26T10:30:00.000Z',
+    };
+    const onSearch = renderForm(UNLISTED_FACETS, dragged);
+    const range = screen.getByRole('combobox', { name: 'Range' });
+
+    expect(range).toHaveDisplayValue('Selected range');
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onSearch).toHaveBeenLastCalledWith(dragged);
+
+    fireEvent.change(range, { target: { value: '6h' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onSearch).toHaveBeenLastCalledWith({
+      ...dragged,
+      range: '6h',
+      since: null,
+      until: null,
+    });
+  });
 });

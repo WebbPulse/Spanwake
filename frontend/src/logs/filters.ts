@@ -13,6 +13,7 @@ import type {
   TimeRangeBody,
 } from '../api/client';
 import { SEVERITIES, type Severity } from '../api/schemas';
+import { BUCKET_MS } from './volume';
 
 /** The relative time ranges the search offers. */
 export const RANGE_PRESETS = ['15m', '1h', '6h', '24h', '7d'] as const;
@@ -38,6 +39,19 @@ export const RANGE_BUCKET: Readonly<Record<RangePreset, BucketWidth>> = {
   '7d': '6h',
 };
 
+/** The bucket widths a custom range may use, narrowest first. */
+const BUCKET_WIDTHS: readonly BucketWidth[] = [
+  '1m',
+  '5m',
+  '15m',
+  '1h',
+  '6h',
+  '1d',
+];
+
+/** The most bars a custom range is drawn with. */
+const MAX_CUSTOM_BARS = 120;
+
 /** The rows a log search returns across every page. */
 export const SEARCH_LIMIT = 1000;
 
@@ -54,8 +68,10 @@ export interface LogSearchState {
   readonly services: readonly string[];
   /** Environments to keep; empty keeps every environment. */
   readonly environments: readonly string[];
-  /** How far back from `until` to search. */
+  /** How far back from `until` to search, unless `since` is set. */
   readonly range: RangePreset;
+  /** A custom range's start as an ISO instant, or null to use `range`. */
+  readonly since: string | null;
   /** The range's end as an ISO instant, or null for now. */
   readonly until: string | null;
 }
@@ -67,6 +83,7 @@ export const DEFAULT_LOG_SEARCH: LogSearchState = {
   services: [],
   environments: [],
   range: '1h',
+  since: null,
   until: null,
 };
 
@@ -125,6 +142,23 @@ function toInstant(value: string | null): string | null {
 }
 
 /**
+ * Keeps a custom range's start only when it comes before a set end.
+ *
+ * @param since - The candidate start, or null.
+ * @param until - The end, or null for now.
+ * @returns The start, or null when the range is not a valid custom range.
+ */
+function customStart(
+  since: string | null,
+  until: string | null
+): string | null {
+  if (since === null || until === null) {
+    return null;
+  }
+  return Date.parse(since) < Date.parse(until) ? since : null;
+}
+
+/**
  * Reads a log search from URL parameters, ignoring anything invalid.
  *
  * @param params - The URL's search parameters.
@@ -141,6 +175,10 @@ export function parseLogSearch(params: URLSearchParams): LogSearchState {
     services: splitList(params.get('service')),
     environments: splitList(params.get('env')),
     range: toRange(params.get('range')),
+    since: customStart(
+      toInstant(params.get('since')),
+      toInstant(params.get('until'))
+    ),
     until: toInstant(params.get('until')),
   };
 }
@@ -161,6 +199,7 @@ export function writeLogSearch(
     ['service', state.services.join(',')],
     ['env', state.environments.join(',')],
     ['range', state.range === DEFAULT_LOG_SEARCH.range ? '' : state.range],
+    ['since', state.since ?? ''],
     ['until', state.until ?? ''],
   ];
   for (const [key, value] of entries) {
@@ -184,6 +223,9 @@ export function resolveTimeRange(
   now: Date
 ): TimeRangeBody {
   const end = state.until === null ? now.getTime() : Date.parse(state.until);
+  if (state.since !== null && state.until !== null) {
+    return { start: state.since, end: new Date(end).toISOString() };
+  }
   return {
     start: new Date(end - RANGE_MS[state.range]).toISOString(),
     end: new Date(end).toISOString(),
@@ -233,6 +275,30 @@ export function toHistogramBody(
   return {
     time_range: range,
     filter: toLogFilter(state),
-    bucket: RANGE_BUCKET[state.range],
+    bucket: histogramBucket(state, range),
+    group_by: 'severity',
   };
+}
+
+/**
+ * Picks the histogram bucket for a search: the preset's own, or for a custom
+ * range the narrowest width that keeps the bars at a readable count.
+ *
+ * @param state - The search.
+ * @param range - The resolved time range.
+ * @returns The bucket width.
+ */
+export function histogramBucket(
+  state: LogSearchState,
+  range: TimeRangeBody
+): BucketWidth {
+  if (state.since === null) {
+    return RANGE_BUCKET[state.range];
+  }
+  const spanMs = Date.parse(range.end) - Date.parse(range.start);
+  return (
+    BUCKET_WIDTHS.find(
+      (width) => spanMs / BUCKET_MS[width] <= MAX_CUSTOM_BARS
+    ) ?? '1d'
+  );
 }

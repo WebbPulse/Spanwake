@@ -60,6 +60,35 @@ function part(
 }
 
 /**
+ * Reads how far a time zone's wall clock is ahead of UTC at an instant.
+ *
+ * @param ms - The instant in milliseconds since the epoch.
+ * @param timeZone - The IANA time zone; the browser's own when left out.
+ * @returns The offset in milliseconds, positive east of Greenwich.
+ */
+export function zoneOffsetMs(ms: number, timeZone?: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+    ...(timeZone === undefined ? {} : { timeZone }),
+  }).formatToParts(new Date(ms));
+  const wall = Date.UTC(
+    Number(part(parts, 'year')),
+    Number(part(parts, 'month')) - 1,
+    Number(part(parts, 'day')),
+    Number(part(parts, 'hour')),
+    Number(part(parts, 'minute')),
+    Number(part(parts, 'second'))
+  );
+  return wall - (ms - (ms % 1000));
+}
+
+/**
  * Formats a Unix nanosecond timestamp in a time zone, to the second.
  *
  * @param unixNano - The timestamp in nanoseconds since the epoch.

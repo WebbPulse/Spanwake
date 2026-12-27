@@ -236,11 +236,13 @@ class HistogramBucket(BaseModel):
 
     Attributes:
         bucket_start_unix_nano: The bucket's start.
-        count: The matching records in it.
+        count: The matching records in it, or of this severity when the histogram is grouped.
+        severity: The severity counted, when the histogram is grouped by severity; None otherwise.
     """
 
     bucket_start_unix_nano: int
     count: int
+    severity: str | None = None
 
 
 class ServiceErrorCount(BaseModel):

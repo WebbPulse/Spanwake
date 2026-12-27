@@ -14,6 +14,8 @@ import {
   type RangePreset,
 } from './filters';
 
+/** The range select's value while a range dragged on the chart is in use. */
+const CUSTOM_RANGE = 'custom';
 /** Props for {@link SearchForm}. */
 export interface SearchFormProps {
   /** The search the form starts from. Remount the form to reset it. */
@@ -40,6 +42,7 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
   const [services, setServices] = useState(initial.services);
   const [environments, setEnvironments] = useState(initial.environments);
   const [range, setRange] = useState<RangePreset>(initial.range);
+  const [custom, setCustom] = useState(initial.since !== null);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersId = useId();
   const activeFilters =
@@ -58,7 +61,8 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
       services,
       environments,
       range,
-      until: null,
+      since: custom ? initial.since : null,
+      until: custom ? initial.until : null,
     });
   }
 
@@ -132,16 +136,20 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
         <label>
           <span>Range</span>
           <select
-            value={range}
+            value={custom ? CUSTOM_RANGE : range}
             onChange={(event) => {
               const next = RANGE_PRESETS.find(
                 (preset) => preset === event.target.value
               );
               if (next !== undefined) {
                 setRange(next);
+                setCustom(false);
               }
             }}
           >
+            {initial.since !== null && (
+              <option value={CUSTOM_RANGE}>Selected range</option>
+            )}
             {RANGE_PRESETS.map((preset) => (
               <option key={preset} value={preset}>
                 Last {preset}
