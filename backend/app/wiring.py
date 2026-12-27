@@ -101,6 +101,20 @@ def _error_groups_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _identity_routers() -> Sequence[APIRouter]:
+    """Import and return the identity domain's routers, none while `IDENTITY_ENABLED` is off.
+
+    Returns:
+        The identity router, or nothing while the identity routes are switched off.
+    """
+    settings = get_settings()
+    if not settings.identity_enabled:
+        return []
+    from app.domains.identity.router import build_identity_router  # noqa: PLC0415
+
+    return [build_identity_router(settings)]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -138,6 +152,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="error_groups",
             title="Spanwake error groups",
             load_routers=_error_groups_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="identity",
+            title="Spanwake identity",
+            load_routers=_identity_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

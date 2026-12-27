@@ -11,4 +11,9 @@ module "staging_access_gate" {
 
   http_api_id       = module.api.api_id
   http_api_attached = true
+
+  identity_jwt = local.identity_jwt_gate_enforced ? merge(local.identity_jwt_settings, {
+    signing_public_keys = module.identity.signing_public_keys_pem
+  }) : null
+  identity_jwt_route_keys = local.identity_jwt_gate_enforced ? module.api.identity_jwt_route_keys : []
 }
