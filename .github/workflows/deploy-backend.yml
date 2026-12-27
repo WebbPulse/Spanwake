@@ -54,6 +54,13 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Fail on unpublished deploy values
+        if: steps.values.outputs.configured == 'true'
+        uses: WebbPulse/.github/actions/require-deploy-values@v3
+        with:
+          environment: ${{ steps.values.outputs.environment }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+
   zip:
     needs: deploy-target
     if: needs.deploy-target.outputs.configured == 'true'
