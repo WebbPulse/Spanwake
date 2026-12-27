@@ -49,14 +49,22 @@ describe('theme.css', () => {
     });
   }
 
-  it('loads every font from the bundle', () => {
-    const sources = [...theme.matchAll(/url\('([^']+)'\)/g)].map(
-      (match) => match[1]
+  it('loads every font and print from the bundle', () => {
+    const sources = [...theme.matchAll(/url\(\s*['"]?([^'")]+)/g)].map(
+      (match) => match[1] ?? ''
+    );
+    const fonts = sources.filter((source) =>
+      source.startsWith('./assets/fonts/')
     );
 
-    expect(sources).toHaveLength(4);
+    expect(fonts).toHaveLength(4);
     expect(
-      sources.filter((source) => !source?.startsWith('./assets/fonts/'))
-    ).toEqual([]);
+      new Set(sources.filter((source) => !fonts.includes(source)))
+    ).toEqual(
+      new Set([
+        './assets/brand/slack-water.svg',
+        './assets/brand/wake-strip.svg',
+      ])
+    );
   });
 });
