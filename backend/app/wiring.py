@@ -127,6 +127,17 @@ def _me_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _catalog_routers() -> Sequence[APIRouter]:
+    """Import and return the catalog domain's routers.
+
+    Returns:
+        The catalog domain's routers.
+    """
+    from app.domains.catalog.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -176,6 +187,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="me",
             title="Spanwake me",
             load_routers=_me_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="catalog",
+            title="Spanwake catalog",
+            load_routers=_catalog_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

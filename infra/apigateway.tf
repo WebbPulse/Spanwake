@@ -38,6 +38,7 @@ locals {
     "GET /v1/orgs/{org_id}/error-groups/{group_id}"                         = { integration = "api" }
     "PATCH /v1/orgs/{org_id}/error-groups/{group_id}"                       = { integration = "api" }
     "GET /v1/orgs/{org_id}/error-groups/{group_id}/hourly"                  = { integration = "api" }
+    "GET /v1/orgs/{org_id}/catalog"                                         = { integration = "api" }
 
     "POST /v1/logs"      = local.ingest_route
     "POST /v1/traces"    = local.ingest_route

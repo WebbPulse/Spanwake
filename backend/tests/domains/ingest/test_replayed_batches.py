@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
@@ -12,6 +13,7 @@ from webbpulse.tenancy import parse_org_id
 
 from app.db import repository, usage_repository
 from app.domains.billing.meters import INGEST_METER
+from app.domains.catalog.store import DynamoCatalogStore
 from app.domains.error_groups.store import DynamoErrorGroupStore
 from app.domains.ingest import dependencies
 from app.domains.ingest.dependencies import get_record_sink
@@ -100,6 +102,17 @@ def _occurrences() -> int:
     return sum(group.event_count for group in groups)
 
 
+def _cataloged_services() -> list[str]:
+    """Read the services the catalog holds for the org.
+
+    Returns:
+        Their names, in value order.
+    """
+    store = DynamoCatalogStore(repository(get_settings()))
+    page = asyncio.run(store.list(ORG_ID, kind="service", limit=50, now_unix_nano=time.time_ns()))
+    return [entry.value for entry in page.items]
+
+
 def test_a_replayed_batch_is_stored_once_and_counted_once(
     production_client: TestClient, sink: InMemoryRecordSink
 ) -> None:
@@ -131,6 +144,19 @@ def test_a_batch_refused_by_storage_is_stored_and_counted_once_when_retried(
 
     assert (refused.status_code, retried.status_code) == (503, 200)
     assert _counted() == stored_bytes([log_line(row) for row in sink.logs]) > 0
+
+
+def test_only_a_stored_batch_reaches_the_catalog(production_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """A refused batch records no service, and its stored retry records the one it names."""
+    body = fixture_bytes("otlp_logs.json")
+    sink.unavailable = True
+    production_client.post("/v1/logs", content=body, headers=HEADERS)
+    refused = _cataloged_services()
+    sink.unavailable = False
+
+    production_client.post("/v1/logs", content=body, headers=HEADERS)
+
+    assert (refused, _cataloged_services()) == ([], ["checkout"])
 
 
 def test_a_full_hourly_counter_refuses_the_batch(production_client: TestClient, sink: InMemoryRecordSink) -> None:

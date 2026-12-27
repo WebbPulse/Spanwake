@@ -16,8 +16,11 @@ from typing import Annotated, Final
 from fastapi import Depends
 
 from app.db import repository
+from app.domains.catalog.recorder import CatalogRecorder
+from app.domains.catalog.store import DynamoCatalogStore
 from app.domains.error_groups.store import DynamoErrorGroupStore
 from app.domains.ingest.batch_claims import BatchClaims
+from app.domains.ingest.catalog_sink import CatalogSink
 from app.domains.ingest.error_grouping_sink import ErrorGroupingSink
 from app.domains.ingest.firehose import build_record_sink
 from app.domains.ingest.metered_sink import MeteredRecordSink
@@ -89,13 +92,15 @@ def get_record_sink() -> RecordSink:
 
     Returns:
         The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory
-        sink, with each stored batch's errors grouped. Metering wraps both, so a repeated batch
-        is neither stored, counted nor grouped again.
+        sink, with each stored batch's errors grouped and its services, environments and operations
+        recorded in the catalog. Metering wraps them all, so a repeated batch is neither stored,
+        counted, grouped nor recorded again.
     """
     settings = get_settings()
     repo = repository(settings)
     grouping = ErrorGroupingSink(build_record_sink(settings), DynamoErrorGroupStore(repo))
-    return MeteredRecordSink(grouping, get_usage_counter(), BatchClaims(repo))
+    cataloged = CatalogSink(grouping, CatalogRecorder(DynamoCatalogStore(repo)))
+    return MeteredRecordSink(cataloged, get_usage_counter(), BatchClaims(repo))
 
 
 def get_limits() -> IngestLimits:
