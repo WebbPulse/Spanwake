@@ -68,6 +68,28 @@ jobs:
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
 
+  lambda-zip:
+    name: Lambda zip
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/python-lambda-zip.yml@v3
+    with:
+      environment: ""
+      artifact-name: spanwake-api
+      source-paths: |
+        backend/app
+        backend/run.sh
+      handler: run.sh
+      import-targets: app.lambda_api app.compaction_lambda
+      lockfile: backend/uv.lock
+      upload: false
+      aws-region: us-west-2
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
   frontend:
     name: Frontend
     needs: changes
@@ -177,7 +199,7 @@ jobs:
     name: all-checks-passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend, frontend, infra, e2e-local, workflow-lint, dependency-pins, standards]
+    needs: [changes, backend, lambda-zip, frontend, infra, e2e-local, workflow-lint, dependency-pins, standards]
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
@@ -186,6 +208,7 @@ jobs:
           needs-json: ${{ toJSON(needs) }}
           required-when-changed: |
             backend: backend
+            lambda-zip: backend
             frontend: frontend
             infra: infra
             e2e-local: backend, frontend
