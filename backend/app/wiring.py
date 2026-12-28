@@ -150,6 +150,17 @@ def _saved_search_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _alert_rule_routers() -> Sequence[APIRouter]:
+    """Import and return the alert rules domain's routers.
+
+    Returns:
+        The alert rules domain's routers.
+    """
+    from app.domains.alert_rules.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -211,6 +222,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="saved_searches",
             title="Spanwake saved searches",
             load_routers=_saved_search_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="alert_rules",
+            title="Spanwake alert rules",
+            load_routers=_alert_rule_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

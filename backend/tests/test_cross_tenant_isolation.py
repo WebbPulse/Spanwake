@@ -41,6 +41,7 @@ from webbpulse.e2e.isolation import (
 from webbpulse.identity.api_keys import API_KEY_TABLE
 from webbpulse.tenancy import Org, OrgContext, OrgId
 
+from app.domains.alert_rules.dependencies import get_alert_rule_store
 from app.domains.analysis.dependencies import get_analysis_settings, get_model_client
 from app.domains.analysis.settings import AnalysisSettings
 from app.domains.catalog.dependencies import get_catalog_store
@@ -130,6 +131,15 @@ SEARCHES_PATH: Final = "/v1/orgs/{org_id}/saved-searches"
 SEARCH_PATH: Final = "/v1/orgs/{org_id}/saved-searches/{search_id}"
 """The route that renames or edits a saved search."""
 
+RULES_PATH: Final = "/v1/orgs/{org_id}/alert-rules"
+"""Where an org's alert rules are listed and created."""
+
+RULE_PATH: Final = "/v1/orgs/{org_id}/alert-rules/{rule_id}"
+"""The route that edits an alert rule."""
+
+RULE_REQUEST: Final[JsonValue] = {"name": "probe", "condition": {"kind": "error_group"}}
+"""An alert rule request that passes validation."""
+
 GROUP_PATH: Final = "/v1/orgs/{org_id}/error-groups/{group_id}"
 """The route that changes an error group's state."""
 
@@ -146,6 +156,7 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_error_group_store,
     get_catalog_store,
     get_saved_search_store,
+    get_alert_rule_store,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -359,7 +370,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, a key, a trace, an error group, a catalog entry, a saved search and a query in one org.
+    """Create a project, a key, a trace, an error group, a catalog entry, a saved search, a rule and a query in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -408,6 +419,12 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
             json={"name": f"search of {tenant.org.name}", "range": {"kind": "relative", "duration_seconds": 3600}},
         )
         assert saved.status_code == status.HTTP_201_CREATED, saved.text
+        rule = tenant.requester.request(
+            "POST",
+            RULES_PATH.format(org_id=org_id),
+            json={"name": f"rule of {tenant.org.name}", "condition": {"kind": "error_group"}},
+        )
+        assert rule.status_code == status.HTTP_201_CREATED, rule.text
         query = tenant.requester.request("POST", f"/v1/orgs/{org_id}/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
@@ -418,12 +435,16 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 "trace_id": trace_id,
                 "group_id": group.group_id,
                 "search_id": _field(saved.text, "search_id"),
+                "rule_id": _field(rule.text, "rule_id"),
             },
             bodies={
                 ("POST", KEYS_PATH): KEY_REQUEST,
                 ("PATCH", GROUP_PATH): {"state": "resolved"},
                 ("POST", SEARCHES_PATH): {"name": "probe", "range": {"kind": "relative", "duration_seconds": 60}},
                 ("PATCH", SEARCH_PATH): {"name": "renamed"},
+                ("POST", RULES_PATH): RULE_REQUEST,
+                ("PATCH", RULE_PATH): {"name": "renamed"},
+                ("PUT", f"{RULE_PATH}/mute"): {"muted_until": None},
             },
         )
 
