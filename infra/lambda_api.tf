@@ -97,12 +97,16 @@ module "api_lambda" {
       TELEMETRY_ATHENA_WORKGROUP    = aws_athena_workgroup.telemetry.name
       TELEMETRY_GLUE_DATABASE       = aws_glue_catalog_database.telemetry.name
 
-      CONNECTIONS_TENANT_CMK_ARN        = module.tenant_foundation.pooled_key_arn
-      CONNECTIONS_KEY_STORE_TABLE       = module.tenant_foundation.key_store_table_name
-      CONNECTIONS_OAUTH_REDIRECT_URL    = "https://${local.console_host}/integrations/callback"
-      CONNECTIONS_STANDUPLESS_API_URL   = local.standupless_api_url
-      CONNECTIONS_STANDUPLESS_CLIENT_ID = var.standupless_oauth_client_id
-      CONNECTIONS_LINEAR_CLIENT_ID      = var.linear_oauth_client_id
+      CONNECTIONS_TENANT_CMK_ARN      = module.tenant_foundation.pooled_key_arn
+      CONNECTIONS_KEY_STORE_TABLE     = module.tenant_foundation.key_store_table_name
+      CONNECTIONS_OAUTH_REDIRECT_URL  = "https://${local.console_host}/integrations/callback"
+      CONNECTIONS_STANDUPLESS_API_URL = local.standupless_api_url
+    },
+    {
+      for name, client_id in {
+        CONNECTIONS_STANDUPLESS_CLIENT_ID = var.standupless_oauth_client_id
+        CONNECTIONS_LINEAR_CLIENT_ID      = var.linear_oauth_client_id
+      } : name => client_id if client_id != ""
     },
   )
 
