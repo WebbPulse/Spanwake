@@ -42,6 +42,8 @@ export type ConsoleRoute =
       readonly traceId: string;
       readonly spanId: string | null;
       readonly aroundMs: number | null;
+      /** The trace search the trace was opened from, or null. */
+      readonly from: TraceSearchState | null;
     }
   | {
       readonly view: 'projects';
@@ -72,6 +74,7 @@ export function parseRoute(search: string): ConsoleRoute {
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
     const spanId = (params.get('span') ?? '').toLowerCase();
     const around = Number(params.get('at'));
+    const from = params.get('from');
     return {
       view: 'trace',
       traceId,
@@ -80,6 +83,7 @@ export function parseRoute(search: string): ConsoleRoute {
         params.has('at') && Number.isFinite(around) && around > 0
           ? around
           : null,
+      from: from === null ? null : parseTraceSearch(new URLSearchParams(from)),
     };
   }
   return { view: 'logs', search: parseLogSearch(params) };
@@ -112,6 +116,11 @@ export function routeHref(route: ConsoleRoute): string {
     }
     if (route.aroundMs !== null) {
       params.set('at', String(Math.round(route.aroundMs)));
+    }
+    if (route.from !== null) {
+      const from = new URLSearchParams();
+      writeTraceSearch(route.from, from);
+      params.set('from', from.toString());
     }
   } else {
     writeLogSearch(route.search, params);

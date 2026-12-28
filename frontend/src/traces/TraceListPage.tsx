@@ -131,7 +131,7 @@ export function TraceListPage({
         ) : (
           <TraceResults
             traces={traces}
-            sort={search.sort}
+            search={search}
             loadMore={loadMore}
             navigate={navigate}
           />
@@ -147,8 +147,8 @@ interface TraceResultsProps {
     PagedState<TraceSummary>,
     { readonly status: 'ready' }
   >;
-  /** The order they are in. */
-  readonly sort: TraceSearchState['sort'];
+  /** The search they match. */
+  readonly search: TraceSearchState;
   /** Reads the next page. */
   readonly loadMore: () => void;
   /** Pushes a route. */
@@ -160,10 +160,15 @@ interface TraceResultsProps {
  * comes into view. Bars scale to the slowest trace listed. The count is a
  * lower bound while the API holds more traces than were read.
  *
- * @param props - The pages, their order, the page loader and the navigator.
+ * @param props - The pages, their search, the page loader and the navigator.
  * @returns The count and the list.
  */
-function TraceResults({ traces, sort, loadMore, navigate }: TraceResultsProps) {
+function TraceResults({
+  traces,
+  search,
+  loadMore,
+  navigate,
+}: TraceResultsProps) {
   const { items, hasMore, loadingMore, moreError } = traces;
   const canLoadMore = hasMore && moreError === null;
   const end = useListEndTrigger({
@@ -191,8 +196,8 @@ function TraceResults({ traces, sort, loadMore, navigate }: TraceResultsProps) {
         {capped && (
           <>
             {' '}
-            · the {sort} {formatCount(TRACE_SEARCH_LIMIT)} can be listed; narrow
-            the search to see more
+            · the {search.sort} {formatCount(TRACE_SEARCH_LIMIT)} can be listed;
+            narrow the search to see more
           </>
         )}
       </p>
@@ -203,7 +208,12 @@ function TraceResults({ traces, sort, loadMore, navigate }: TraceResultsProps) {
       >
         {items.map((trace) => (
           <li key={trace.traceId} className="sw-log sw-trace-item">
-            <TraceRow trace={trace} slowestNs={slowestNs} navigate={navigate} />
+            <TraceRow
+              trace={trace}
+              slowestNs={slowestNs}
+              search={search}
+              navigate={navigate}
+            />
           </li>
         ))}
       </ol>
@@ -232,6 +242,8 @@ interface TraceRowProps {
   readonly trace: TraceSummary;
   /** The slowest listed trace's duration, which fills the bar's track. */
   readonly slowestNs: number;
+  /** The search to come back to from the waterfall. */
+  readonly search: TraceSearchState;
   /** Pushes a route. */
   readonly navigate: (route: ConsoleRoute) => void;
 }
@@ -240,10 +252,10 @@ interface TraceRowProps {
  * Shows one trace's root operation, service, start, duration and counts, and
  * opens its waterfall when activated.
  *
- * @param props - The trace, the bar's scale and the navigator.
+ * @param props - The trace, the bar's scale, the search and the navigator.
  * @returns The row.
  */
-function TraceRow({ trace, slowestNs, navigate }: TraceRowProps) {
+function TraceRow({ trace, slowestNs, search, navigate }: TraceRowProps) {
   const failed = trace.errorCount > 0;
   const percent = slowestNs > 0 ? (trace.durationNs / slowestNs) * 100 : 0;
   return (
@@ -257,6 +269,7 @@ function TraceRow({ trace, slowestNs, navigate }: TraceRowProps) {
           traceId: trace.traceId,
           spanId: null,
           aroundMs: nanosToMillis(trace.startUnixNano),
+          from: search,
         });
       }}
     >

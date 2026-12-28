@@ -136,6 +136,7 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
                   traceId={route.traceId}
                   spanId={route.spanId}
                   aroundMs={route.aroundMs}
+                  from={route.from}
                   navigate={navigate}
                 />
               ) : route.view === 'traces' ? (

@@ -13,6 +13,27 @@ describe('console routes', () => {
       traceId: TRACE,
       spanId: SPAN,
       aroundMs: 1_766_750_400_000,
+      from: null,
+    };
+
+    expect(parseRoute(routeHref(route))).toEqual(route);
+  });
+
+  it.each([
+    DEFAULT_TRACE_SEARCH,
+    {
+      ...DEFAULT_TRACE_SEARCH,
+      services: ['checkout', 'cart'],
+      operations: ['a&b=c, d'],
+      errorsOnly: true,
+    },
+  ])('round-trips the search a trace was opened from', (from) => {
+    const route: ConsoleRoute = {
+      view: 'trace',
+      traceId: TRACE,
+      spanId: SPAN,
+      aroundMs: null,
+      from,
     };
 
     expect(parseRoute(routeHref(route))).toEqual(route);
@@ -74,6 +95,7 @@ describe('console routes', () => {
       traceId: TRACE,
       spanId: null,
       aroundMs: null,
+      from: null,
     });
   });
 

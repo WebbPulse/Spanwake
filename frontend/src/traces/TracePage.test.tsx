@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted } from '../api/schemas';
+import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import {
   accepted,
   BASE_NANO,
@@ -15,11 +16,17 @@ import {
   makeLog,
   makeSpan,
 } from '../test/fixtures';
+import { DEFAULT_TRACE_SEARCH } from './filters';
 import { TracePage } from './TracePage';
 
 const TRACE = 'a'.repeat(32);
 const ROOT = '1'.repeat(16);
 const CHILD = '2'.repeat(16);
+const FROM = {
+  ...DEFAULT_TRACE_SEARCH,
+  services: ['checkout'],
+  errorsOnly: true,
+};
 
 /**
  * Wraps the page in a query client.
@@ -92,6 +99,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={null}
         aroundMs={null}
+        from={null}
         navigate={vi.fn()}
       />,
       {
@@ -116,6 +124,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={null}
         aroundMs={null}
+        from={null}
         navigate={vi.fn()}
       />,
       { wrapper: withClient(client) }
@@ -142,6 +151,27 @@ describe('TracePage', () => {
     );
   });
 
+  it.each([
+    ['the trace list it was opened from', FROM, '← Traces', 'traces', FROM],
+    ['the logs otherwise', null, '← Logs', 'logs', DEFAULT_LOG_SEARCH],
+  ])('links back to %s', (_case, from, name, view, search) => {
+    const navigate = vi.fn();
+    render(
+      <TracePage
+        traceId={TRACE}
+        spanId={null}
+        aroundMs={null}
+        from={from}
+        navigate={navigate}
+      />,
+      { wrapper: withClient(traceClient()) }
+    );
+
+    fireEvent.click(screen.getByRole('link', { name }));
+
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ view, search });
+  });
+
   it('selects a span through the URL', async () => {
     const navigate = vi.fn();
     render(
@@ -149,6 +179,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={null}
         aroundMs={5}
+        from={FROM}
         navigate={navigate}
       />,
       { wrapper: withClient(traceClient()) }
@@ -163,6 +194,7 @@ describe('TracePage', () => {
       traceId: TRACE,
       spanId: CHILD,
       aroundMs: 5,
+      from: FROM,
     });
   });
 
@@ -172,6 +204,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={CHILD}
         aroundMs={null}
+        from={null}
         navigate={vi.fn()}
       />,
       { wrapper: withClient(traceClient()) }
@@ -200,6 +233,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={null}
         aroundMs={null}
+        from={null}
         navigate={vi.fn()}
       />,
       { wrapper: withClient(traceClient()) }
@@ -225,6 +259,7 @@ describe('TracePage', () => {
         traceId={TRACE}
         spanId={null}
         aroundMs={null}
+        from={null}
         navigate={vi.fn()}
       />,
       { wrapper: withClient(client) }

@@ -262,7 +262,9 @@ describe('TraceListPage results', () => {
   });
 
   it('opens a trace’s waterfall from its row', async () => {
-    const page = openPage(searchClient([makeTraceSummary()]));
+    const page = openPage(searchClient([makeTraceSummary()]), {
+      errorsOnly: true,
+    });
 
     fireEvent.click(await screen.findByRole('button', { name: /GET \/cart/ }));
 
@@ -271,6 +273,7 @@ describe('TraceListPage results', () => {
       traceId: 'a'.repeat(32),
       spanId: null,
       aroundMs: Math.floor(BASE_NANO / 1e6),
+      from: { ...DEFAULT_TRACE_SEARCH, errorsOnly: true },
     });
   });
 
