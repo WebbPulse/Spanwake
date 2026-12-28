@@ -8,6 +8,7 @@ import { QueryClientContext } from './api/hooks';
 import { appConfig } from './config/app';
 import type { ErrorGroupsClient } from './errors/client';
 import { ErrorGroupsClientContext } from './errors/context';
+import { ErrorGroupPage } from './errors/ErrorGroupPage';
 import { ErrorListPage } from './errors/ErrorListPage';
 import { DEFAULT_ERROR_SEARCH } from './errors/filters';
 import { CatalogClientContext, type CatalogClient } from './logs/catalog';
@@ -96,7 +97,9 @@ export function App({ queryClientFor, projects, catalog, errors }: AppProps) {
                   navigate={navigate}
                   to={{ view: 'errors', search: DEFAULT_ERROR_SEARCH }}
                   className={
-                    route.view === 'errors' ? 'sw-nav sw-nav--active' : 'sw-nav'
+                    route.view === 'errors' || route.view === 'error'
+                      ? 'sw-nav sw-nav--active'
+                      : 'sw-nav'
                   }
                 >
                   Errors
@@ -168,6 +171,16 @@ export function App({ queryClientFor, projects, catalog, errors }: AppProps) {
                     key={org.orgId}
                     orgId={org.orgId}
                     search={route.search}
+                    navigate={navigate}
+                  />
+                </ErrorGroupsClientContext>
+              ) : route.view === 'error' ? (
+                <ErrorGroupsClientContext value={errors}>
+                  <ErrorGroupPage
+                    key={`${org.orgId}:${route.groupId}`}
+                    orgId={org.orgId}
+                    groupId={route.groupId}
+                    from={route.from}
                     navigate={navigate}
                   />
                 </ErrorGroupsClientContext>

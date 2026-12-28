@@ -274,11 +274,19 @@ export function axisTicks(
  * Describes one bar in words: its time span, total and severities.
  *
  * @param bar - The bar.
+ * @param noun - What the bar counts, in the singular.
+ * @param bySeverity - Whether to break the total down by severity.
  * @returns The description.
  */
-export function describeBar(bar: HistogramBar): string {
-  const bands = bar.segments
-    .map((segment) => `${formatCount(segment.count)} ${segment.band}`)
-    .join(', ');
-  return `${formatLocalTimestamp(bar.startUnixNano)} to ${formatLocalTimestamp(bar.endUnixNano)}: ${formatCount(bar.count)} ${bar.count === 1 ? 'log' : 'logs'}${bands === '' ? '' : ` (${bands})`}`;
+export function describeBar(
+  bar: HistogramBar,
+  noun = 'log',
+  bySeverity = true
+): string {
+  const bands = bySeverity
+    ? bar.segments
+        .map((segment) => `${formatCount(segment.count)} ${segment.band}`)
+        .join(', ')
+    : '';
+  return `${formatLocalTimestamp(bar.startUnixNano)} to ${formatLocalTimestamp(bar.endUnixNano)}: ${formatCount(bar.count)} ${noun}${bar.count === 1 ? '' : 's'}${bands === '' ? '' : ` (${bands})`}`;
 }

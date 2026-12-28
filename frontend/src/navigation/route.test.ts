@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_ERROR_SEARCH } from '../errors/filters';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import { DEFAULT_TRACE_SEARCH } from '../traces/filters';
-import { parseRoute, routeHref, type ConsoleRoute } from './route';
+import {
+  eventTraceRoute,
+  parseRoute,
+  routeHref,
+  type ConsoleRoute,
+} from './route';
 
 const TRACE = 'ab'.repeat(16);
 const SPAN = 'cd'.repeat(8);
@@ -108,6 +113,43 @@ describe('console routes', () => {
 
     expect(routeHref(route)).toBe('?view=errors&status=all&service=checkout');
     expect(parseRoute(routeHref(route))).toEqual(route);
+  });
+
+  it('round-trips an error with the search it was opened from', () => {
+    const groupId = '1'.repeat(32);
+    const route: ConsoleRoute = {
+      view: 'error',
+      groupId,
+      from: { ...DEFAULT_ERROR_SEARCH, state: null, service: 'a&b=c' },
+    };
+
+    expect(parseRoute(routeHref(route))).toEqual(route);
+    expect(routeHref({ ...route, from: DEFAULT_ERROR_SEARCH })).toBe(
+      `?view=error&group=${groupId}`
+    );
+  });
+
+  it('refuses a malformed error group id', () => {
+    expect(parseRoute('?view=error&group=../admin').view).toBe('logs');
+  });
+
+  it('links an event to its trace only by well-formed ids', () => {
+    const traceId = 'a'.repeat(32);
+    const spanId = '2'.repeat(16);
+
+    expect(eventTraceRoute(traceId, spanId, 5)).toEqual({
+      view: 'trace',
+      traceId,
+      spanId,
+      aroundMs: 5,
+      from: null,
+    });
+    expect(eventTraceRoute(traceId, 'x&view=logs', 5)).toMatchObject({
+      spanId: null,
+    });
+    expect(eventTraceRoute('', '', 5)).toBeNull();
+    expect(eventTraceRoute('javascript:alert(1)', spanId, 5)).toBeNull();
+    expect(eventTraceRoute(`${traceId}\n`, spanId, 5)).toBeNull();
   });
 
   it('round-trips a projects route and drops a malformed org or project', () => {

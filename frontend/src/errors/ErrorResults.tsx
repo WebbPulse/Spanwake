@@ -7,6 +7,8 @@
 import { formatCount as formatListCount } from '@webbpulse/api-client';
 import { useListEndTrigger } from '@webbpulse/api-client/react';
 import { useEffect, useRef, useState } from 'react';
+import { RouteLink } from '../navigation/RouteLink';
+import type { ConsoleRoute } from '../navigation/route';
 import { useAction } from '../projects/useAction';
 import { moveRowFocus } from '../ui/keyboard';
 import { RequestError } from '../ui/RequestError';
@@ -37,6 +39,8 @@ export interface ErrorResultsProps {
   readonly search: ErrorSearchState;
   /** The org they belong to. */
   readonly orgId: string;
+  /** Pushes a new route. */
+  readonly navigate: (route: ConsoleRoute) => void;
   /** Reads the next page. */
   readonly loadMore: () => void;
   /** Takes in groups whose state changed. */
@@ -49,14 +53,15 @@ export interface ErrorResultsProps {
  * one request per selected group; the ones that fail stay selected and are
  * named with the reason.
  *
- * @param props - The groups, their search and org, the page loader and the
- *   change handler.
+ * @param props - The groups, their search and org, the navigator, the page
+ *   loader and the change handler.
  * @returns The count, the bulk actions and the list.
  */
 export function ErrorResults({
   loaded,
   search,
   orgId,
+  navigate,
   loadMore,
   onChanged,
 }: ErrorResultsProps) {
@@ -150,14 +155,19 @@ export function ErrorResults({
           <ol
             className="sw-logs"
             aria-label="Error groups"
-            onKeyDown={moveRowFocus}
+            onKeyDown={(event) => {
+              if (event.target instanceof HTMLInputElement) {
+                moveRowFocus(event);
+              }
+            }}
           >
             {groups.map((group) => (
               <ErrorRow
                 key={group.groupId}
                 group={group}
                 orgId={orgId}
-                showState={search.state === null}
+                search={search}
+                navigate={navigate}
                 selected={selected.has(group.groupId)}
                 disabled={pending}
                 onSelect={(on) => {
@@ -316,8 +326,10 @@ interface ErrorRowProps {
   readonly group: ErrorGroup;
   /** The org it belongs to. */
   readonly orgId: string;
-  /** Whether to name its state, when the list mixes states. */
-  readonly showState: boolean;
+  /** The search it matched, which its page links back to. */
+  readonly search: ErrorSearchState;
+  /** Pushes a new route. */
+  readonly navigate: (route: ConsoleRoute) => void;
   /** Whether it is selected. */
   readonly selected: boolean;
   /** Whether the selection is locked. */
@@ -328,15 +340,17 @@ interface ErrorRowProps {
 
 /**
  * Shows one group's title, culprit, services, environments, counts and times
- * beside its checkbox.
+ * beside its checkbox, and names its state when the list mixes states.
  *
- * @param props - The group, its org, its selection and the select handler.
+ * @param props - The group, its org and search, the navigator, its selection
+ *   and the select handler.
  * @returns The list item.
  */
 function ErrorRow({
   group,
   orgId,
-  showState,
+  search,
+  navigate,
   selected,
   disabled,
   onSelect,
@@ -358,12 +372,19 @@ function ErrorRow({
         }}
       />
       <div className="sw-group__what">
-        <p className="sw-group__title">{group.title}</p>
+        <p className="sw-group__title">
+          <RouteLink
+            navigate={navigate}
+            to={{ view: 'error', groupId: group.groupId, from: search }}
+          >
+            {group.title}
+          </RouteLink>
+        </p>
         {group.culprit !== '' && (
           <p className="sw-group__culprit">{group.culprit}</p>
         )}
         <p className="sw-group__tags">
-          {showState && (
+          {search.state === null && (
             <span className="sw-tag">{STATE_LABELS[group.state]}</span>
           )}{' '}
           {group.services.map((service) => (

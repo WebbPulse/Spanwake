@@ -359,6 +359,9 @@ time {
 .sw-histogram__plot {
   height: 4rem;
   border-bottom: 1px solid var(--sw-line);
+}
+
+.sw-histogram__plot--zoom {
   cursor: crosshair;
   touch-action: none;
   user-select: none;
@@ -1214,14 +1217,16 @@ time {
   min-width: 0;
 }
 
-.sw-group__title,
+.sw-group__title a,
 .sw-group__culprit {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sw-group__title {
+.sw-group__title a {
+  display: block;
+  color: var(--sw-text);
   font-weight: 600;
 }
 
@@ -1310,7 +1315,7 @@ time {
     grid-column: 2 / -1;
   }
 
-  .sw-group__title {
+  .sw-group__title a {
     display: -webkit-box;
     white-space: normal;
     overflow-wrap: anywhere;
@@ -1321,4 +1326,114 @@ time {
   .sw-group__seen div + div {
     display: none;
   }
+}
+
+.sw-error-group {
+  display: grid;
+  gap: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.sw-error-group > * {
+  min-width: 0;
+}
+
+.sw-error-group h3 {
+  margin: 0 0 0.5rem;
+  font-size: var(--sw-text-lg);
+}
+
+.sw-error-group .sw-facts {
+  margin: 0;
+}
+
+.sw-error-group__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+
+.sw-error-group__status .sw-tag {
+  margin-left: 0;
+}
+
+.sw-error-group__outcome p {
+  margin: 0;
+}
+
+.sw-error-group__message {
+  margin: 0 0 0.75rem;
+  white-space: pre-wrap;
+}
+
+.sw-frames {
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius-lg);
+}
+
+.sw-frames ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sw-frames li + li,
+.sw-frames ol {
+  border-top: 1px solid var(--sw-line);
+}
+
+.sw-frame {
+  padding: 0.45rem 0.75rem;
+  font-family: var(--sw-mono);
+  font-size: var(--sw-text-sm);
+}
+
+.sw-frame--app {
+  box-shadow: inset 3px 0 0 var(--sw-accent);
+}
+
+.sw-frame__function {
+  margin: 0;
+  font-weight: 600;
+}
+
+.sw-frame__place {
+  margin: 0;
+  color: var(--sw-muted);
+}
+
+.sw-disclosure summary {
+  padding: 0.45rem 0.75rem;
+  color: var(--sw-muted);
+  cursor: pointer;
+}
+
+.sw-disclosure pre {
+  margin: 0;
+  padding: 0.45rem 0.75rem;
+  white-space: pre-wrap;
+}
+
+.sw-breakdowns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1.5rem;
+}
+
+.sw-breakdowns .sw-attrs {
+  margin: 0;
+}
+
+.sw-breakdowns td {
+  width: 6rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sw-error-group .sw-facts + .sw-attrs {
+  margin: 0.75rem 0 0;
 }

@@ -53,21 +53,23 @@ export function ErrorListPage({ search, orgId, navigate }: ErrorListPageProps) {
           navigate({ view: 'errors', search: next });
         }}
       />
-      <ErrorList key={`list:${searchKey}`} search={search} orgId={orgId} />
+      <ErrorList
+        key={`list:${searchKey}`}
+        search={search}
+        orgId={orgId}
+        navigate={navigate}
+      />
     </section>
   );
 }
 
-/** Props for {@link ErrorList}. */
-type ErrorListProps = Pick<ErrorListPageProps, 'search' | 'orgId'>;
-
 /**
  * Reads the groups that match a search and shows where that read is.
  *
- * @param props - The search and org.
+ * @param props - The search, org and navigator.
  * @returns The list, or its loading or failed state.
  */
-function ErrorList({ search, orgId }: ErrorListProps) {
+function ErrorList({ search, orgId, navigate }: ErrorListPageProps) {
   const { state, loadMore, replace } = useErrorGroups(orgId, search);
   switch (state.status) {
     case 'loading':
@@ -80,6 +82,7 @@ function ErrorList({ search, orgId }: ErrorListProps) {
           loaded={state}
           search={search}
           orgId={orgId}
+          navigate={navigate}
           loadMore={loadMore}
           onChanged={replace}
         />

@@ -105,6 +105,50 @@ describe('createErrorGroupsClient', () => {
     });
   });
 
+  it('reads one group with its latest event and breakdowns', async () => {
+    const { client, calls } = clientAnswering({
+      ...GROUP,
+      sample: {
+        timestamp: '2026-12-27T09:30:00Z',
+        trace_id: '',
+        span_id: '',
+        service: 'checkout',
+        environment: '',
+        release: '',
+        message: 'slow',
+        stacktrace: '',
+        event_id: '',
+        frames: [
+          {
+            module: 'm',
+            function: 'f',
+            filename: 'm.py',
+            lineno: null,
+            in_app: true,
+          },
+        ],
+        tags: { region: 'west' },
+      },
+      release_counts: {
+        values: [{ value: '1.0', count: 2, last_seen: GROUP.last_seen }],
+        other: 1,
+      },
+      environment_counts: { values: [], other: 0 },
+    });
+
+    const detail = await client.readGroup('org', GROUP_ID, signal);
+
+    expect(detail).toMatchObject({
+      groupId: GROUP_ID,
+      sample: { frames: [{ lineno: null, inApp: true }] },
+      releases: { values: [{ value: '1.0', count: 2 }], other: 1 },
+    });
+    expect(calls[0]).toMatchObject({
+      url: `https://api.example/v1/orgs/org/error-groups/${GROUP_ID}`,
+      method: 'GET',
+    });
+  });
+
   it('reads hourly counts', async () => {
     const hour = '2026-12-27T09:00:00Z';
     const { client, calls } = clientAnswering({

@@ -6,7 +6,12 @@
 
 import { vi } from 'vitest';
 import type { ErrorGroupsClient } from '../errors/client';
-import type { ErrorGroup, ErrorGroupPage } from '../errors/schemas';
+import type {
+  ErrorGroup,
+  ErrorGroupDetail,
+  ErrorGroupPage,
+  StackFrame,
+} from '../errors/schemas';
 
 /**
  * Builds an error group.
@@ -27,6 +32,63 @@ export function makeErrorGroup(
     lastSeen: '2026-12-27T09:30:00Z',
     services: ['checkout'],
     environments: ['production'],
+    ...overrides,
+  };
+}
+
+/**
+ * Builds an error group as its own page reads it.
+ *
+ * @param overrides - Fields to change.
+ * @param sample - Fields of the latest event to change.
+ * @returns The group.
+ */
+export function makeErrorDetail(
+  overrides: Partial<ErrorGroupDetail> = {},
+  sample: Partial<ErrorGroupDetail['sample']> = {}
+): ErrorGroupDetail {
+  return {
+    ...makeErrorGroup(),
+    sample: {
+      timestamp: '2026-12-27T09:30:00.125Z',
+      traceId: 'a'.repeat(32),
+      spanId: '2'.repeat(16),
+      service: 'checkout',
+      environment: 'production',
+      release: '1.4.2',
+      message: 'The bank did not answer.',
+      stacktrace: 'Traceback (most recent call last): raw text',
+      frames: [
+        makeFrame({ function: 'read', module: 'httpx', inApp: false }),
+        makeFrame({ function: 'send', module: 'httpx', inApp: false }),
+        makeFrame(),
+        makeFrame({ function: 'run', module: 'uvicorn', inApp: false }),
+      ],
+      tags: { region: 'us-west-2' },
+      ...sample,
+    },
+    releases: { values: [{ value: '1.4.2', count: 1200 }], other: 34 },
+    environmentCounts: {
+      values: [{ value: 'production', count: 1234 }],
+      other: 0,
+    },
+    ...overrides,
+  };
+}
+
+/**
+ * Builds a stack frame, by default one of the tenant's own.
+ *
+ * @param overrides - Fields to change.
+ * @returns The frame.
+ */
+export function makeFrame(overrides: Partial<StackFrame> = {}): StackFrame {
+  return {
+    module: 'payments.charge',
+    function: 'charge_card',
+    filename: 'payments/charge.py',
+    lineno: 42,
+    inApp: true,
     ...overrides,
   };
 }
@@ -72,6 +134,7 @@ export function makeErrorsClient(
 ): ErrorGroupsClient {
   return {
     listGroups: vi.fn(unstubbed),
+    readGroup: vi.fn(unstubbed),
     readHourly: vi.fn(unstubbed),
     setState: vi.fn(unstubbed),
     ...overrides,
