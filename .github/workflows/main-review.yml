@@ -1,0 +1,19 @@
+name: Main review
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited, auto_merge_enabled]
+
+permissions: {}
+
+concurrency:
+  group: main-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  main-review:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: WebbPulse/.github/.github/workflows/main-review.yml@86c610ea529af37cef750563604156625838bb31 # v3.179.0
