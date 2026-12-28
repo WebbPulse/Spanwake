@@ -116,5 +116,8 @@ resource "aws_cloudwatch_metric_alarm" "ses_reputation" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
 
+  alarm_actions = [module.alarms.sns_topic_arn]
+  ok_actions    = [module.alarms.sns_topic_arn]
+
   tags = { Name = "${local.prefix}-ses-${each.key}-rate" }
 }
