@@ -86,6 +86,19 @@ def e2e_openapi_document() -> dict[str, object]:
     return {"openapi": "3.1.0", "info": dict(document.get("info", {})), "paths": paths}
 
 
+@pytest.fixture
+def console_url(e2e_env: E2EEnvironment) -> str:
+    """Name the console under test.
+
+    Args:
+        e2e_env: The environment under test.
+
+    Returns:
+        The console's origin.
+    """
+    return e2e_env.web_base_url.rstrip("/")
+
+
 @pytest.fixture(scope="session")
 def openapi_document() -> Mapping[str, object]:
     """Return the deployed commit's OpenAPI document.

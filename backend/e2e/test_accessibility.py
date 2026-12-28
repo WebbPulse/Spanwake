@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from playwright.sync_api import Page, Request
-    from webbpulse.e2e import E2EEnvironment
 
 PHONE: Final = {"width": 390, "height": 844}
 DESKTOP: Final = {"width": 1280, "height": 800}
@@ -191,19 +190,6 @@ SCREENS: Final = (
     Screen("project-loading", PROJECT, "[aria-label='Loading project']", ApiStub("pending")),
     Screen("project-new-key", PROJECT, ".sw-button--danger", arrange=_mint_and_revoke),
 )
-
-
-@pytest.fixture
-def console_url(e2e_env: E2EEnvironment) -> str:
-    """Name the console under test.
-
-    Args:
-        e2e_env: The environment under test.
-
-    Returns:
-        The console's origin.
-    """
-    return e2e_env.web_base_url.rstrip("/")
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
