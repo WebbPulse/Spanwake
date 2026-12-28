@@ -9,6 +9,9 @@ Everything the meter keeps for an org is in its own partition, `QUERY_SCAN#<org_
 `PENDING#<query_id>` item per started query whose scan is not counted yet, one `QUERY#<query_id>`
 marker per counted query, and one `TOTAL#<YYYY-MM>` item per UTC month holding `bytes_scanned` and
 `queries`. Totals never expire.
+
+`QUERY_SCAN_ORGS` / `<org_id>` lists each org that may have uncounted queries, so a sweep finds
+them without scanning the table. It names the org's last started query and holds nothing else.
 """
 
 from __future__ import annotations
@@ -20,15 +23,16 @@ from typing import TYPE_CHECKING, Final
 
 from boto3.dynamodb.conditions import Attr, Key
 from pydantic import TypeAdapter
-from webbpulse.dynamodb import TransactionCanceled, retry_transaction, ttl_at
+from webbpulse.dynamodb import ConditionFailed, TransactionCanceled, retry_transaction, ttl_at
 
 from app.db import TTL_ATTRIBUTE
 from app.domains.query.compiler import QueryShape
-from app.domains.query.ports import OutstandingScan, QueryRecord
+from app.domains.query.ports import OutstandingPage, OutstandingScan, QueryRecord, WaitingTenant
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from boto3.dynamodb.conditions import ConditionBase
     from webbpulse.dynamodb import Repository
 
 KEPT_FOR: Final = timedelta(days=1)
@@ -51,6 +55,9 @@ _SHAPE: Final[TypeAdapter[QueryShape]] = TypeAdapter(QueryShape)
 
 _PENDING_PREFIX: Final = "PENDING#"
 """The sort key prefix of an org's uncounted queries."""
+
+_WAITING_PARTITION: Final = "QUERY_SCAN_ORGS"
+"""The partition listing the orgs that may have uncounted queries."""
 
 
 def _utcnow() -> datetime:
@@ -174,7 +181,10 @@ class DynamoScanMeter:
         self._clock = clock
 
     async def expect(self, record: QueryRecord) -> None:
-        """Note a started query in its org's partition until its scan is counted.
+        """Note a started query in its org's partition until its scan is counted, and list the org.
+
+        The query is written before the org is listed, so `clear` either sees the query or finds
+        the org listed anew.
 
         Args:
             record: The query and its owner.
@@ -187,19 +197,68 @@ class DynamoScanMeter:
             "started_at": now.isoformat(),
             TTL_ATTRIBUTE: ttl_at(now + PENDING_KEPT_FOR),
         }
+        waiting = {
+            **_waiting_key(record.tenant_id),
+            "last_query_id": record.query_id,
+            TTL_ATTRIBUTE: item[TTL_ATTRIBUTE],
+        }
         await asyncio.to_thread(self._repo.put, item)
+        await asyncio.to_thread(self._repo.put, waiting)
 
-    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+    async def waiting(self) -> tuple[WaitingTenant, ...]:
+        """List every org that may have uncounted queries.
+
+        Returns:
+            The orgs, in key order.
+        """
+        tenants: list[WaitingTenant] = []
+        start_key = None
+        while True:
+            page = await asyncio.to_thread(
+                self._repo.query, Key("PK").eq(_WAITING_PARTITION), limit=None, start_key=start_key
+            )
+            tenants.extend(
+                WaitingTenant(tenant_id=str(item["SK"]), last_query_id=str(item["last_query_id"]))
+                for item in page.items
+            )
+            start_key = page.last_evaluated_key
+            if start_key is None:
+                return tuple(tenants)
+
+    async def clear(self, tenant: WaitingTenant) -> bool:
+        """Stop listing an org once none of its queries is uncounted.
+
+        Args:
+            tenant: The org, as `waiting` listed it.
+
+        Returns:
+            False when a query is still uncounted, or the org started another one since it was listed.
+        """
+        condition = _pending_condition(tenant.tenant_id)
+        page = await asyncio.to_thread(self._repo.query, condition, limit=1, consistent=True)
+        if page.items:
+            return False
+        unchanged = Attr("last_query_id").eq(tenant.last_query_id)
+        try:
+            await asyncio.to_thread(self._repo.delete, _waiting_key(tenant.tenant_id), condition=unchanged)
+        except ConditionFailed:
+            return False
+        return True
+
+    async def outstanding(self, tenant_id: str, *, after: str | None = None) -> OutstandingPage:
         """List a batch of an org's uncounted queries, reading only that org's partition.
 
         Args:
             tenant_id: The org.
+            after: The query id the previous batch ended on, or None for the first batch.
 
         Returns:
             The queries of the batch that started at least `OUTSTANDING_AFTER` ago.
         """
-        condition = Key("PK").eq(_scan_partition(tenant_id)) & Key("SK").begins_with(_PENDING_PREFIX)
-        page = await asyncio.to_thread(self._repo.query, condition, limit=OUTSTANDING_BATCH)
+        start_key = None if after is None else _scan_pending_key(tenant_id, after)
+        page = await asyncio.to_thread(
+            self._repo.query, _pending_condition(tenant_id), limit=OUTSTANDING_BATCH, start_key=start_key
+        )
         latest = self._clock() - OUTSTANDING_AFTER
         scans = (
             OutstandingScan(
@@ -210,7 +269,11 @@ class DynamoScanMeter:
             )
             for item in page.items
         )
-        return tuple(scan for scan in scans if scan.started_at <= latest)
+        last = page.last_evaluated_key
+        return OutstandingPage(
+            scans=tuple(scan for scan in scans if scan.started_at <= latest),
+            after=None if last is None else str(last["SK"]).removeprefix(_PENDING_PREFIX),
+        )
 
     async def forget(self, *, tenant_id: str, query_id: str) -> None:
         """Drop an uncounted query the engine can no longer report on.
@@ -311,6 +374,30 @@ def _scan_pending_key(tenant_id: str, query_id: str) -> dict[str, str]:
         The primary key.
     """
     return {"PK": _scan_partition(tenant_id), "SK": f"{_PENDING_PREFIX}{query_id}"}
+
+
+def _pending_condition(tenant_id: str) -> ConditionBase:
+    """Build the key condition matching an org's uncounted queries and nothing else.
+
+    Args:
+        tenant_id: The org.
+
+    Returns:
+        The condition.
+    """
+    return Key("PK").eq(_scan_partition(tenant_id)) & Key("SK").begins_with(_PENDING_PREFIX)
+
+
+def _waiting_key(tenant_id: str) -> dict[str, str]:
+    """Build the key an org is listed under while it may have uncounted queries.
+
+    Args:
+        tenant_id: The org.
+
+    Returns:
+        The primary key.
+    """
+    return {"PK": _WAITING_PARTITION, "SK": tenant_id}
 
 
 def _scan_total_key(tenant_id: str, month: datetime) -> dict[str, str]:

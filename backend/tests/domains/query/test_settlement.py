@@ -13,9 +13,15 @@ from app.domains.query import settlement
 from app.domains.query.compiler import Caller, PartitionWindow
 from app.domains.query.filters import TraceRequest
 from app.domains.query.memory import InMemoryQueryRegistry, UnconfiguredQueryEngine
-from app.domains.query.ports import EngineUnavailableError, QueryRecord, QueryStatus, UnknownExecutionError
+from app.domains.query.ports import (
+    EngineUnavailableError,
+    QueryRecord,
+    QueryStatus,
+    UnknownExecutionError,
+    WaitingTenant,
+)
 from app.domains.query.router import QueryContext, start_trace_lookup
-from app.domains.query.settlement import settle_scans
+from app.domains.query.settlement import SETTLE_COUNT, SETTLE_PAGES, SweepSummary, settle_scans, sweep_scans
 from app.domains.query.store import OUTSTANDING_BATCH, DynamoScanMeter
 from app.settings import get_settings
 
@@ -269,8 +275,8 @@ async def test_a_query_the_engine_forgot_is_dropped(table: Table) -> None:
     assert await scan_meter().total("org-a", NOW) == 0
 
 
-async def test_a_backlog_is_settled_a_batch_at_a_time(table: Table) -> None:
-    """One settlement polls a bounded batch, and repeated ones drain the rest."""
+async def test_a_backlog_is_settled_a_bounded_amount_at_a_time(table: Table) -> None:
+    """One settlement stops once it has settled enough, and repeated ones drain the rest."""
     count = OUTSTANDING_BATCH + 2
     names = [f"q{number:02}" for number in range(count)]
     engine = FakeEngine({f"exec-{name}": QueryStatus(state="succeeded", bytes_scanned=1) for name in names})
@@ -278,11 +284,182 @@ async def test_a_backlog_is_settled_a_batch_at_a_time(table: Table) -> None:
         await expect(name)
 
     await settle_scans("org-a", engine=engine, meter=scan_meter())
-    assert len(engine.polled) == OUTSTANDING_BATCH
+    assert len(engine.polled) == SETTLE_COUNT
 
     await settle_scans("org-a", engine=engine, meter=scan_meter())
     assert await scan_meter().total("org-a", NOW) == count
     assert pending_keys(table) == set()
+
+
+async def test_running_queries_do_not_hold_back_a_finished_one(table: Table) -> None:
+    """A whole batch of queries still running is read past, and the finished one behind it is counted."""
+    running = [f"q{number:02}" for number in range(OUTSTANDING_BATCH + 1)]
+    engine = FakeEngine({f"exec-{name}": QueryStatus(state="running") for name in running})
+    engine.outcomes["exec-z"] = QueryStatus(state="succeeded", bytes_scanned=33)
+    for name in [*running, "z"]:
+        await expect(name)
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert await scan_meter().total("org-a", NOW) == 33
+    assert pending_keys(table) == {("QUERY_SCAN#org-a", f"PENDING#{name}") for name in running}
+
+
+async def test_a_request_polls_a_bounded_number_of_running_queries(table: Table) -> None:
+    """However many queries are running, one request reads only a few batches of them."""
+    _ = table
+    limit = OUTSTANDING_BATCH * SETTLE_PAGES
+    names = [f"q{number:02}" for number in range(limit + 5)]
+    engine = FakeEngine({f"exec-{name}": QueryStatus(state="running") for name in names})
+    for name in names:
+        await expect(name)
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert len(engine.polled) == limit
+
+
+async def sweep(engine: FakeEngine, *, has_time: Callable[[], bool] = lambda: True) -> SweepSummary:
+    """Run one scheduled sweep at `LATER`.
+
+    Args:
+        engine: The engine to poll.
+        has_time: Whether another org may be started.
+
+    Returns:
+        The sweep's summary.
+    """
+    return await sweep_scans(engine=engine, meter=scan_meter(), has_time=has_time)
+
+
+async def test_a_sweep_counts_every_orgs_last_query_for_that_org(table: Table) -> None:
+    """With no further query started, each org is credited its own scans once and nothing is left."""
+    engine = FakeEngine(
+        {
+            "exec-q1": QueryStatus(state="succeeded", bytes_scanned=100),
+            "exec-q2": QueryStatus(state="succeeded", bytes_scanned=7),
+        }
+    )
+    await expect("q1", tenant_id="org-a")
+    await expect("q2", tenant_id="org-b")
+
+    first = await sweep(engine)
+    second = await sweep(engine)
+
+    assert first == SweepSummary(orgs=2, settled=2, cleared=2, failed=0, deferred=0)
+    assert second == SweepSummary(orgs=0, settled=0, cleared=0, failed=0, deferred=0)
+    assert await scan_meter().total("org-a", NOW) == 100
+    assert await scan_meter().total("org-b", NOW) == 7
+    assert pending_keys(table) == set()
+    assert await scan_meter().waiting() == ()
+
+
+async def test_a_sweep_reads_an_orgs_whole_backlog(table: Table) -> None:
+    """A sweep passes more running queries than a request would, and settles all the finished ones."""
+    running = [f"q{number:02}" for number in range(OUTSTANDING_BATCH * SETTLE_PAGES + 1)]
+    finished = [f"z{number:02}" for number in range(SETTLE_COUNT + 1)]
+    engine = FakeEngine({f"exec-{name}": QueryStatus(state="running") for name in running})
+    engine.outcomes |= {f"exec-{name}": QueryStatus(state="succeeded", bytes_scanned=1) for name in finished}
+    for name in [*running, *finished]:
+        await expect(name)
+
+    summary = await sweep(engine)
+
+    assert summary == SweepSummary(orgs=1, settled=len(finished), cleared=0, failed=0, deferred=0)
+    assert await scan_meter().total("org-a", NOW) == len(finished)
+    assert len(pending_keys(table)) == len(running)
+
+
+@pytest.mark.parametrize("winner", ["status read", "settlement", "sweep"])
+async def test_a_query_counted_during_a_sweep_is_not_counted_twice(table: Table, winner: str) -> None:
+    """A status read, a request or another sweep that lands mid-sweep leaves one count in all."""
+    finished = QueryStatus(state="succeeded", bytes_scanned=64)
+
+    async def overtake() -> None:
+        """Count the query from another instance."""
+        if winner == "status read":
+            await scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64)
+        elif winner == "settlement":
+            await settle_scans("org-a", engine=FakeEngine({"exec-q1": finished}), meter=scan_meter())
+        else:
+            await sweep(FakeEngine({"exec-q1": finished}))
+
+    await expect("q1")
+
+    await sweep(OvertakenEngine({"exec-q1": finished}, overtake))
+
+    assert await scan_meter().total("org-a", NOW) + await scan_meter().total("org-a", LATER) == 64
+    assert pending_keys(table) == set()
+
+
+async def test_a_sweep_returns_to_an_org_with_a_running_query(table: Table) -> None:
+    """An org stays listed while its query runs, and a later sweep counts it."""
+    _ = table
+    engine = FakeEngine({"exec-q1": QueryStatus(state="running")})
+    await expect("q1")
+
+    assert (await sweep(engine)).cleared == 0
+
+    engine.outcomes["exec-q1"] = QueryStatus(state="succeeded", bytes_scanned=9)
+    assert (await sweep(engine)).cleared == 1
+    assert await scan_meter().total("org-a", NOW) == 9
+
+
+async def test_an_org_that_started_another_query_stays_listed(table: Table) -> None:
+    """Clearing an org listed before its latest query fails, even once nothing is pending."""
+    _ = table
+    await expect("q1")
+    [seen] = await scan_meter().waiting()
+    await expect("q2")
+    for query_id in ("q1", "q2"):
+        await scan_meter().forget(tenant_id="org-a", query_id=query_id)
+
+    assert not await scan_meter().clear(seen)
+    assert await scan_meter().waiting() == (WaitingTenant(tenant_id="org-a", last_query_id="q2"),)
+
+
+async def test_a_sweep_out_of_time_leaves_the_rest(table: Table) -> None:
+    """Orgs not reached in time are reported and stay listed for the next sweep."""
+    _ = table
+    await expect("q1", tenant_id="org-a")
+    await expect("q2", tenant_id="org-b")
+    engine = FakeEngine({})
+
+    summary = await sweep(engine, has_time=lambda: False)
+
+    assert summary == SweepSummary(orgs=2, settled=0, cleared=0, failed=0, deferred=2)
+    assert engine.polled == []
+    assert len(await scan_meter().waiting()) == 2
+
+
+async def test_one_slow_org_does_not_stop_a_sweep(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org that outlasts its time limit is reported failed, and the other is still counted."""
+    monkeypatch.setattr(settlement, "SWEEP_ORG_SECONDS", 1)
+
+    class OneSlowEngine(FakeEngine):
+        """An engine that never answers for one execution."""
+
+        async def poll(self, execution_id: str) -> QueryStatus:
+            """Hang for `exec-q1` and answer the rest.
+
+            Args:
+                execution_id: The execution id.
+
+            Returns:
+                Its status.
+            """
+            if execution_id == "exec-q1":
+                await asyncio.sleep(30)
+            return await super().poll(execution_id)
+
+    await expect("q1", tenant_id="org-a")
+    await expect("q2", tenant_id="org-b")
+
+    summary = await sweep(OneSlowEngine({"exec-q2": QueryStatus(state="succeeded", bytes_scanned=7)}))
+
+    assert (summary.failed, summary.cleared) == (1, 1)
+    assert await scan_meter().total("org-b", NOW) == 7
+    assert pending_keys(table) == {("QUERY_SCAN#org-a", "PENDING#q1")}
 
 
 async def test_a_slow_engine_does_not_hold_the_request(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,9 +477,10 @@ async def test_an_expected_query_expires_when_the_engine_stops_reporting_it(tabl
     """An uncounted query is kept for the 45 days Athena reports on it, then expires."""
     await expect("q1")
 
-    [item] = table.scan()["Items"]
+    items = table.scan()["Items"]
 
-    assert item[TTL_ATTRIBUTE] == int((NOW + timedelta(days=45)).timestamp())
+    assert {str(item["PK"]) for item in items} == {"QUERY_SCAN#org-a", "QUERY_SCAN_ORGS"}
+    assert {str(item[TTL_ATTRIBUTE]) for item in items} == {str(int((NOW + timedelta(days=45)).timestamp()))}
 
 
 async def test_starting_a_query_settles_the_orgs_earlier_unread_one(table: Table) -> None:

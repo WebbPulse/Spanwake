@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from app.domains.query.ports import EngineUnavailableError, OutstandingScan, UnknownExecutionError
+from app.domains.query.ports import EngineUnavailableError, OutstandingPage, OutstandingScan, UnknownExecutionError
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery, Dialect, QueryShape
@@ -79,16 +79,18 @@ class InMemoryScanMeter:
             started_at=datetime.now(UTC),
         )
 
-    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+    async def outstanding(self, tenant_id: str, *, after: str | None = None) -> OutstandingPage:
         """List every scan of one tenant not recorded yet, however recently it started.
 
         Args:
             tenant_id: The tenant.
+            after: Unused; one page holds every scan.
 
         Returns:
-            The scans.
+            The only page.
         """
-        return tuple(scan for (owner, _), scan in self.pending.items() if owner == tenant_id)
+        _ = after
+        return OutstandingPage(scans=tuple(scan for (owner, _), scan in self.pending.items() if owner == tenant_id))
 
     async def forget(self, *, tenant_id: str, query_id: str) -> None:
         """Stop expecting a scan.
