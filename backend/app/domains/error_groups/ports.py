@@ -4,12 +4,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
+from app.domains.error_groups.models import NO_FILTERS
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from webbpulse.listing import ListTotal
     from webbpulse.pagination import PageResult
 
-    from app.domains.error_groups.models import ErrorGroup, GroupState, GroupUpdate, HourlyCount
+    from app.domains.error_groups.models import (
+        ErrorGroup,
+        GroupFilters,
+        GroupSort,
+        GroupState,
+        GroupUpdate,
+        HourlyCount,
+        SortOrder,
+    )
 
 
 class ErrorGroupStore(Protocol):
@@ -35,26 +46,40 @@ class ErrorGroupStore(Protocol):
         """
         ...
 
-    async def list(
+    async def list(  # noqa: PLR0913
         self,
         org_id: str,
         *,
-        project_id: str | None = None,
-        state: GroupState | None = None,
+        filters: GroupFilters = NO_FILTERS,
+        sort: GroupSort = "last_seen",
+        order: SortOrder = "desc",
         cursor: str | None = None,
         limit: int,
     ) -> PageResult[ErrorGroup, str]:
-        """Read one page of an org's groups.
+        """Read one page of an org's groups, sorted and filtered.
 
         Args:
             org_id: The org.
-            project_id: Only this project's groups, or None for every project.
-            state: Only groups in this state, or None for every state.
+            filters: Which groups the list holds.
+            sort: What the list is ordered by.
+            order: Which end of the order comes first.
             cursor: The `next_cursor` of the page before, or None for the first page.
-            limit: The most groups the page reads before filtering.
+            limit: The most groups the page holds.
 
         Returns:
             The page and the cursor for the next, None at the end.
+        """
+        ...
+
+    async def count(self, org_id: str, *, filters: GroupFilters = NO_FILTERS) -> ListTotal:
+        """Count the groups a list with these filters holds.
+
+        Args:
+            org_id: The org.
+            filters: Which groups the list holds.
+
+        Returns:
+            The count, flagged when it is only a lower bound.
         """
         ...
 

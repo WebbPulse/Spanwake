@@ -131,6 +131,46 @@ def test_listing_filters_by_state(client: TestClient, group_id: str) -> None:
     assert client.get(BASE, params={"state": "unresolved"}).json()["items"][0]["group_id"] == group_id
 
 
+def test_listing_sorts_filters_and_totals(
+    client: TestClient, group_id: str, group_store: DynamoErrorGroupStore
+) -> None:
+    """The query parameters reach the store, and only the first page carries the total."""
+    rows = [exception_log("ValueError", "", "")] * 3
+    asyncio.run(group_store.record(aggregate(log_occurrences(rows))))
+    params = {"sort": "event_count", "service": "checkout", "environment": "production", "limit": 1}
+    first = client.get(BASE, params=params).json()
+    assert first["items"][0]["exception_type"] == "ValueError"
+    assert first["items"][0]["services"] == ["checkout"]
+    assert first["items"][0]["environments"] == ["production"]
+    assert (first["total"], first["total_is_lower_bound"]) == (2, False)
+    second = client.get(BASE, params={**params, "cursor": first["next_cursor"]}).json()
+    assert [group["group_id"] for group in second["items"]] == [group_id]
+    assert (second["next_cursor"], second["total"]) == (None, None)
+    assert client.get(BASE, params={**params, "order": "asc"}).json()["items"][0]["group_id"] == group_id
+    assert client.get(BASE, params={"include_total": False}).json()["total"] is None
+    assert client.get(BASE, params={"service": "absent"}).json()["total"] == 0
+
+
+def test_a_cursor_from_another_list_is_refused(client: TestClient, group_store: DynamoErrorGroupStore) -> None:
+    """A cursor sent with another sort, filter or org answers 400."""
+    rows = [exception_log(name, "", "") for name in ("KeyError", "ValueError")]
+    rows += [exception_log(name, "", "", tenant_id=OTHER_ORG_ID) for name in ("KeyError", "ValueError")]
+    asyncio.run(group_store.record(aggregate(log_occurrences(rows))))
+    cursor = client.get(BASE, params={"limit": 1}).json()["next_cursor"]
+    assert client.get(BASE, params={"limit": 1, "cursor": cursor}).json()["items"]
+    assert client.get(BASE, params={"cursor": cursor, "sort": "event_count"}).status_code == 400
+    assert client.get(BASE, params={"cursor": cursor, "service": "checkout"}).status_code == 400
+    foreign = asyncio.run(group_store.list(OTHER_ORG_ID, limit=1)).next_cursor
+    assert foreign is not None
+    assert client.get(BASE, params={"cursor": foreign}).status_code == 400
+
+
+@pytest.mark.parametrize("params", [{"sort": "title"}, {"order": "up"}, {"service": ""}, {"environment": "x" * 129}])
+def test_an_invalid_list_parameter_is_refused(client: TestClient, params: dict[str, str]) -> None:
+    """An unknown order or an unusable filter answers 422."""
+    assert client.get(BASE, params=params).status_code == 422
+
+
 def test_a_bad_cursor_is_refused(client: TestClient) -> None:
     """A cursor the list did not issue answers 400."""
     assert client.get(BASE, params={"cursor": "not-a-cursor"}).status_code == 400
