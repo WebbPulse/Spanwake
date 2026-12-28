@@ -56,6 +56,7 @@ export function LogDetail({ entry, navigate }: LogDetailProps) {
                   traceId: entry.traceId,
                   spanId: entry.spanId === '' ? null : entry.spanId,
                   aroundMs: nanosToMillis(entry.timestampUnixNano),
+                  from: null,
                 }}
               >
                 Open trace {entry.traceId}

@@ -19,6 +19,8 @@ export interface FacetPickerProps {
   readonly noun: string;
   /** The values to pick from. */
   readonly options: FacetOptions;
+  /** The service the values are narrowed to, or null for the whole org. */
+  readonly within?: string | null;
   /** The org the values belong to. */
   readonly orgId: string;
   /** Pushes a route onto the history. */
@@ -44,9 +46,14 @@ interface Hint {
  *
  * @param noun - One value's noun.
  * @param options - Where reading the values is.
+ * @param within - The service the values are narrowed to, or null.
  * @returns The hint, or null when the full list is on offer.
  */
-function facetHint(noun: string, options: FacetOptions): Hint | null {
+function facetHint(
+  noun: string,
+  options: FacetOptions,
+  within: string | null
+): Hint | null {
   switch (options.status) {
     case 'loading':
       return { text: `Loading ${noun}s…`, error: false, projectsLink: null };
@@ -57,6 +64,13 @@ function facetHint(noun: string, options: FacetOptions): Hint | null {
         projectsLink: null,
       };
     case 'ready':
+      if (options.values.length === 0 && within !== null) {
+        return {
+          text: `No ${noun}s have been seen in ${within}.`,
+          error: false,
+          projectsLink: null,
+        };
+      }
       if (options.values.length === 0) {
         return {
           text: `No ${noun}s have sent telemetry yet.`,
@@ -80,7 +94,7 @@ function facetHint(noun: string, options: FacetOptions): Hint | null {
  *
  * @param value - The picked value.
  * @param options - Where reading the values is.
- * @returns Whether the org's telemetry never carried the value.
+ * @returns Whether the telemetry the options cover never carried the value.
  */
 function isUnknown(value: string, options: FacetOptions): boolean {
   return (
@@ -102,6 +116,7 @@ export function FacetPicker({
   label,
   noun,
   options,
+  within = null,
   orgId,
   navigate,
   selected,
@@ -109,7 +124,7 @@ export function FacetPicker({
 }: FacetPickerProps) {
   const hintId = useId();
   const listed = options.status === 'ready' ? options.values : [];
-  const hint = facetHint(noun, options);
+  const hint = facetHint(noun, options, within);
   const full = selected.length >= MAX_FILTER_VALUES;
   const prompt = `Add ${noun}…`;
   return (
@@ -124,7 +139,7 @@ export function FacetPicker({
                 className="sw-chip sw-chip--on"
                 aria-label={
                   isUnknown(value, options)
-                    ? `Remove ${noun} ${value}, not seen in this org`
+                    ? `Remove ${noun} ${value}, not seen in ${within ?? 'this org'}`
                     : `Remove ${noun} ${value}`
                 }
                 onClick={() => {

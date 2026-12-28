@@ -27,7 +27,17 @@ TRACE_ID: Final = "a" * 32
 FAILED_SPAN_ID: Final = "2" * 16
 MINUTE_NS: Final = 60 * 10**9
 SEVERITIES: Final = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL")
-SHAPES: Final[dict[str, str]] = {"logs": "log_search", "histograms": "histogram", "traces": "trace"}
+SHAPES: Final[dict[str, str]] = {
+    "logs": "log_search",
+    "histograms": "histogram",
+    "traces": "trace",
+    "trace-search": "trace_search",
+}
+CATALOG: Final[dict[str, tuple[str, ...]]] = {
+    "service": ("checkout", "search"),
+    "environment": ("production",),
+    "operation": ("GET /find", "POST /pay"),
+}
 
 
 @dataclass
@@ -59,7 +69,8 @@ class ApiStub:
             route: The intercepted request.
         """
         method = route.request.method
-        path = httpx.URL(route.request.url).path
+        url = httpx.URL(route.request.url)
+        path = url.path
         parts = path.strip("/").split("/")
         if parts[0] == "api":
             self._answer_identity(route, path)
@@ -71,6 +82,8 @@ class ApiStub:
             route.fulfill(status=204)
         elif parts[3:4] == ["query"]:
             route.fulfill(json=self._query(method, parts[4:]))
+        elif parts[3:4] == ["catalog"]:
+            route.fulfill(json=self._catalog(url.params["kind"]))
         elif path == "/v1/orgs":
             route.fulfill(status=201, json=_org(ORG_ID, "Acme"))
         else:
@@ -117,13 +130,28 @@ class ApiStub:
         name = parts[0]
         shape = SHAPES[name]
         if parts[-1] == "results":
-            items = {"logs": _logs, "histograms": _buckets, "traces": _spans}[name]()
+            items = {"logs": _logs, "histograms": _buckets, "traces": _spans, "trace-search": _traces}[name]()
             return {"shape": shape, "items": items if self.data == "full" else [], "next_page_token": None}
         accepted: dict[str, Json] = {"query_id": name, "shape": shape, "state": "queued"}
         if method == "POST":
             return accepted
         state = "running" if self.data == "pending" else "succeeded"
         return accepted | {"state": state, "bytes_scanned": 0, "error": None}
+
+    def _catalog(self, kind: str) -> Json:
+        """Answer a catalog request.
+
+        Args:
+            kind: What the request lists.
+
+        Returns:
+            The response body.
+        """
+        items: list[Json] = [
+            {"kind": kind, "value": value, "service": None, "last_seen": "2026-12-26T12:00:00Z"}
+            for value in CATALOG[kind]
+        ]
+        return {"items": items if self.data == "full" else [], "next_cursor": None}
 
     def _projects(self, method: str, parts: list[str]) -> Json:
         """Answer a projects or ingest key request.
@@ -247,6 +275,42 @@ def _spans() -> list[Json]:
             "links": [{"trace_id": "b" * 32, "span_id": "4" * 16}],
         },
         _span("3" * 16, "9" * 16, "write receipt", "ok"),
+    ]
+
+
+def _trace(trace_id: str, service: str, operation: str, duration_ns: int, error_count: int) -> Json:
+    """Build one trace search result.
+
+    Args:
+        trace_id: Its id.
+        service: Its root span's service.
+        operation: Its root span's name.
+        duration_ns: How long its root span ran.
+        error_count: How many of its spans failed.
+
+    Returns:
+        The trace as the API sends it.
+    """
+    return {
+        "trace_id": trace_id,
+        "root_service": service,
+        "root_operation": operation,
+        "start_unix_nano": (time.time_ns() // MINUTE_NS - 5) * MINUTE_NS,
+        "duration_ns": duration_ns,
+        "span_count": 3,
+        "error_count": error_count,
+    }
+
+
+def _traces() -> list[Json]:
+    """Build a fast trace and the slower, failed one that `_spans` describes.
+
+    Returns:
+        The traces.
+    """
+    return [
+        _trace("b" * 32, "search", "GET /find", 30_000_000, 0),
+        _trace(TRACE_ID, "checkout", "POST /pay", 120_000_000, 1),
     ]
 
 

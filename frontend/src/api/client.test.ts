@@ -78,6 +78,79 @@ describe('createQueryClient', () => {
     expect(sleep).toHaveBeenCalledTimes(1);
   });
 
+  it('starts a trace search and reads its traces', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      [202, { query_id: QUERY_ID, shape: 'trace_search', state: 'queued' }],
+      [
+        200,
+        {
+          shape: 'trace_search',
+          items: [
+            {
+              trace_id: 'a'.repeat(32),
+              root_service: 'checkout',
+              root_operation: 'GET /cart',
+              start_unix_nano: 1000,
+              duration_ns: 200,
+              span_count: 3,
+              error_count: 1,
+            },
+          ],
+          next_page_token: 'p2',
+        },
+      ],
+    ]);
+    const client = createQueryClient('org/1', {
+      baseUrl: 'https://api.example',
+      getAccessToken: () => Promise.resolve('tok'),
+      fetch: fetchImpl,
+    });
+    const body = {
+      time_range: {
+        start: '2026-12-26T00:00:00.000Z',
+        end: '2026-12-26T01:00:00.000Z',
+      },
+      filter: {
+        services: ['checkout'],
+        environments: [],
+        operations: [],
+        min_duration_ns: null,
+        max_duration_ns: null,
+        error: true as const,
+      },
+      sort: 'slowest' as const,
+      limit: 1000,
+    };
+
+    const started = await client.startTraceSearch(body, signal);
+    const page = await client.readTraceSearchPage(
+      started.queryId,
+      null,
+      100,
+      signal
+    );
+
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://api.example/v1/orgs/org%2F1/query/trace-search',
+      body,
+    });
+    expect(page).toEqual({
+      items: [
+        {
+          traceId: 'a'.repeat(32),
+          rootService: 'checkout',
+          rootOperation: 'GET /cart',
+          startUnixNano: 1000,
+          durationNs: 200,
+          spanCount: 3,
+          errorCount: 1,
+        },
+      ],
+      nextPageToken: 'p2',
+    });
+  });
+
   it('reads result pages with the page token and size', async () => {
     const { fetchImpl, calls } = scriptedFetch([
       [200, { shape: 'log_search', items: [], next_page_token: null }],

@@ -11,6 +11,7 @@ import type {
   QueryAccepted,
   QueryStatus,
   SpanEntry,
+  TraceSummary,
 } from '../api/schemas';
 
 /**
@@ -70,6 +71,27 @@ export function makeSpan(overrides: Partial<SpanEntry> = {}): SpanEntry {
 }
 
 /**
+ * Builds a trace search result.
+ *
+ * @param overrides - Fields to change from the defaults.
+ * @returns The trace summary.
+ */
+export function makeTraceSummary(
+  overrides: Partial<TraceSummary> = {}
+): TraceSummary {
+  return {
+    traceId: 'a'.repeat(32),
+    rootService: 'checkout',
+    rootOperation: 'GET /cart',
+    startUnixNano: BASE_NANO,
+    durationNs: 1_000_000,
+    spanCount: 3,
+    errorCount: 0,
+    ...overrides,
+  };
+}
+
+/**
  * Builds an accepted query.
  *
  * @param queryId - The id.
@@ -115,11 +137,13 @@ export function makeClient(overrides: Partial<QueryClient> = {}): QueryClient {
     startLogSearch: vi.fn(unstubbed),
     startHistogram: vi.fn(unstubbed),
     startTrace: vi.fn(unstubbed),
+    startTraceSearch: vi.fn(unstubbed),
     waitForQuery: vi.fn((queryId: string) =>
       Promise.resolve(succeeded(queryId))
     ),
     readLogPage: vi.fn(unstubbed),
     readTracePage: vi.fn(unstubbed),
+    readTraceSearchPage: vi.fn(unstubbed),
     readHistogramPage: vi.fn(unstubbed),
     ...overrides,
   };
