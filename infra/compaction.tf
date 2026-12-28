@@ -177,6 +177,6 @@ resource "aws_iam_role_policy" "github_actions_compaction_deploy" {
 }
 
 output "compaction_function_name" {
-  description = "The compaction function, which the backend deploy publishes the API zip to and moves its live alias."
+  description = "The compaction function, which the backend deploy publishes the spanwake-compaction zip to and moves its live alias."
   value       = module.compaction.function_name
 }

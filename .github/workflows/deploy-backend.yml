@@ -31,7 +31,7 @@ jobs:
       configured: ${{ steps.values.outputs.configured }}
       environment: ${{ steps.values.outputs.environment }}
       api-function: ${{ steps.values.outputs.api-function }}
-      deploy-targets: ${{ steps.values.outputs.deploy-targets }}
+      compaction-function: ${{ steps.values.outputs.compaction-function }}
     steps:
       - name: Skip the deploy until AWS_DEPLOY_ROLE_ARN is set
         id: values
@@ -42,11 +42,10 @@ jobs:
           set -euo pipefail
           FUNCTION="spanwake-${ENVIRONMENT}-api"
           COMPACTION="spanwake-${ENVIRONMENT}-compaction"
-          DEPLOY_TARGETS=$(jq -cn --arg fn "$FUNCTION" --arg compaction "$COMPACTION" '{($fn): ["live"], ($compaction): ["live"]}')
           {
             echo "environment=${ENVIRONMENT}"
             echo "api-function=${FUNCTION}"
-            echo "deploy-targets=${DEPLOY_TARGETS}"
+            echo "compaction-function=${COMPACTION}"
           } >> "$GITHUB_OUTPUT"
           if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
             echo "::notice::AWS_DEPLOY_ROLE_ARN is not set on the ${ENVIRONMENT} Environment yet, so nothing is deployed."
@@ -76,9 +75,27 @@ jobs:
         backend/app
         backend/run.sh
       handler: run.sh
-      import-targets: app.lambda_api app.compaction_lambda
+      import-targets: app.lambda_api app.main
       lockfile: backend/uv.lock
+      max-unzipped-mb: 150
       seed-bootstrap-key: lambda/spanwake-api/bootstrap.zip
+      aws-region: us-west-2
+
+  compaction-zip:
+    needs: deploy-target
+    if: needs.deploy-target.outputs.configured == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/python-lambda-zip.yml@v3
+    with:
+      environment: ${{ needs.deploy-target.outputs.environment }}
+      artifact-name: spanwake-compaction
+      source-paths: backend/app
+      handler: app.compaction_lambda.handler
+      lockfile: backend/uv.lock
+      uv-export-args: --only-group=compaction
+      max-unzipped-mb: 150
       aws-region: us-west-2
 
   lambda-api-deploy:
@@ -94,8 +111,25 @@ jobs:
       s3-key: ${{ needs.zip.outputs.s3-key }}
       s3-object-version: ${{ needs.zip.outputs.s3-object-version }}
       source-code-hash: ${{ needs.zip.outputs.source-code-hash }}
-      deploy-targets: ${{ needs.deploy-target.outputs.deploy-targets }}
+      deploy-targets: '{"${{ needs.deploy-target.outputs.api-function }}": ["live"]}'
       smoke-invoke-function: ${{ needs.deploy-target.outputs.api-function }}
       smoke-invoke-path: /health
+      allow-unprovisioned: true
+      aws-region: us-west-2
+
+  compaction-deploy:
+    needs: [deploy-target, compaction-zip]
+    if: needs.compaction-zip.outputs.skipped != 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/lambda-api-deploy.yml@v3
+    with:
+      environment: ${{ needs.deploy-target.outputs.environment }}
+      s3-bucket: ${{ needs.compaction-zip.outputs.s3-bucket }}
+      s3-key: ${{ needs.compaction-zip.outputs.s3-key }}
+      s3-object-version: ${{ needs.compaction-zip.outputs.s3-object-version }}
+      source-code-hash: ${{ needs.compaction-zip.outputs.source-code-hash }}
+      deploy-targets: '{"${{ needs.deploy-target.outputs.compaction-function }}": ["live"]}'
       allow-unprovisioned: true
       aws-region: us-west-2
