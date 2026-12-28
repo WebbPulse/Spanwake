@@ -1,9 +1,13 @@
-"""The DynamoDB query registry and Athena page cursors, on the single main table.
+"""The DynamoDB query registry, Athena page cursors and scan meter, on the single main table.
 
 A started query is `QUERY#<query_id>` / `QUERY`, holding its owner, so any Lambda instance can
 answer for a query another one started. A results page's successor is
 `QUERY_CURSOR#<execution_id>` / `<token>`, holding the engine's own token, which never reaches
 the client. Both expire with the query's stored results.
+
+Everything the meter keeps for an org is in its own partition, `QUERY_SCAN#<org_id>`: one
+`QUERY#<query_id>` marker per counted query, and one `TOTAL#<YYYY-MM>` item per UTC month
+holding `bytes_scanned` and `queries`. Totals never expire.
 """
 
 from __future__ import annotations
@@ -13,8 +17,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
+from boto3.dynamodb.conditions import Attr
 from pydantic import TypeAdapter
-from webbpulse.dynamodb import ttl_at
+from webbpulse.dynamodb import TransactionCanceled, retry_transaction, ttl_at
 
 from app.db import TTL_ATTRIBUTE
 from app.domains.query.compiler import QueryShape
@@ -27,6 +32,9 @@ if TYPE_CHECKING:
 
 KEPT_FOR: Final = timedelta(days=1)
 """How long a query can be polled and paged: as long as the workgroup's results are kept."""
+
+SCAN_MARKER_KEPT_FOR: Final = timedelta(days=60)
+"""How long a counted query is remembered: past the 45 days Athena can still report on it."""
 
 _SHAPE: Final[TypeAdapter[QueryShape]] = TypeAdapter(QueryShape)
 """Reads a stored query shape."""
@@ -137,3 +145,96 @@ class DynamoPageCursors:
         key = {"PK": f"QUERY_CURSOR#{execution_id}", "SK": token}
         item = await asyncio.to_thread(self._repo.get, key, consistent=True)
         return None if item is None else str(item["engine_token"])
+
+
+class DynamoScanMeter:
+    """Adds each query's scanned bytes to its org's monthly total once, in DynamoDB."""
+
+    def __init__(self, repo: Repository, *, clock: Callable[[], datetime] = _utcnow) -> None:
+        """Bind the table.
+
+        Args:
+            repo: The repository over the main table.
+            clock: The current UTC time; tests pass their own.
+        """
+        self._repo = repo
+        self._clock = clock
+
+    async def record(self, *, tenant_id: str, query_id: str, shape: QueryShape, bytes_scanned: int) -> None:
+        """Count a finished query's scan, unless it is already counted.
+
+        The marker and the total are written in one transaction, so a query is never marked
+        without being counted or counted twice, whichever instances read its status. The marker
+        is read first only to spare repeated reads a transaction; its condition is what decides.
+
+        Args:
+            tenant_id: The owning tenant.
+            query_id: The public query id, one per engine execution.
+            shape: The query shape.
+            bytes_scanned: The bytes scanned.
+
+        Raises:
+            TransactionCanceled: When contention outlasts the retries; nothing is counted, and
+                the next read of the query's status tries again.
+        """
+        marker = {"PK": _scan_partition(tenant_id), "SK": f"QUERY#{query_id}"}
+        if await asyncio.to_thread(self._repo.get, marker) is not None:
+            return
+        now = self._clock()
+        item = {
+            **marker,
+            "shape": shape,
+            "bytes_scanned": bytes_scanned,
+            TTL_ATTRIBUTE: ttl_at(now + SCAN_MARKER_KEPT_FOR),
+        }
+        actions = [
+            self._repo.put_action(item, condition=Attr("PK").not_exists()),
+            self._repo.update_action(
+                _scan_total_key(tenant_id, now),
+                update_expression="ADD bytes_scanned :bytes, queries :one",
+                expression_values={":bytes": bytes_scanned, ":one": 1},
+            ),
+        ]
+        try:
+            await asyncio.to_thread(retry_transaction, lambda: self._repo.transact_write(actions))
+        except TransactionCanceled as error:
+            if not error.conditional_check_failed:
+                raise
+
+    async def total(self, tenant_id: str, month: datetime) -> int:
+        """Read one tenant's scanned bytes for a month.
+
+        Args:
+            tenant_id: The tenant.
+            month: Any UTC moment in the month.
+
+        Returns:
+            The bytes scanned by the queries counted in that month.
+        """
+        item = await asyncio.to_thread(self._repo.get, _scan_total_key(tenant_id, month), consistent=True)
+        return 0 if item is None else int(item["bytes_scanned"])
+
+
+def _scan_partition(tenant_id: str) -> str:
+    """Build the partition key an org's scans are kept under.
+
+    Args:
+        tenant_id: The org.
+
+    Returns:
+        The partition key.
+    """
+    return f"QUERY_SCAN#{tenant_id}"
+
+
+def _scan_total_key(tenant_id: str, month: datetime) -> dict[str, str]:
+    """Build the key of an org's total for a month.
+
+    Args:
+        tenant_id: The org.
+        month: Any UTC moment in the month.
+
+    Returns:
+        The primary key.
+    """
+    return {"PK": _scan_partition(tenant_id), "SK": f"TOTAL#{month:%Y-%m}"}
