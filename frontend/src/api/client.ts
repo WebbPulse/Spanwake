@@ -387,7 +387,8 @@ function rateLimitWaitMs(error: unknown, attempt: number): number | null {
 /**
  * Builds the authenticated request function every API client shares. A 401
  * renews the access token and repeats the call once. A 429 on a GET is
- * repeated after the wait the API asks for, when that wait is short.
+ * repeated after the wait the API asks for, when that wait is short. Every call
+ * carries the site's cookies, which staging's access gate requires.
  *
  * @param connection - Where the API is and how to authenticate to it.
  * @returns The request function. It throws NotSignedInError without sending
@@ -420,6 +421,7 @@ export function createApiRequester(connection: ApiConnection): ApiRequester {
     const requestInit: RequestInit = {
       method: init.method,
       headers,
+      credentials: 'include',
       signal: init.signal,
     };
     if (init.body !== undefined) {

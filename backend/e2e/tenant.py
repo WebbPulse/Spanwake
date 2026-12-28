@@ -265,6 +265,18 @@ def mask_in_runner_log(value: str) -> None:
         os.write(2, f"\n::add-mask::{value}\n".encode())
 
 
+def console_run_id(run_id: str) -> str:
+    """Name the account of the console journey, which starts with no org, apart from the tenant's.
+
+    Args:
+        run_id: The workflow run id and attempt.
+
+    Returns:
+        The id to derive the console journey's account from.
+    """
+    return f"{run_id}-console"
+
+
 def derive_account(signer: Signer, run_id: str) -> RunAccount:
     """Work out one run attempt's account, the same way in the suite and in the cleanup job.
 
@@ -286,6 +298,23 @@ def derive_account(signer: Signer, run_id: str) -> RunAccount:
         return RunAccount(run_id=run_id, password=f"Aa1-{hashlib.sha256(signature).hexdigest()}")
 
 
+def open_account(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin, mask: Mask) -> None:
+    """Create a user who can sign in and has nothing else yet.
+
+    Args:
+        client: A client carrying no identity.
+        account: The user's account.
+        mint_admin: Mints the token that creates the user.
+        mask: Hides each credential in the log.
+
+    Raises:
+        TenantError: When the user was not created.
+    """
+    with guarded("Creating the user"):
+        response = _create_user(client, account, mint_admin(), mask)
+        _require(response, f"POST {CREATE_PATH}", HTTPStatus.CREATED)
+
+
 def open_tenant(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin, mask: Mask) -> Tenant:
     """Create the run's user, sign it in, and create its org, project and ingest key.
 
@@ -302,8 +331,7 @@ def open_tenant(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin
         TenantError: When any step fails. There is no other user to fall back to.
     """
     with guarded("Creating the run's tenant"):
-        response = _create_user(client, account, mint_admin(), mask)
-        _require(response, f"POST {CREATE_PATH}", HTTPStatus.CREATED)
+        open_account(client, account, mint_admin=mint_admin, mask=mask)
         session = _sign_in(client, account, mask)
         org_id = _create_org(session.client, account, HTTPStatus.CREATED)
         projects = f"/v1/orgs/{org_id}/projects"

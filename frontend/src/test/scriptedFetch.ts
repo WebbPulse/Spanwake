@@ -12,6 +12,8 @@ export interface Call {
   readonly method: string;
   /** The Authorization header, or null. */
   readonly authorization: string | null;
+  /** The cookie mode asked for, or null when left to the browser. */
+  readonly credentials: RequestCredentials | null;
   /** The parsed JSON body, or null. */
   readonly body: unknown;
 }
@@ -43,6 +45,7 @@ export function scriptedFetch(
             : input.url,
       method: init?.method ?? 'GET',
       authorization: headers.get('Authorization'),
+      credentials: init?.credentials ?? null,
       body: typeof rawBody === 'string' ? JSON.parse(rawBody) : null,
     });
     const next = responses[index];

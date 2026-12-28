@@ -30,11 +30,13 @@ from e2e.tenant import (
     MAX_BATCHES,
     RunAccount,
     TenantError,
+    console_run_id,
     derive_account,
     fill_one_hour,
     guarded,
     logs_body,
     mask_in_runner_log,
+    open_account,
     open_tenant,
     remove_run,
     revoke_key,
@@ -416,8 +418,26 @@ def test_batches_are_spaced_wider_than_the_staging_buffer() -> None:
     assert module.BATCH_GAP_SECONDS > 60
 
 
-def test_cleanup_covers_every_attempt() -> None:
-    assert cleanup.run_ids({"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "3"}) == ["7-1", "7-2", "7-3"]
+def test_cleanup_covers_every_attempt_and_its_console_journey() -> None:
+    ids = cleanup.run_ids({"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "2"})
+    assert ids == ["7-1", "7-1-console", "7-2", "7-2-console"]
+
+
+@pytest.mark.parametrize("creates_org", [True, False])
+def test_the_console_journeys_user_and_org_are_removed(
+    api: FakeApi, identity: StagingIdentity, *, creates_org: bool
+) -> None:
+    account = derive_account(identity.signer(), console_run_id(RUN_ID))
+    masked: list[str] = []
+    open_account(api.client(), account, mint_admin=lambda: "admin-token", mask=masked.append)
+    assert set(api.users) == {f"e2e-{RUN_ID}-console@e2e.invalid"}
+    assert not api.orgs
+    assert {account.password, "admin-token"} <= set(masked)
+    assert len(account.org_slug) <= 40
+    if creates_org:
+        api.orgs[account.org_slug] = "live"
+    remove(api, account)
+    assert api.is_clean()
 
 
 def test_cleanup_carries_on_past_a_failure(

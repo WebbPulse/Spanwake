@@ -14,7 +14,7 @@ import boto3
 from webbpulse.e2e.client import GATE_HEADER, E2EClient
 
 from e2e.staging import StagingIdentity
-from e2e.tenant import TenantError, derive_account, guarded, mask_in_runner_log, remove_run
+from e2e.tenant import TenantError, console_run_id, derive_account, guarded, mask_in_runner_log, remove_run
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -34,15 +34,16 @@ REQUIRED: Final = (
 
 
 def run_ids(environ: Mapping[str, str]) -> list[str]:
-    """List the run id of every attempt of this workflow run so far.
+    """List the run ids of every attempt of this workflow run so far, the console journey's included.
 
     Args:
         environ: The process environment.
 
     Returns:
-        The ids, as the suite's `E2E_RUN_ID` spells them.
+        Each attempt's id, as the suite's `E2E_RUN_ID` spells it, and its console journey's.
     """
-    return [f"{environ['GITHUB_RUN_ID']}-{attempt}" for attempt in range(1, int(environ["GITHUB_RUN_ATTEMPT"]) + 1)]
+    attempts = [f"{environ['GITHUB_RUN_ID']}-{attempt}" for attempt in range(1, int(environ["GITHUB_RUN_ATTEMPT"]) + 1)]
+    return [run_id for attempt in attempts for run_id in (attempt, console_run_id(attempt))]
 
 
 def clean_up(client: E2EClient, identity: StagingIdentity, ids: list[str]) -> list[str]:

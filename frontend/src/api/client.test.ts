@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  createApiRequester,
   createQueryClient,
   NotSignedInError,
   QueryFailedError,
@@ -12,6 +13,55 @@ import { scriptedFetch } from '../test/scriptedFetch';
 const QUERY_ID = 'f'.repeat(32);
 const noSleep = () => Promise.resolve();
 const signal = new AbortController().signal;
+
+describe('createApiRequester', () => {
+  it.each([
+    { method: 'GET' as const, body: undefined },
+    { method: 'POST' as const, body: { name: 'Acme', slug: 'acme' } },
+    { method: 'DELETE' as const, body: undefined },
+  ])('sends cookies with a $method', async ({ method, body }) => {
+    const { fetchImpl, calls } = scriptedFetch([[200, {}]]);
+    const request = createApiRequester({
+      baseUrl: 'https://api.example',
+      getAccessToken: () => Promise.resolve('tok'),
+      fetch: fetchImpl,
+    });
+
+    await request('/v1/orgs', { method, body, signal }, (value) => value);
+
+    expect(calls).toEqual([
+      {
+        url: 'https://api.example/v1/orgs',
+        method,
+        authorization: 'Bearer tok',
+        credentials: 'include',
+        body: body ?? null,
+      },
+    ]);
+  });
+
+  it('sends cookies again when it repeats a call with a renewed token', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      [401, {}],
+      [200, {}],
+    ]);
+    const request = createApiRequester({
+      baseUrl: 'https://api.example',
+      getAccessToken: () => Promise.resolve('old'),
+      refreshAccessToken: () => Promise.resolve('new'),
+      fetch: fetchImpl,
+    });
+
+    await request('/v1/orgs', { method: 'GET', signal }, (value) => value);
+
+    expect(
+      calls.map((call) => [call.authorization, call.credentials])
+    ).toEqual([
+      ['Bearer old', 'include'],
+      ['Bearer new', 'include'],
+    ]);
+  });
+});
 
 describe('createQueryClient', () => {
   it('starts a log search with the bearer token and polls it to success', async () => {

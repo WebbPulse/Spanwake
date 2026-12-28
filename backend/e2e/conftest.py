@@ -16,7 +16,16 @@ from _pytest.capture import CaptureManager
 from webbpulse.e2e import ExpectVisible, Goto, Journey, LoginForm, RouteSpec
 
 from e2e.staging import StagingIdentity
-from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
+from e2e.tenant import (
+    TenantError,
+    console_run_id,
+    derive_account,
+    mask_in_runner_log,
+    open_account,
+    open_tenant,
+    remove_run,
+    revoke_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -26,7 +35,7 @@ if TYPE_CHECKING:
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
 
-    from e2e.tenant import Tenant
+    from e2e.tenant import RunAccount, Tenant
 
 pytest_plugins = ["webbpulse.e2e"]
 
@@ -248,6 +257,42 @@ def tenant(
                 revoke_key(opened)
         except TenantError as error:
             _warn(request, str(error))
+        try:
+            remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+        except TenantError as error:
+            _warn(request, str(error))
+
+
+@pytest.fixture
+def console_account(
+    request: pytest.FixtureRequest,
+    e2e_env: E2EEnvironment,
+    anon: E2EClient,
+    boto3_session: Session,
+    mask: Callable[[str], None],
+) -> Iterator[RunAccount]:
+    """Create a user with no org for the console journey, and delete it and its org at the end.
+
+    The org the journey creates must take the account's `org_slug` as its name and short name, which
+    is how it is found again. The workflow's cleanup job deletes both too.
+
+    Args:
+        request: The fixture request.
+        e2e_env: The environment under test.
+        anon: A client carrying no identity.
+        boto3_session: The run's AWS session.
+        mask: Hides each credential in the log.
+
+    Yields:
+        The user's account.
+    """
+    identity = _identity(e2e_env, boto3_session)
+    account = derive_account(identity.signer(), console_run_id(e2e_env.run_id))
+    housekeeping = anon.unrecorded(None)
+    try:
+        open_account(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+        yield account
+    finally:
         try:
             remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
         except TenantError as error:
