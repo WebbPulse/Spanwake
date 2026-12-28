@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   PASSWORDS_DIFFER,
@@ -126,6 +126,19 @@ describe('guarded routes', () => {
     expect(screen.getByTestId('page-console')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/login');
     expect(api.calls.filter((call) => call.url.includes('/v1/'))).toEqual([]);
+  });
+
+  it.each([
+    ['/login', 'Sign in'],
+    ['/register', 'Create an account'],
+  ])('shows a visitor the contact address on %s', async (path, heading) => {
+    openConsole(path, new FakeApi({ signedIn: false }));
+    await screen.findByRole('heading', { name: heading });
+
+    const footer = within(screen.getByRole('contentinfo'));
+    expect(
+      footer.getByRole('link', { name: 'support@spanwake.dev' })
+    ).toHaveAttribute('href', 'mailto:support@spanwake.dev');
   });
 
   it('returns to the page the visitor asked for after signing in', async () => {

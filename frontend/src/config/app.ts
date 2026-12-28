@@ -7,6 +7,9 @@ import { loadAppConfig, type AppConfig } from '@webbpulse/config';
 /** The API origin a local dev server talks to when no base URL is set. */
 export const LOCAL_API_BASE_URL = 'http://localhost:8000';
 
+/** The published address that reaches Spanwake. */
+export const SUPPORT_EMAIL = 'support@spanwake.dev';
+
 /**
  * Loads and validates the console's configuration from an environment bag.
  * Exported apart from the singleton so tests can pass a synthetic bag.
