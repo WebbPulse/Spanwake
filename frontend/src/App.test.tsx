@@ -23,6 +23,7 @@ function pendingClient() {
   return makeClient({
     startHistogram: vi.fn(() => new Promise<never>(() => undefined)),
     startLogSearch: vi.fn(() => new Promise<never>(() => undefined)),
+    startTraceSearch: vi.fn(() => new Promise<never>(() => undefined)),
     startTrace: vi.fn(() => Promise.resolve(accepted('t1'))),
     readTracePage: vi.fn(() =>
       Promise.resolve({
@@ -102,6 +103,14 @@ describe('App', () => {
     expect(await screen.findByTestId('trace-summary')).toHaveTextContent(
       '1 span'
     );
+  });
+
+  it('opens the trace list from the navigation', async () => {
+    renderApp();
+    fireEvent.click(await screen.findByRole('link', { name: 'Traces' }));
+
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(window.location.search).toContain('view=traces');
   });
 
   it('opens the projects screen the URL names', async () => {

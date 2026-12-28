@@ -11,6 +11,11 @@ import {
   writeLogSearch,
   type LogSearchState,
 } from '../logs/filters';
+import {
+  parseTraceSearch,
+  writeTraceSearch,
+  type TraceSearchState,
+} from '../traces/filters';
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
@@ -31,6 +36,7 @@ function idParam(params: URLSearchParams, name: string): string | null {
 /** One place in the console. */
 export type ConsoleRoute =
   | { readonly view: 'logs'; readonly search: LogSearchState }
+  | { readonly view: 'traces'; readonly search: TraceSearchState }
   | {
       readonly view: 'trace';
       readonly traceId: string;
@@ -58,6 +64,9 @@ export function parseRoute(search: string): ConsoleRoute {
       orgId,
       projectId: orgId === null ? null : idParam(params, 'project'),
     };
+  }
+  if (params.get('view') === 'traces') {
+    return { view: 'traces', search: parseTraceSearch(params) };
   }
   const traceId = (params.get('trace') ?? '').toLowerCase();
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
@@ -92,6 +101,9 @@ export function routeHref(route: ConsoleRoute): string {
         params.set('project', route.projectId);
       }
     }
+  } else if (route.view === 'traces') {
+    params.set('view', 'traces');
+    writeTraceSearch(route.search, params);
   } else if (route.view === 'trace') {
     params.set('view', 'trace');
     params.set('trace', route.traceId);

@@ -15,6 +15,7 @@ import {
   queryStatusDecoder,
   resultsPageDecoder,
   spanEntryDecoder,
+  traceSummaryDecoder,
   type HistogramBucket,
   type LogEntry,
   type QueryAccepted,
@@ -22,6 +23,7 @@ import {
   type ResultsPage,
   type Severity,
   type SpanEntry,
+  type TraceSummary,
 } from './schemas';
 
 /** A half-open time range, as ISO-8601 instants with a timezone. */
@@ -75,6 +77,40 @@ export interface TraceBody {
   readonly trace_id: string;
   /** Where to look, or null for the API's default lookback. */
   readonly time_range: TimeRangeBody | null;
+}
+
+/** The orders a trace search lists its traces in. */
+export const TRACE_SORTS = ['newest', 'slowest'] as const;
+
+/** One trace search order. */
+export type TraceSort = (typeof TRACE_SORTS)[number];
+
+/** The conditions a trace must meet, as the API takes them. */
+export interface TraceFilterBody {
+  /** Root span services to keep. */
+  readonly services: readonly string[];
+  /** Root span environments to keep. */
+  readonly environments: readonly string[];
+  /** Root span names to keep. */
+  readonly operations: readonly string[];
+  /** The shortest root span to keep, in nanoseconds, or null. */
+  readonly min_duration_ns: number | null;
+  /** The longest root span to keep, in nanoseconds, or null. */
+  readonly max_duration_ns: number | null;
+  /** True to keep only traces with an error span, or null for every trace. */
+  readonly error: true | null;
+}
+
+/** A trace search request body. */
+export interface TraceSearchBody {
+  /** The range the root span must start in. */
+  readonly time_range: TimeRangeBody;
+  /** The conditions a trace must meet. */
+  readonly filter: TraceFilterBody;
+  /** The order to list traces in. */
+  readonly sort: TraceSort;
+  /** The most traces to return across every page. */
+  readonly limit: number;
 }
 
 /** Raised when the API answers with a non-success status. */
@@ -180,6 +216,11 @@ export interface QueryClient {
     body: TraceBody,
     signal: AbortSignal
   ) => Promise<QueryAccepted>;
+  /** Starts a trace search. */
+  readonly startTraceSearch: (
+    body: TraceSearchBody,
+    signal: AbortSignal
+  ) => Promise<QueryAccepted>;
   /** Polls a query until it succeeds; throws if it fails. */
   readonly waitForQuery: (
     queryId: string,
@@ -199,6 +240,13 @@ export interface QueryClient {
     pageSize: number,
     signal: AbortSignal
   ) => Promise<ResultsPage<SpanEntry>>;
+  /** Reads one page of trace search results. */
+  readonly readTraceSearchPage: (
+    queryId: string,
+    pageToken: string | null,
+    pageSize: number,
+    signal: AbortSignal
+  ) => Promise<ResultsPage<TraceSummary>>;
   /** Reads one page of histogram buckets. */
   readonly readHistogramPage: (
     queryId: string,
@@ -525,6 +573,12 @@ export function createQueryClient(
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
+    startTraceSearch: (body, signal) =>
+      request(
+        `${base}/trace-search`,
+        { method: 'POST', body, signal },
+        queryAcceptedDecoder
+      ),
     async waitForQuery(queryId, signal) {
       const deadline = Date.now() + timeoutMs;
       for (let attempt = 0; ; attempt += 1) {
@@ -566,6 +620,12 @@ export function createQueryClient(
         resultsPath(queryId, pageToken, pageSize),
         { method: 'GET', signal },
         resultsPageDecoder('trace', spanEntryDecoder)
+      ),
+    readTraceSearchPage: (queryId, pageToken, pageSize, signal) =>
+      request(
+        resultsPath(queryId, pageToken, pageSize),
+        { method: 'GET', signal },
+        resultsPageDecoder('trace_search', traceSummaryDecoder)
       ),
     readHistogramPage: (queryId, pageToken, pageSize, signal) =>
       request(

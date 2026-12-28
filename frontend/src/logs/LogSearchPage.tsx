@@ -27,6 +27,7 @@ import {
   SEARCH_LIMIT,
   toHistogramBody,
   toLogSearchBody,
+  widenSearch,
   type LogSearchState,
 } from './filters';
 import { EmptySearch } from './EmptySearch';
@@ -191,7 +192,8 @@ export function LogSearchPage({
         <>
           {logs.items.length === 0 ? (
             <EmptySearch
-              search={search}
+              message="No logs match this search."
+              suggestion={widenSearch(search)}
               onSearch={(next) => {
                 navigate({ view: 'logs', search: next });
               }}

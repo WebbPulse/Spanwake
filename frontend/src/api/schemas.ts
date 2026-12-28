@@ -161,6 +161,24 @@ export interface SpanEntry {
   readonly links: readonly SpanLink[];
 }
 
+/** One trace found by a trace search, described by its root span. */
+export interface TraceSummary {
+  /** The trace id. */
+  readonly traceId: string;
+  /** The service that emitted the root span. */
+  readonly rootService: string;
+  /** The root span's name. */
+  readonly rootOperation: string;
+  /** When the root span started, in Unix nanoseconds. */
+  readonly startUnixNano: number;
+  /** How long the root span ran, in nanoseconds. */
+  readonly durationNs: number;
+  /** The trace's spans that started in the searched range. */
+  readonly spanCount: number;
+  /** Those spans whose status is error. */
+  readonly errorCount: number;
+}
+
 /** One histogram bucket; empty buckets are omitted by the API. */
 export interface HistogramBucket {
   /** The bucket's start, in Unix nanoseconds. */
@@ -244,6 +262,17 @@ export const spanEntryDecoder: Decoder<SpanEntry> = object((field) => ({
   resource: field('resource', stringRecord),
   events: field('events', withDefault(array(spanEventDecoder), [])),
   links: field('links', withDefault(array(spanLinkDecoder), [])),
+}));
+
+/** Decodes one trace summary. */
+export const traceSummaryDecoder: Decoder<TraceSummary> = object((field) => ({
+  traceId: field('trace_id', string),
+  rootService: field('root_service', string),
+  rootOperation: field('root_operation', string),
+  startUnixNano: field('start_unix_nano', number),
+  durationNs: field('duration_ns', number),
+  spanCount: field('span_count', number),
+  errorCount: field('error_count', number),
 }));
 
 /** Decodes one histogram bucket. */

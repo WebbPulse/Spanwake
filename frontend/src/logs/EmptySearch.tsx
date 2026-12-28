@@ -1,30 +1,39 @@
 /**
- * The empty log search: the ocean print, what happened and one next step.
+ * An empty search: the ocean print, what happened and one next step.
  *
  * @packageDocumentation
  */
 
-import { widenSearch, type LogSearchState } from './filters';
+import type { SearchSuggestion } from './filters';
 
-/** Props for {@link EmptySearch}. */
-export interface EmptySearchProps {
-  /** The search that matched nothing. */
-  readonly search: LogSearchState;
+/**
+ * Props for {@link EmptySearch}.
+ *
+ * @template T - The search state.
+ */
+export interface EmptySearchProps<T> {
+  /** Says that nothing matched. */
+  readonly message: string;
+  /** The search most likely to help, or null when there is none. */
+  readonly suggestion: SearchSuggestion<T> | null;
   /** Runs the suggested search. */
-  readonly onSearch: (next: LogSearchState) => void;
+  readonly onSearch: (next: T) => void;
 }
 
 /**
  * Says that nothing matched and offers the search most likely to help.
  *
- * @param props - The search and the handler for the suggested one.
+ * @param props - The message, the suggestion and the handler that runs it.
  * @returns The empty state.
  */
-export function EmptySearch({ search, onSearch }: EmptySearchProps) {
-  const suggestion = widenSearch(search);
+export function EmptySearch<T>({
+  message,
+  suggestion,
+  onSearch,
+}: EmptySearchProps<T>) {
   return (
     <div className="sw-scene">
-      <p className="sw-scene__message">No logs match this search.</p>
+      <p className="sw-scene__message">{message}</p>
       {suggestion !== null && (
         <button
           type="button"

@@ -1,12 +1,11 @@
 /**
  * Reads the services and environments an org's telemetry carried from the
- * catalog route, `GET /v1/orgs/{org_id}/catalog`, to fill the log search
- * pickers.
+ * catalog route, `GET /v1/orgs/{org_id}/catalog`, to fill the search pickers.
  *
  * @packageDocumentation
  */
 
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useCallback, useContext, useMemo } from 'react';
 import type { ApiRequester } from '../api/client';
 import { nullable, object, oneOf, string, type Decoder } from '../api/decode';
 import { useAsyncResult, type AsyncTask } from '../api/hooks';
@@ -50,6 +49,12 @@ export interface CatalogClient {
     kind: CatalogKind,
     signal: AbortSignal
   ) => Promise<CursorPage<CatalogEntry>>;
+  /** Lists the first page of operations, of one service or of the whole org. */
+  readonly listOperations: (
+    orgId: string,
+    service: string | null,
+    signal: AbortSignal
+  ) => Promise<CursorPage<CatalogEntry>>;
 }
 
 /**
@@ -59,21 +64,44 @@ export interface CatalogClient {
  * @returns The client.
  */
 export function createCatalogClient(request: ApiRequester): CatalogClient {
+  /**
+   * Reads the first page of one kind of value.
+   *
+   * @param orgId - The org.
+   * @param kind - What to list.
+   * @param service - The service to narrow operations to, or null.
+   * @param signal - Cancels the read.
+   * @returns The page.
+   */
+  function read(
+    orgId: string,
+    kind: CatalogKind,
+    service: string | null,
+    signal: AbortSignal
+  ): Promise<CursorPage<CatalogEntry>> {
+    const params = new URLSearchParams({
+      kind,
+      limit: String(CATALOG_PAGE_LIMIT),
+      include_total: 'false',
+    });
+    if (service !== null) {
+      params.set('service', service);
+    }
+    return request(
+      `/v1/orgs/${encodeURIComponent(orgId)}/catalog?${params.toString()}`,
+      { method: 'GET', signal },
+      cursorPageDecoder(catalogEntryDecoder)
+    );
+  }
+
   return {
-    listCatalog: (orgId, kind, signal) =>
-      request(
-        `/v1/orgs/${encodeURIComponent(orgId)}/catalog?${new URLSearchParams({
-          kind,
-          limit: String(CATALOG_PAGE_LIMIT),
-          include_total: 'false',
-        }).toString()}`,
-        { method: 'GET', signal },
-        cursorPageDecoder(catalogEntryDecoder)
-      ),
+    listCatalog: (orgId, kind, signal) => read(orgId, kind, null, signal),
+    listOperations: (orgId, service, signal) =>
+      read(orgId, 'operation', service, signal),
   };
 }
 
-/** Carries the catalog client to the log search. */
+/** Carries the catalog client to the searches. */
 export const CatalogClientContext = createContext<CatalogClient | null>(null);
 
 /**
@@ -99,27 +127,22 @@ interface Listed {
 }
 
 /**
- * Reads one facet's values for an org, and reports where that read is.
+ * Reads one facet's distinct values, and reports where that read is.
  *
- * @param client - The catalog client.
- * @param orgId - The org.
- * @param kind - The facet's catalog kind.
+ * @param read - Reads the catalog page. Memoize it so it changes only when its
+ *   inputs do.
  * @returns The facet's options.
  */
-function useFacet(
-  client: CatalogClient,
-  orgId: string,
-  kind: CatalogKind
-): FacetOptions {
+function useFacetPage(read: AsyncTask<CursorPage<CatalogEntry>>): FacetOptions {
   const task = useMemo<AsyncTask<Listed>>(
     () => async (signal) => {
-      const page = await client.listCatalog(orgId, kind, signal);
+      const page = await read(signal);
       return {
-        values: page.items.map((entry) => entry.value),
+        values: [...new Set(page.items.map((entry) => entry.value))],
         more: page.nextCursor !== null,
       };
     },
-    [client, orgId, kind]
+    [read]
   );
   const state = useAsyncResult(task);
   switch (state.status) {
@@ -131,6 +154,48 @@ function useFacet(
     case 'ready':
       return { status: 'ready', ...state.value };
   }
+}
+
+/**
+ * Reads one kind of value an org's telemetry carried.
+ *
+ * @param client - The catalog client.
+ * @param orgId - The org.
+ * @param kind - The facet's catalog kind.
+ * @returns The facet's options.
+ */
+function useFacet(
+  client: CatalogClient,
+  orgId: string,
+  kind: CatalogKind
+): FacetOptions {
+  return useFacetPage(
+    useCallback(
+      (signal) => client.listCatalog(orgId, kind, signal),
+      [client, orgId, kind]
+    )
+  );
+}
+
+/**
+ * Reads the operations an org's telemetry carried. An operation several
+ * services share is offered once.
+ *
+ * @param orgId - The org whose catalog to read.
+ * @param service - The service to narrow to, or null for every service.
+ * @returns The operations, loading until the read settles.
+ */
+export function useOperationFacet(
+  orgId: string,
+  service: string | null
+): FacetOptions {
+  const client = useCatalogClient();
+  return useFacetPage(
+    useCallback(
+      (signal) => client.listOperations(orgId, service, signal),
+      [client, orgId, service]
+    )
+  );
 }
 
 /**

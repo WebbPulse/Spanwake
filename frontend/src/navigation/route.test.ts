@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
+import { DEFAULT_TRACE_SEARCH } from '../traces/filters';
 import { parseRoute, routeHref, type ConsoleRoute } from './route';
 
 const TRACE = 'ab'.repeat(16);
@@ -25,6 +26,40 @@ describe('console routes', () => {
 
     expect(routeHref(route)).toBe('?q=boom&range=6h');
     expect(parseRoute(routeHref(route))).toEqual(route);
+  });
+
+  it('round-trips a trace search route, commas in operations included', () => {
+    const route: ConsoleRoute = {
+      view: 'traces',
+      search: {
+        services: ['checkout', 'cart'],
+        environments: ['production'],
+        operations: ['sum(a, b)', 'GET /cart'],
+        minDurationMs: 1.5,
+        maxDurationMs: 200,
+        errorsOnly: true,
+        sort: 'slowest',
+        range: '6h',
+        until: '2026-12-26T12:00:00.000Z',
+      },
+    };
+
+    expect(parseRoute(routeHref(route))).toEqual(route);
+    expect(routeHref({ view: 'traces', search: DEFAULT_TRACE_SEARCH })).toBe(
+      '?view=traces'
+    );
+  });
+
+  it.each([
+    'min=-1&max=soon',
+    'min=20&max=10',
+    'max=1e300',
+    'errors=yes&sort=oldest&range=2y&until=never&op=',
+  ])('drops the invalid trace filters in %s', (query) => {
+    expect(parseRoute(`?view=traces&${query}`)).toEqual({
+      view: 'traces',
+      search: DEFAULT_TRACE_SEARCH,
+    });
   });
 
   it('falls back to the log search for an invalid trace id, and drops a bad span', () => {

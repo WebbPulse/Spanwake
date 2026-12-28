@@ -33,7 +33,7 @@ export function makeCatalogPage(
 }
 
 /**
- * Builds a catalog client whose call is a mock, rejecting unless stubbed.
+ * Builds a catalog client whose calls are mocks, rejecting unless stubbed.
  *
  * @param overrides - The methods the test stubs.
  * @returns The client.
@@ -43,6 +43,9 @@ export function makeCatalogClient(
 ): CatalogClient {
   return {
     listCatalog: vi.fn(() =>
+      Promise.reject(new Error('This call is not stubbed.'))
+    ),
+    listOperations: vi.fn(() =>
       Promise.reject(new Error('This call is not stubbed.'))
     ),
     ...overrides,

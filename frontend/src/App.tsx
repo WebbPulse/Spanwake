@@ -15,6 +15,8 @@ import { useRouteOrg } from './orgs/useRouteOrg';
 import type { ProjectsClient } from './projects/client';
 import { ProjectsClientContext } from './projects/context';
 import { ProjectsPage } from './projects/ProjectsPage';
+import { DEFAULT_TRACE_SEARCH } from './traces/filters';
+import { TraceListPage } from './traces/TraceListPage';
 import { TracePage } from './traces/TracePage';
 import { Logo } from './ui/Logo';
 import { ErrorNotice, Loading } from './ui/Status';
@@ -25,13 +27,13 @@ export interface AppProps {
   readonly queryClientFor: (orgId: string) => QueryClient;
   /** The projects and ingest keys client. */
   readonly projects: ProjectsClient;
-  /** The catalog client that fills the log search pickers. */
+  /** The catalog client that fills the search pickers. */
   readonly catalog: CatalogClient;
 }
 
 /**
- * The Spanwake console: log search, the trace waterfall and projects, picked
- * by the URL, in the signed-in user's current org. Switching org starts every
+ * The Spanwake console: log search, the trace list, the trace waterfall and
+ * projects, picked by the URL, in the signed-in user's current org. Switching org starts every
  * view over.
  *
  * @param props - The query client factory and the projects and catalog clients.
@@ -71,6 +73,17 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
                   }
                 >
                   Logs
+                </RouteLink>
+                <RouteLink
+                  navigate={navigate}
+                  to={{ view: 'traces', search: DEFAULT_TRACE_SEARCH }}
+                  className={
+                    route.view === 'traces' || route.view === 'trace'
+                      ? 'sw-nav sw-nav--active'
+                      : 'sw-nav'
+                  }
+                >
+                  Traces
                 </RouteLink>
                 <RouteLink
                   navigate={navigate}
@@ -123,6 +136,13 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
                   traceId={route.traceId}
                   spanId={route.spanId}
                   aroundMs={route.aroundMs}
+                  navigate={navigate}
+                />
+              ) : route.view === 'traces' ? (
+                <TraceListPage
+                  key={org.orgId}
+                  orgId={org.orgId}
+                  search={route.search}
                   navigate={navigate}
                 />
               ) : (

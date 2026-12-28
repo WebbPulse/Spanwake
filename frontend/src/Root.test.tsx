@@ -82,6 +82,16 @@ function logSearchOf(orgId: string): string {
 }
 
 /**
+ * Builds the path that starts an org's trace search.
+ *
+ * @param orgId - The org.
+ * @returns The path.
+ */
+function traceSearchOf(orgId: string): string {
+  return `/v1/orgs/${orgId}/query/trace-search`;
+}
+
+/**
  * Builds an org's catalog path.
  *
  * @param orgId - The org.
@@ -180,6 +190,21 @@ describe('orgs', () => {
       expect(api.callsTo(logSearchOf(ORG_B.org_id))).toHaveLength(1);
     });
     expect(api.callsTo(logSearchOf(ORG_A.org_id))).toHaveLength(1);
+  });
+
+  it('runs the trace search in the org switched to, keeping its filters', async () => {
+    const api = new FakeApi();
+    openConsole('/?view=traces&errors=1', api);
+    await waitFor(() => {
+      expect(api.callsTo(traceSearchOf(ORG_A.org_id))).toHaveLength(1);
+    });
+    expect(api.callsTo(traceSearchOf(ORG_B.org_id))).toEqual([]);
+    await pickOrg(ORG_B.org_id);
+    await waitFor(() => {
+      expect(api.callsTo(traceSearchOf(ORG_B.org_id))).toHaveLength(1);
+    });
+    expect(api.callsTo(traceSearchOf(ORG_A.org_id))).toHaveLength(1);
+    expect(window.location.search).toContain('errors=1');
   });
 
   it('reads the pickers’ values from the org switched to', async () => {
