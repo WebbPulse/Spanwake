@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from app.domains.query.compiler import CompiledQuery, Dialect, QueryShape
 
 QueryState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
@@ -79,6 +81,23 @@ class QueryRecord:
     tenant_id: str
     shape: QueryShape
     execution_id: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OutstandingScan:
+    """A started query whose scan is not counted yet.
+
+    Attributes:
+        query_id: The public query id.
+        execution_id: The engine's own id for the execution.
+        shape: The query shape.
+        started_at: When the query started.
+    """
+
+    query_id: str
+    execution_id: str
+    shape: QueryShape
+    started_at: datetime
 
 
 class QueryEngine(Protocol):
@@ -165,7 +184,43 @@ class QueryRegistry(Protocol):
 class ScanMeter(Protocol):
     """Records the bytes each query scanned, per tenant."""
 
-    async def record(self, *, tenant_id: str, query_id: str, shape: QueryShape, bytes_scanned: int) -> None:
+    async def expect(self, record: QueryRecord) -> None:
+        """Note a started query, so its scan can be counted even if nobody reads its status.
+
+        Args:
+            record: The query and its owner.
+        """
+        ...
+
+    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+        """List some of one tenant's expected scans that were started a while ago and never counted.
+
+        Args:
+            tenant_id: The tenant; no other tenant's queries are ever listed.
+
+        Returns:
+            The scans, at most one bounded batch of them.
+        """
+        ...
+
+    async def forget(self, *, tenant_id: str, query_id: str) -> None:
+        """Stop expecting a scan the engine can no longer report.
+
+        Args:
+            tenant_id: The owning tenant.
+            query_id: The public query id.
+        """
+        ...
+
+    async def record(
+        self,
+        *,
+        tenant_id: str,
+        query_id: str,
+        shape: QueryShape,
+        bytes_scanned: int,
+        started_at: datetime | None = None,
+    ) -> None:
         """Record a finished query's scan; recording the same query again counts nothing more.
 
         Args:
@@ -173,5 +228,7 @@ class ScanMeter(Protocol):
             query_id: The public query id.
             shape: The query shape.
             bytes_scanned: The bytes the engine read or billed.
+            started_at: When the query started, to count a late scan in the month it ran; the
+                current month when None.
         """
         ...

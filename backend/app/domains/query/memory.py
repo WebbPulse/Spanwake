@@ -6,9 +6,10 @@ The unconfigured engine refuses every query, so such a deployment answers 503.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from app.domains.query.ports import EngineUnavailableError, UnknownExecutionError
+from app.domains.query.ports import EngineUnavailableError, OutstandingScan, UnknownExecutionError
 
 if TYPE_CHECKING:
     from app.domains.query.compiler import CompiledQuery, Dialect, QueryShape
@@ -63,8 +64,50 @@ class InMemoryScanMeter:
     def __init__(self) -> None:
         """Start empty."""
         self.scans: dict[str, MeteredScan] = {}
+        self.pending: dict[tuple[str, str], OutstandingScan] = {}
 
-    async def record(self, *, tenant_id: str, query_id: str, shape: QueryShape, bytes_scanned: int) -> None:
+    async def expect(self, record: QueryRecord) -> None:
+        """Note a started query until its scan is recorded.
+
+        Args:
+            record: The query and its owner.
+        """
+        self.pending[record.tenant_id, record.query_id] = OutstandingScan(
+            query_id=record.query_id,
+            execution_id=record.execution_id,
+            shape=record.shape,
+            started_at=datetime.now(UTC),
+        )
+
+    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+        """List every scan of one tenant not recorded yet, however recently it started.
+
+        Args:
+            tenant_id: The tenant.
+
+        Returns:
+            The scans.
+        """
+        return tuple(scan for (owner, _), scan in self.pending.items() if owner == tenant_id)
+
+    async def forget(self, *, tenant_id: str, query_id: str) -> None:
+        """Stop expecting a scan.
+
+        Args:
+            tenant_id: The owning tenant.
+            query_id: The public query id.
+        """
+        self.pending.pop((tenant_id, query_id), None)
+
+    async def record(
+        self,
+        *,
+        tenant_id: str,
+        query_id: str,
+        shape: QueryShape,
+        bytes_scanned: int,
+        started_at: datetime | None = None,
+    ) -> None:
         """Record a finished query's scan, replacing any earlier value for it.
 
         Args:
@@ -72,7 +115,10 @@ class InMemoryScanMeter:
             query_id: The public query id.
             shape: The query shape.
             bytes_scanned: The bytes scanned.
+            started_at: Unused; the totals here are not split by month.
         """
+        _ = started_at
+        self.pending.pop((tenant_id, query_id), None)
         self.scans[query_id] = MeteredScan(tenant_id=tenant_id, shape=shape, bytes_scanned=bytes_scanned)
 
     def total(self, tenant_id: str) -> int:

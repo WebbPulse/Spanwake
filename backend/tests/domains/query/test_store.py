@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
@@ -118,12 +117,8 @@ async def test_different_queries_add_up(table: Table) -> None:
     """Every query of an org adds to its month's total, a free one included."""
     _ = table
 
-    await asyncio.gather(
-        *(
-            scan_meter().record(tenant_id="org-a", query_id=f"q-{size}", shape="trace", bytes_scanned=size)
-            for size in (0, 10, 200)
-        )
-    )
+    for size in (0, 10, 200):
+        await scan_meter().record(tenant_id="org-a", query_id=f"q-{size}", shape="trace", bytes_scanned=size)
 
     assert await scan_meter().total("org-a", NOW) == 210
 
