@@ -16,6 +16,7 @@ from typing import Annotated, Final
 from fastapi import Depends
 
 from app.db import repository
+from app.domains.billing.signal_usage import DynamoSignalUsage
 from app.domains.catalog.recorder import CatalogRecorder
 from app.domains.catalog.store import DynamoCatalogStore
 from app.domains.error_groups.store import DynamoErrorGroupStore
@@ -100,7 +101,7 @@ def get_record_sink() -> RecordSink:
     repo = repository(settings)
     grouping = ErrorGroupingSink(build_record_sink(settings), DynamoErrorGroupStore(repo))
     cataloged = CatalogSink(grouping, CatalogRecorder(DynamoCatalogStore(repo)))
-    return MeteredRecordSink(cataloged, get_usage_counter(), BatchClaims(repo))
+    return MeteredRecordSink(cataloged, get_usage_counter(), BatchClaims(repo), DynamoSignalUsage(repo))
 
 
 def get_limits() -> IngestLimits:

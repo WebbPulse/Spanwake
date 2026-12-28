@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
@@ -13,6 +14,7 @@ from webbpulse.tenancy import parse_org_id
 
 from app.db import repository, usage_repository
 from app.domains.billing.meters import INGEST_METER
+from app.domains.billing.signal_usage import DynamoSignalUsage, SignalCount, UsageSignal
 from app.domains.catalog.store import DynamoCatalogStore
 from app.domains.error_groups.store import DynamoErrorGroupStore
 from app.domains.ingest import dependencies
@@ -23,7 +25,7 @@ from app.domains.ingest.metered_sink import stored_bytes
 from app.domains.ingest.ports import Tenancy
 from app.domains.projects.dependencies import get_usage_counter
 from app.settings import get_settings
-from tests.domains.ingest.conftest import INGEST_KEY, fixture_bytes
+from tests.domains.ingest.conftest import DSN_KEY, INGEST_KEY, SENTRY_PROJECT, fixture_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -33,6 +35,12 @@ if TYPE_CHECKING:
 
 ORG_ID: Final = "01JF00000000000000000000AA"
 """An org whose usage can be counted."""
+
+OTHER_ORG_ID: Final = "01JF00000000000000000000BB"
+"""Another org, with its own ingest key."""
+
+OTHER_KEY: Final = "swk_test_fedcba9876543210"
+"""The other org's ingest key."""
 
 HEADERS: Final = {"Content-Type": "application/json", "Authorization": f"Bearer {INGEST_KEY}"}
 """The headers of an OTLP JSON export."""
@@ -48,7 +56,11 @@ def resolver() -> InMemoryKeyResolver:
     Returns:
         The resolver.
     """
-    return InMemoryKeyResolver({INGEST_KEY: Tenancy(tenant_id=ORG_ID, project_id="01PROJECT", retention_days=30)})
+    tenancy = Tenancy(tenant_id=ORG_ID, project_id="01PROJECT", retention_days=30)
+    other = replace(tenancy, tenant_id=OTHER_ORG_ID, project_id="02PROJECT")
+    return InMemoryKeyResolver(
+        {INGEST_KEY: tenancy, DSN_KEY: replace(tenancy, sentry_project_id=SENTRY_PROJECT), OTHER_KEY: other}
+    )
 
 
 @pytest.fixture
@@ -90,6 +102,25 @@ def _counted() -> int:
         parse_org_id(ORG_ID), INGEST_METER.name, now - timedelta(hours=2), now + timedelta(hours=2)
     )
     return sum(asyncio.run(totals).values())
+
+
+def _signals(org_id: str = ORG_ID) -> dict[UsageSignal, SignalCount]:
+    """Total an org's counts by signal for the days around now.
+
+    Args:
+        org_id: The org.
+
+    Returns:
+        The count of each signal that has one.
+    """
+    today = datetime.now(UTC).date()
+    usage = DynamoSignalUsage(repository(get_settings()))
+    days = asyncio.run(usage.daily(parse_org_id(org_id), first=today - timedelta(days=1), last=today))
+    totals: dict[UsageSignal, SignalCount] = {}
+    for counts in days.values():
+        for signal, count in counts.items():
+            totals[signal] = totals.get(signal, SignalCount()) + count
+    return totals
 
 
 def _occurrences() -> int:
@@ -177,3 +208,46 @@ def test_a_full_hourly_counter_refuses_the_batch(production_client: TestClient, 
     assert response.status_code == 503
     assert "retry-after" in response.headers
     assert sink.logs == []
+
+
+def test_each_signals_bytes_add_up_to_the_billed_total(production_client: TestClient, sink: InMemoryRecordSink) -> None:
+    """A batch of logs, one of spans and a Sentry envelope split into every signal and sum to the bill."""
+    logs = production_client.post("/v1/logs", content=fixture_bytes("otlp_logs.json"), headers=HEADERS)
+    spans = production_client.post("/v1/traces", content=fixture_bytes("otlp_traces.json"), headers=HEADERS)
+    envelope = production_client.post(
+        f"/api/{SENTRY_PROJECT}/envelope/?sentry_key={DSN_KEY}", content=fixture_bytes("sentry_event.envelope")
+    )
+
+    counts = _signals()
+    assert (logs.status_code, spans.status_code, envelope.status_code) == (200, 200, 200)
+    assert set(counts) == {"logs", "spans", "errors"}
+    assert sum(count.ingested_bytes for count in counts.values()) == _counted() > 0
+    assert counts["spans"].events == len(sink.spans)
+    assert counts["logs"].events + counts["errors"].events == len(sink.logs)
+
+
+def test_a_batch_counts_only_for_the_org_its_key_belongs_to(production_client: TestClient) -> None:
+    """A body and headers naming another org change nothing: the key alone decides who is counted."""
+    body = fixture_bytes("otlp_logs.json").replace(b"checkout", ORG_ID.encode())
+    headers = {**HEADERS, "Authorization": f"Bearer {OTHER_KEY}", "X-Org-Id": ORG_ID}
+
+    response = production_client.post("/v1/logs", content=body, headers=headers)
+
+    assert response.status_code == 200
+    assert _signals() == {}
+    assert _signals(OTHER_ORG_ID)["errors"].events > 0
+
+
+@pytest.mark.parametrize(
+    ("content", "key", "status"), [(b"{", INGEST_KEY, 400), (None, "swk_test_unknown", 401)], ids=["malformed", "key"]
+)
+def test_a_rejected_payload_is_not_counted_by_signal(
+    production_client: TestClient, content: bytes | None, key: str, status: int
+) -> None:
+    """A body that does not parse, or one sent with an unknown key, adds nothing."""
+    body = fixture_bytes("otlp_logs.json") if content is None else content
+
+    response = production_client.post("/v1/logs", content=body, headers={**HEADERS, "Authorization": f"Bearer {key}"})
+
+    assert response.status_code == status
+    assert _signals() == {}
