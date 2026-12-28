@@ -136,7 +136,6 @@ describe('ProjectsPage', () => {
     await vi.waitFor(() => {
       expect(navigate).toHaveBeenCalledWith({
         view: 'projects',
-        orgId: 'org_1',
         projectId: 'prj_new',
       });
     });

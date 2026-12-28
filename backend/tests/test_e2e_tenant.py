@@ -35,6 +35,9 @@ from e2e.tenant import (
     guarded,
     logs_body,
     mask_in_runner_log,
+    newcomer_org_slug,
+    newcomer_run_id,
+    open_newcomer,
     open_tenant,
     remove_run,
     revoke_key,
@@ -309,6 +312,28 @@ def test_a_run_that_stopped_halfway_is_removed(api: FakeApi, account: RunAccount
     assert api.is_clean()
 
 
+def test_a_newcomer_starts_without_an_org(api: FakeApi, identity: StagingIdentity) -> None:
+    newcomer = derive_account(identity.signer(), newcomer_run_id(RUN_ID))
+    masked: list[str] = []
+    credentials = open_newcomer(api.client(), newcomer, mint_admin=lambda: "admin-token", mask=masked.append)
+    assert credentials.email in api.users
+    assert credentials.password not in repr(credentials)
+    assert not api.orgs
+    assert {newcomer.password, "admin-token"} <= set(masked)
+
+
+@pytest.mark.parametrize("created_an_org", [True, False])
+def test_a_newcomer_is_removed_from_the_run_id_alone(
+    api: FakeApi, identity: StagingIdentity, *, created_an_org: bool
+) -> None:
+    newcomer = derive_account(identity.signer(), newcomer_run_id(RUN_ID))
+    open_newcomer(api.client(), newcomer, mint_admin=lambda: "admin-token", mask=lambda _: None)
+    if created_an_org:
+        api.orgs[newcomer_org_slug(RUN_ID)] = "live"
+    assert cleanup.clean_up(api.client(), identity, [newcomer_run_id(RUN_ID)]) == []
+    assert api.is_clean()
+
+
 def test_a_cancelled_run_is_removed_from_its_run_id_alone(
     api: FakeApi, identity: StagingIdentity, account: RunAccount
 ) -> None:
@@ -417,7 +442,14 @@ def test_batches_are_spaced_wider_than_the_staging_buffer() -> None:
 
 
 def test_cleanup_covers_every_attempt() -> None:
-    assert cleanup.run_ids({"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "3"}) == ["7-1", "7-2", "7-3"]
+    assert cleanup.run_ids({"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "3"}) == [
+        "7-1",
+        "7-1-newcomer",
+        "7-2",
+        "7-2-newcomer",
+        "7-3",
+        "7-3-newcomer",
+    ]
 
 
 def test_cleanup_carries_on_past_a_failure(

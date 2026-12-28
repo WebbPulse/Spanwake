@@ -19,28 +19,21 @@ export interface ConsoleArea {
   readonly views: readonly ConsoleRoute['view'][];
 }
 
-/**
- * Lists the console's areas for an org.
- *
- * @param orgId - The current org.
- * @returns The areas in navigation order.
- */
-export function consoleAreas(orgId: string): readonly ConsoleArea[] {
-  return [
-    {
-      label: 'Logs',
-      to: { view: 'logs', search: DEFAULT_LOG_SEARCH },
-      views: ['logs'],
-    },
-    {
-      label: 'Traces',
-      to: { view: 'traces', search: DEFAULT_TRACE_SEARCH },
-      views: ['traces', 'trace'],
-    },
-    {
-      label: 'Projects',
-      to: { view: 'projects', orgId, projectId: null },
-      views: ['projects'],
-    },
-  ];
-}
+/** The console's areas in navigation order. */
+export const CONSOLE_AREAS: readonly ConsoleArea[] = [
+  {
+    label: 'Logs',
+    to: { view: 'logs', search: DEFAULT_LOG_SEARCH },
+    views: ['logs'],
+  },
+  {
+    label: 'Traces',
+    to: { view: 'traces', search: DEFAULT_TRACE_SEARCH },
+    views: ['traces', 'trace'],
+  },
+  {
+    label: 'Projects',
+    to: { view: 'projects', projectId: null },
+    views: ['projects'],
+  },
+];

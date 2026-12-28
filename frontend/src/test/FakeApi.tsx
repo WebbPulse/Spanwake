@@ -92,6 +92,8 @@ export class FakeApi {
   verified = true;
   /** Whether reading the user's orgs is refused. */
   orgsRefused = false;
+  /** How many reads of the user's orgs still miss a new one. */
+  staleReads = 0;
   /** Every request, in order. */
   readonly calls: Call[] = [];
   /** The session under test. */
@@ -187,6 +189,10 @@ export class FakeApi {
         this.signedIn = false;
         return new Response(null, { status: 204 });
       case '/v1/me':
+        if (this.staleReads > 0 && this.callsTo('/v1/orgs').length > 0) {
+          this.staleReads -= 1;
+          return json(200, { orgs: this.orgs.slice(0, -1) });
+        }
         return this.orgsRefused
           ? refusal(403, 'FORBIDDEN', 'Refused.')
           : json(200, {

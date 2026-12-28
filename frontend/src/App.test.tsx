@@ -132,7 +132,7 @@ describe('App', () => {
       expect(screen.queryByTestId('page-logs')).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole('link', { name: 'Go to logs' }));
       expect(await screen.findByTestId('page-logs')).toBeInTheDocument();
-      expect(window.location.pathname).toBe('/');
+      expect(window.location.pathname).toBe(`/o/${ORG_A.slug}`);
     }
   );
 

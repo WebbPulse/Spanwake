@@ -1,19 +1,26 @@
 import { OrgSwitcher, useOrg } from '@webbpulse/tenancy/react';
-import { useCallback, useMemo } from 'react';
+import type { OrgSummary } from '@webbpulse/tenancy';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CREATE_ORG_PATH } from './account/paths';
 import type { QueryClient } from './api/client';
 import { QueryClientContext } from './api/hooks';
 import { CatalogClientContext, type CatalogClient } from './logs/catalog';
 import { LogSearchPage } from './logs/LogSearchPage';
-import { useConsoleRoute } from './navigation/route';
+import { OrgSlugContext } from './navigation/orgSlug';
+import {
+  openConsoleRoute,
+  useConsoleLocation,
+  type ConsoleRoute,
+} from './navigation/route';
 import { useRouteOrg } from './orgs/useRouteOrg';
 import type { ProjectsClient } from './projects/client';
 import { ProjectsClientContext } from './projects/context';
 import { ProjectsPage } from './projects/ProjectsPage';
-import { consoleAreas } from './shell/areas';
+import { CONSOLE_AREAS } from './shell/areas';
 import { ConsoleShell } from './shell/ConsoleShell';
 import { NotFoundPage } from './shell/NotFoundPage';
+import { DEFAULT_TRACE_SEARCH } from './traces/filters';
 import { TraceListPage } from './traces/TraceListPage';
 import { TracePage } from './traces/TracePage';
 import { ErrorNotice, Loading } from './ui/Status';
@@ -29,96 +36,155 @@ export interface AppProps {
 }
 
 /**
- * The Spanwake console: log search, the trace list, the trace waterfall and
- * projects, picked by the URL, in the signed-in user's current org. Switching org starts every
- * view over.
+ * The Spanwake console: the shell around the view the URL names, in the org the
+ * URL names. No view is mounted for an org that is not the user's, so nothing
+ * is asked about it, and switching org starts every view over.
  *
  * @param props - The query client factory and the projects and catalog clients.
  * @returns The page's root element.
  */
 export function App({ queryClientFor, projects, catalog }: AppProps) {
-  const [route, navigate] = useConsoleRoute();
+  const { org: named, route } = useConsoleLocation();
   const openPage = useNavigate();
   const { org } = useOrg();
-  const client = useMemo(
-    () => queryClientFor(org.orgId),
-    [queryClientFor, org.orgId]
-  );
-  const areas = useMemo(() => consoleAreas(org.orgId), [org.orgId]);
-  const onSwitched = useCallback(
-    (orgId: string) => {
-      navigate({ view: 'projects', orgId, projectId: null });
+  const { orgId, slug } = org;
+  const client = useMemo(() => queryClientFor(orgId), [queryClientFor, orgId]);
+  const navigate = useCallback(
+    (to: ConsoleRoute) => {
+      openConsoleRoute(slug, to);
     },
-    [navigate]
+    [slug]
   );
-  const routeOrg = useRouteOrg(
-    route.view === 'projects' ? route.orgId : null,
-    onSwitched
+  const onSwitched = useCallback(
+    (next: OrgSummary) => {
+      openConsoleRoute(next.slug, routeInAnotherOrg(route));
+    },
+    [route]
   );
+  const status = useRouteOrg(named, onSwitched);
+  const unnamed = named?.by !== 'slug' && route.view !== 'not-found';
+  const openedOrg = status === 'open' && !unnamed;
+
+  useEffect(() => {
+    if (unnamed && status === 'open') {
+      openConsoleRoute(slug, route, { replace: true });
+    }
+  }, [route, slug, status, unnamed]);
+
   return (
-    <QueryClientContext value={client}>
-      <ProjectsClientContext value={projects}>
-        <CatalogClientContext value={catalog}>
-          <ConsoleShell
-            areas={areas}
-            route={route}
-            navigate={navigate}
-            actions={
-              <OrgSwitcher
-                className="sw-org-switcher"
-                label="Org"
-                createOrgLabel="New org"
-                onCreateOrg={() => {
-                  void openPage(CREATE_ORG_PATH);
-                }}
-              />
-            }
-          >
-            {route.view === 'not-found' ? (
-              <NotFoundPage navigate={navigate} />
-            ) : route.view === 'projects' ? (
-              routeOrg.status === 'open' ? (
-                <ProjectsPage
-                  key={routeOrg.orgId}
-                  orgId={routeOrg.orgId}
-                  projectId={route.projectId}
+    <OrgSlugContext value={slug}>
+      <QueryClientContext value={client}>
+        <ProjectsClientContext value={projects}>
+          <CatalogClientContext value={catalog}>
+            <ConsoleShell
+              areas={CONSOLE_AREAS}
+              route={route}
+              navigate={navigate}
+              actions={
+                <OrgSwitcher
+                  className="sw-org-switcher"
+                  label="Org"
+                  createOrgLabel="New org"
+                  onCreateOrg={() => {
+                    void openPage(CREATE_ORG_PATH);
+                  }}
+                />
+              }
+            >
+              {openedOrg ? (
+                <ConsoleView
+                  key={orgId}
+                  orgId={orgId}
+                  route={route}
                   navigate={navigate}
                 />
-              ) : routeOrg.status === 'switching' ? (
-                <Loading label="Switching org" />
+              ) : status !== 'not-found' ? (
+                <Loading label="Opening the org" />
               ) : (
                 <section data-testid="page-org-not-found">
                   <h2>Not found</h2>
                   <ErrorNotice message="There is no such org, or you are not a member of it." />
                 </section>
-              )
-            ) : route.view === 'trace' ? (
-              <TracePage
-                key={`${org.orgId}:${route.traceId}`}
-                traceId={route.traceId}
-                spanId={route.spanId}
-                aroundMs={route.aroundMs}
-                from={route.from}
-                navigate={navigate}
-              />
-            ) : route.view === 'traces' ? (
-              <TraceListPage
-                key={org.orgId}
-                orgId={org.orgId}
-                search={route.search}
-                navigate={navigate}
-              />
-            ) : (
-              <LogSearchPage
-                key={org.orgId}
-                orgId={org.orgId}
-                search={route.search}
-                navigate={navigate}
-              />
-            )}
-          </ConsoleShell>
-        </CatalogClientContext>
-      </ProjectsClientContext>
-    </QueryClientContext>
+              )}
+            </ConsoleShell>
+          </CatalogClientContext>
+        </ProjectsClientContext>
+      </QueryClientContext>
+    </OrgSlugContext>
   );
+}
+
+/**
+ * Carries a route over to another org. A project or a trace belongs to one org,
+ * so those go to the list they came from; a search is kept.
+ *
+ * @param route - The route on screen when the org changed.
+ * @returns The route to open in the new org.
+ */
+function routeInAnotherOrg(route: ConsoleRoute): ConsoleRoute {
+  if (route.view === 'projects') {
+    return { view: 'projects', projectId: null };
+  }
+  if (route.view === 'trace') {
+    return { view: 'traces', search: route.from ?? DEFAULT_TRACE_SEARCH };
+  }
+  return route;
+}
+
+/** Props for {@link ConsoleView}. */
+interface ConsoleViewProps {
+  /** The org to show. */
+  readonly orgId: string;
+  /** The route on screen. */
+  readonly route: ConsoleRoute;
+  /** Pushes a route onto the history. */
+  readonly navigate: (route: ConsoleRoute) => void;
+}
+
+/**
+ * Picks the view a route names.
+ *
+ * @param props - The org, the route and the navigator.
+ * @returns The view.
+ */
+function ConsoleView({ orgId, route, navigate }: ConsoleViewProps) {
+  switch (route.view) {
+    case 'not-found':
+      return <NotFoundPage navigate={navigate} />;
+    case 'projects':
+      return (
+        <ProjectsPage
+          orgId={orgId}
+          projectId={route.projectId}
+          navigate={navigate}
+        />
+      );
+    case 'trace':
+      return (
+        <TracePage
+          key={route.traceId}
+          traceId={route.traceId}
+          spanId={route.spanId}
+          aroundMs={route.aroundMs}
+          from={route.from}
+          navigate={navigate}
+        />
+      );
+    case 'traces':
+      return (
+        <TraceListPage
+          orgId={orgId}
+          search={route.search}
+          navigate={navigate}
+        />
+      );
+    case 'logs':
+      return (
+        <LogSearchPage
+          orgId={orgId}
+          search={route.search}
+          navigate={navigate}
+        />
+      );
+  }
 }

@@ -12,6 +12,8 @@ import {
 const TRACE = 'ab'.repeat(16);
 const SPAN = 'cd'.repeat(8);
 
+const LOGS: ConsoleRoute = { view: 'logs', search: DEFAULT_LOG_SEARCH };
+
 describe('console locations', () => {
   it.each([
     ['/nowhere', ''],
@@ -19,21 +21,51 @@ describe('console locations', () => {
     ['/', '?view=nowhere'],
     ['/', '?view='],
   ])('does not find %s%s', (pathname, search) => {
-    expect(parseLocation(pathname, search)).toEqual({ view: 'not-found' });
-  });
-
-  it('opens the log search at the console’s root', () => {
-    expect(parseLocation('/', '')).toEqual({
-      view: 'logs',
-      search: DEFAULT_LOG_SEARCH,
+    expect(parseLocation(pathname, search)).toEqual({
+      org: null,
+      route: { view: 'not-found' },
     });
   });
 
-  it('writes an absolute link, so one from an unknown page works', () => {
-    expect(consoleHref({ view: 'logs', search: DEFAULT_LOG_SEARCH })).toBe('/');
-    expect(consoleHref({ view: 'traces', search: DEFAULT_TRACE_SEARCH })).toBe(
-      '/?view=traces'
-    );
+  it('opens the log search at the console’s root, in no named org', () => {
+    expect(parseLocation('/', '')).toEqual({ org: null, route: LOGS });
+  });
+
+  it.each(['/o/acme', '/o/acme/'])('reads the org from %s', (pathname) => {
+    expect(parseLocation(pathname, '?view=projects&project=prj_1')).toEqual({
+      org: { by: 'slug', slug: 'acme' },
+      route: { view: 'projects', projectId: 'prj_1' },
+    });
+  });
+
+  it('reads the org id of a link from before slugs, unless it is malformed', () => {
+    const projects = { view: 'projects', projectId: null };
+    expect(parseLocation('/', '?view=projects&org=org_01')).toEqual({
+      org: { by: 'id', orgId: 'org_01' },
+      route: projects,
+    });
+    expect(parseLocation('/', '?view=projects&org=a%2Fb')).toEqual({
+      org: null,
+      route: projects,
+    });
+  });
+
+  it('goes by the slug when a URL carries both', () => {
+    expect(parseLocation('/o/acme', '?org=org_02').org).toEqual({
+      by: 'slug',
+      slug: 'acme',
+    });
+  });
+
+  it('writes an absolute link into the org, so one from any page works', () => {
+    const traces: ConsoleRoute = {
+      view: 'traces',
+      search: DEFAULT_TRACE_SEARCH,
+    };
+    expect(consoleHref('acme', LOGS)).toBe('/o/acme');
+    expect(consoleHref('acme', traces)).toBe('/o/acme?view=traces');
+    expect(consoleHref(null, LOGS)).toBe('/');
+    expect(consoleHref('../a?b', LOGS)).toBe('/o/..%2Fa%3Fb');
   });
 
   it('stays not found through a round trip', () => {
@@ -136,18 +168,16 @@ describe('console routes', () => {
     });
   });
 
-  it('round-trips a projects route and drops a malformed org or project', () => {
+  it('round-trips a projects route and drops a malformed project', () => {
     const route: ConsoleRoute = {
       view: 'projects',
-      orgId: 'org_01',
       projectId: 'prj_01',
     };
 
-    expect(routeHref(route)).toBe('?view=projects&org=org_01&project=prj_01');
+    expect(routeHref(route)).toBe('?view=projects&project=prj_01');
     expect(parseRoute(routeHref(route))).toEqual(route);
-    expect(parseRoute('?view=projects&org=a%2Fb&project=prj_01')).toEqual({
+    expect(parseRoute('?view=projects&project=a%2Fb')).toEqual({
       view: 'projects',
-      orgId: null,
       projectId: null,
     });
   });

@@ -90,7 +90,7 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
       const project = await client.createProject(orgId, trimmed, signal);
       setName('');
       setVersion((current) => current + 1);
-      navigate({ view: 'projects', orgId, projectId: project.projectId });
+      navigate({ view: 'projects', projectId: project.projectId });
     });
   }
 
@@ -99,7 +99,6 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
       <aside className="sw-projects__list" aria-labelledby="sw-projects-title">
         <h2 id="sw-projects-title">Projects</h2>
         <ProjectList
-          orgId={orgId}
           projectId={projectId}
           projects={projects}
           loadMore={loadMore}
@@ -140,8 +139,6 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
 
 /** Props for {@link ProjectList}. */
 interface ProjectListProps {
-  /** The org. */
-  readonly orgId: string;
   /** The selected project, or null. */
   readonly projectId: string | null;
   /** The listing's state. */
@@ -159,7 +156,6 @@ interface ProjectListProps {
  * @returns The list, or its loading, error or empty state.
  */
 function ProjectList({
-  orgId,
   projectId,
   projects,
   loadMore,
@@ -181,7 +177,7 @@ function ProjectList({
           <li key={project.projectId}>
             <RouteLink
               navigate={navigate}
-              to={{ view: 'projects', orgId, projectId: project.projectId }}
+              to={{ view: 'projects', projectId: project.projectId }}
               className={
                 project.projectId === projectId
                   ? 'sw-project-link sw-project-link--active'

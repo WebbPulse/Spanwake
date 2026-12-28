@@ -101,6 +101,15 @@ function catalogOf(orgId: string): string {
   return `/v1/orgs/${orgId}/catalog`;
 }
 
+/**
+ * Reads the address bar.
+ *
+ * @returns The path and query string.
+ */
+function currentUrl(): string {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
 afterEach(() => {
   window.history.replaceState(null, '', '/');
   window.localStorage.clear();
@@ -121,11 +130,11 @@ describe('guarded routes', () => {
 
   it('returns to the page the visitor asked for after signing in', async () => {
     const api = new FakeApi({ signedIn: false });
-    openConsole(`/?view=projects&org=${ORG_B.org_id}`, api);
+    openConsole('/o/globex?view=projects', api);
     await signIn(FAKE_PASSWORD);
 
     expect(await screen.findByTestId('page-projects')).toBeInTheDocument();
-    expect(window.location.search).toContain(ORG_B.org_id);
+    expect(currentUrl()).toBe('/o/globex?view=projects');
     expect(api.callsTo(projectsOf(ORG_A.org_id))).toEqual([]);
   });
 
@@ -168,15 +177,63 @@ describe('access token', () => {
 describe('orgs', () => {
   it('re-scopes projects and the URL when the org is switched', async () => {
     const api = new FakeApi();
-    openConsole(`/?view=projects&org=${ORG_A.org_id}&project=prj_1`, api);
+    openConsole('/o/acme?view=projects&project=prj_1', api);
     await screen.findByTestId('page-projects');
     await pickOrg(ORG_B.org_id);
 
     await waitFor(() => {
       expect(api.callsTo(projectsOf(ORG_B.org_id))).not.toEqual([]);
     });
-    expect(window.location.search).toContain(ORG_B.org_id);
-    expect(window.location.search).not.toContain('prj_1');
+    expect(currentUrl()).toBe('/o/globex?view=projects');
+  });
+
+  it('goes back to the org it was switched from', async () => {
+    const api = new FakeApi();
+    openConsole('/o/acme?view=projects', api);
+    await screen.findByTestId('page-projects');
+    await pickOrg(ORG_B.org_id);
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/o/globex?view=projects');
+    });
+    window.history.back();
+    await waitFor(() => {
+      expect(api.callsTo(projectsOf(ORG_A.org_id))).toHaveLength(2);
+    });
+    expect(currentUrl()).toBe('/o/acme?view=projects');
+    expect(screen.getByRole('combobox', { name: 'Org' })).toHaveValue(
+      ORG_A.org_id
+    );
+  });
+
+  it('leaves a trace for the trace list when the org is switched', async () => {
+    const api = new FakeApi();
+    openConsole(`/o/acme?view=trace&trace=${'ab'.repeat(16)}`, api);
+    await screen.findByTestId('page-trace');
+    await pickOrg(ORG_B.org_id);
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(currentUrl()).toBe('/o/globex?view=traces');
+  });
+
+  it('names the current org in a URL that names none', async () => {
+    openConsole('/?view=traces&errors=1', new FakeApi());
+    await screen.findByTestId('page-traces');
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/o/acme?view=traces&errors=1');
+    });
+    expect(screen.getByRole('link', { name: 'Logs' })).toHaveAttribute(
+      'href',
+      '/o/acme'
+    );
+  });
+
+  it('moves a link that names the org by its id to the slug', async () => {
+    const api = new FakeApi();
+    openConsole(`/?view=projects&org=${ORG_B.org_id}&project=prj_1`, api);
+    await screen.findByTestId('page-projects');
+    await waitFor(() => {
+      expect(currentUrl()).toBe('/o/globex?view=projects&project=prj_1');
+    });
+    expect(api.callsTo(projectsOf(ORG_A.org_id))).toEqual([]);
   });
 
   it('runs the log search again when the org is switched', async () => {
@@ -194,7 +251,7 @@ describe('orgs', () => {
 
   it('runs the trace search in the org switched to, keeping its filters', async () => {
     const api = new FakeApi();
-    openConsole('/?view=traces&errors=1', api);
+    openConsole('/o/acme?view=traces&errors=1', api);
     await waitFor(() => {
       expect(api.callsTo(traceSearchOf(ORG_A.org_id))).toHaveLength(1);
     });
@@ -204,7 +261,7 @@ describe('orgs', () => {
       expect(api.callsTo(traceSearchOf(ORG_B.org_id))).toHaveLength(1);
     });
     expect(api.callsTo(traceSearchOf(ORG_A.org_id))).toHaveLength(1);
-    expect(window.location.search).toContain('errors=1');
+    expect(currentUrl()).toBe('/o/globex?view=traces&errors=1');
   });
 
   it('reads the pickers’ values from the org switched to', async () => {
@@ -221,11 +278,23 @@ describe('orgs', () => {
     expect(api.callsTo(catalogOf(ORG_A.org_id))).toHaveLength(2);
   });
 
-  it('shows not found for an org the user is not in', async () => {
+  it.each([
+    '/o/initech',
+    '/o/initech?view=traces',
+    `/o/initech?view=trace&trace=${'ab'.repeat(16)}`,
+    '/o/initech?view=projects&project=prj_1',
+    `/?view=projects&org=${OTHER_ORG_ID}`,
+  ])('asks nothing for %s, an org the user is not in', async (url) => {
     const api = new FakeApi();
-    openConsole(`/?view=projects&org=${OTHER_ORG_ID}`, api);
+    openConsole(url, api);
     expect(await screen.findByTestId('page-org-not-found')).toBeInTheDocument();
-    expect(api.callsTo(projectsOf(OTHER_ORG_ID))).toEqual([]);
+    expect(currentUrl()).toBe(url);
+    expect(api.calls.filter((call) => call.url.includes('/v1/orgs'))).toEqual(
+      []
+    );
+    fireEvent.click(screen.getByRole('link', { name: 'Logs' }));
+    expect(await screen.findByTestId('page-logs')).toBeInTheDocument();
+    expect(currentUrl()).toBe('/o/acme');
   });
 
   it('has a user with no org create one, then opens it', async () => {
@@ -241,6 +310,22 @@ describe('orgs', () => {
       name: 'Café Ops',
       slug: 'cafe-ops',
     });
+    expect(currentUrl()).toBe('/o/cafe-ops?view=projects');
+    expect(
+      screen.getByRole('option', { name: 'Café Ops' })
+    ).toBeInTheDocument();
+  });
+
+  it('waits for a new org the list does not hold yet', async () => {
+    const api = new FakeApi({ orgs: [] });
+    api.staleReads = 1;
+    openConsole('/', api);
+    await screen.findByRole('heading', { name: 'Create your first org' });
+    fill('Name', 'Acme');
+    press('Create org');
+
+    expect(await screen.findByTestId('page-projects')).toBeInTheDocument();
+    expect(api.callsTo('/v1/orgs')).toHaveLength(1);
   });
 
   it('refuses a malformed short name before calling the API', async () => {

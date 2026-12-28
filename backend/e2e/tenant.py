@@ -95,6 +95,18 @@ type MintAdmin = Callable[[], str]
 """Mints a fresh, short-lived admin token."""
 
 
+def org_slug_for(run_id: str) -> str:
+    """Name the org an account owns.
+
+    Args:
+        run_id: The id the account is derived from.
+
+    Returns:
+        The org's slug.
+    """
+    return f"e2e-{run_id}"
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunAccount:
     """The names and password one run attempt uses.
@@ -115,7 +127,7 @@ class RunAccount:
     @property
     def org_slug(self) -> str:
         """The org's slug, which is also its name."""
-        return f"e2e-{self.run_id}"
+        return org_slug_for(self.run_id)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -284,6 +296,52 @@ def derive_account(signer: Signer, run_id: str) -> RunAccount:
     with guarded("Deriving the run's password"):
         signature = signer.sign(f"{DERIVATION_CONTEXT}{run_id}".encode())
         return RunAccount(run_id=run_id, password=f"Aa1-{hashlib.sha256(signature).hexdigest()}")
+
+
+def newcomer_run_id(run_id: str) -> str:
+    """Name the run's second account, whose user starts without an org.
+
+    Args:
+        run_id: The workflow run id and attempt.
+
+    Returns:
+        The id to derive that account from.
+    """
+    return f"{run_id}-newcomer"
+
+
+def newcomer_org_slug(run_id: str) -> str:
+    """Name the one org the newcomer may create, which removing their account deletes.
+
+    Args:
+        run_id: The workflow run id and attempt.
+
+    Returns:
+        The org's slug, which is also its name.
+    """
+    return org_slug_for(newcomer_run_id(run_id))
+
+
+def open_newcomer(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin, mask: Mask) -> Credentials:
+    """Create a user who belongs to no org.
+
+    Args:
+        client: A client carrying no identity.
+        account: The account to create.
+        mint_admin: Mints the token that creates the user.
+        mask: Hides each credential in the log.
+
+    Returns:
+        What the user signs in with.
+
+    Raises:
+        TenantError: When the user could not be created.
+    """
+    with guarded("Creating the run's newcomer"):
+        response = _create_user(client, account, mint_admin(), mask)
+        _require(response, f"POST {CREATE_PATH}", HTTPStatus.CREATED)
+        user_id = str(response.json()["user_id"])
+        return Credentials(email=account.email, password=account.password, user_id=user_id, ephemeral=True)
 
 
 def open_tenant(client: E2EClient, account: RunAccount, *, mint_admin: MintAdmin, mask: Mask) -> Tenant:

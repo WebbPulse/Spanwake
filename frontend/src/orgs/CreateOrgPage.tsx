@@ -12,7 +12,7 @@ import {
   AccountScreen,
   SignOutButton,
 } from '../account/AccountScreen';
-import { routeHref } from '../navigation/route';
+import { consoleHref } from '../navigation/route';
 import { useAction } from '../projects/useAction';
 import type { CreateOrg } from './client';
 import { isSlug, slugFromName } from './slug';
@@ -55,7 +55,7 @@ export function CreateOrgPage({ createOrg, first }: CreateOrgPageProps) {
     create.run(async (signal) => {
       const org = await createOrg(body, signal);
       await navigate(
-        `/${routeHref({ view: 'projects', orgId: org.orgId, projectId: null })}`,
+        consoleHref(org.slug, { view: 'projects', projectId: null }),
         { replace: true }
       );
     });

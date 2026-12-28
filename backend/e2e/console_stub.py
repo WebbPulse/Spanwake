@@ -7,9 +7,10 @@ account, and nothing reaches a real API.
 
 from __future__ import annotations
 
+import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
 import httpx
@@ -22,6 +23,7 @@ type Json = str | int | list[Json] | dict[str, Json] | None
 API_REQUEST: Final = re.compile(r"^https?://[^/]+/(api/auth|v1)/")
 ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ0"
 OTHER_ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ1"
+NEW_ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ2"
 FAKE_SESSION: Final = "e30.eyJzdWIiOiJ1c2VyLTEifQ.unsigned"
 TRACE_ID: Final = "a" * 32
 FAILED_SPAN_ID: Final = "2" * 16
@@ -49,10 +51,12 @@ class ApiStub:
             `failing` for requests that are refused and `pending` for queries that never finish.
         user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
             one whose orgs cannot be read and `visitor` for nobody signed in.
+        created: The orgs the page created, which the user then owns too.
     """
 
     data: Literal["full", "empty", "failing", "pending"] = "full"
     user: Literal["member", "no-org", "orgs-refused", "visitor"] = "member"
+    created: list[Json] = field(default_factory=list)
 
     def install(self, page: Page) -> None:
         """Answer the page's API requests.
@@ -85,9 +89,19 @@ class ApiStub:
         elif parts[3:4] == ["catalog"]:
             route.fulfill(json=self._catalog(url.params["kind"]))
         elif path == "/v1/orgs":
-            route.fulfill(status=201, json=_org(ORG_ID, "Acme"))
+            self._create_org(route)
         else:
             route.fulfill(json=self._projects(method, parts[3:]))
+
+    def _create_org(self, route: Route) -> None:
+        """Create the org a request asks for, which the user's profile lists from then on.
+
+        Args:
+            route: The intercepted request.
+        """
+        name = str(json.loads(route.request.post_data or "{}")["name"])
+        self.created.append(_org(NEW_ORG_ID, name))
+        route.fulfill(status=201, json=self.created[-1])
 
     def _answer_identity(self, route: Route, path: str) -> None:
         """Answer an identity request: the session, and refusals of everything a visitor sends.
@@ -115,6 +129,7 @@ class ApiStub:
             route.fulfill(status=403, json=_refusal(403, "FORBIDDEN"))
             return
         orgs: list[Json] = [] if self.user == "no-org" else [_org(ORG_ID, "Acme"), _org(OTHER_ORG_ID, "Globex")]
+        orgs += self.created
         route.fulfill(json={"id": "user-1", "email": "ada@example.test", "display_name": "Ada", "orgs": orgs})
 
     def _query(self, method: str, parts: list[str]) -> Json:

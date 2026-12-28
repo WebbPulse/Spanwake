@@ -1,10 +1,11 @@
 /**
- * A link to another console route that navigates in place.
+ * A link to another console route in the current org that navigates in place.
  *
  * @packageDocumentation
  */
 
-import type { MouseEvent, ReactNode } from 'react';
+import { use, type MouseEvent, type ReactNode } from 'react';
+import { OrgSlugContext } from './orgSlug';
 import { consoleHref, type ConsoleRoute } from './route';
 
 /** Props for {@link RouteLink}. */
@@ -35,6 +36,8 @@ export function RouteLink({
   className,
   current = false,
 }: RouteLinkProps) {
+  const orgSlug = use(OrgSlugContext);
+
   /**
    * Navigates in place unless a modifier asks for a new tab or window.
    *
@@ -55,7 +58,7 @@ export function RouteLink({
   }
   return (
     <a
-      href={consoleHref(to)}
+      href={consoleHref(orgSlug, to)}
       onClick={onClick}
       className={className}
       aria-current={current ? 'page' : undefined}

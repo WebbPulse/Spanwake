@@ -16,7 +16,16 @@ from _pytest.capture import CaptureManager
 from webbpulse.e2e import ExpectVisible, Goto, Journey, LoginForm, RouteSpec
 
 from e2e.staging import StagingIdentity
-from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
+from e2e.tenant import (
+    TenantError,
+    derive_account,
+    mask_in_runner_log,
+    newcomer_run_id,
+    open_newcomer,
+    open_tenant,
+    remove_run,
+    revoke_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -25,6 +34,7 @@ if TYPE_CHECKING:
     from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
+    from webbpulse.e2e.ephemeral import Credentials
 
     from e2e.tenant import Tenant
 
@@ -233,6 +243,40 @@ def tenant(
                 revoke_key(opened)
         except TenantError as error:
             _warn(request, str(error))
+        try:
+            remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+        except TenantError as error:
+            _warn(request, str(error))
+
+
+@pytest.fixture
+def newcomer(
+    request: pytest.FixtureRequest,
+    e2e_env: E2EEnvironment,
+    anon: E2EClient,
+    boto3_session: Session,
+    mask: Callable[[str], None],
+) -> Iterator[Credentials]:
+    """Create a user in no org, and delete them and the org named after their account at the end.
+
+    A failure to delete them is a warning, as it is for `tenant`.
+
+    Args:
+        request: The fixture request.
+        e2e_env: The environment under test.
+        anon: A client carrying no identity.
+        boto3_session: The run's AWS session.
+        mask: Hides each credential in the log.
+
+    Yields:
+        What the user signs in with.
+    """
+    identity = _identity(e2e_env, boto3_session)
+    account = derive_account(identity.signer(), newcomer_run_id(e2e_env.run_id))
+    housekeeping = anon.unrecorded(None)
+    try:
+        yield open_newcomer(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
+    finally:
         try:
             remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
         except TenantError as error:

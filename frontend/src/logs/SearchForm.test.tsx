@@ -30,7 +30,6 @@ function renderForm(
     <SearchForm
       initial={initial}
       facets={facets}
-      orgId="org_1"
       navigate={vi.fn()}
       onSearch={onSearch}
     />

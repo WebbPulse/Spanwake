@@ -6,8 +6,12 @@
  */
 
 import { ApiClient, type ApiClientOptions } from '@webbpulse/api-client';
-import { parseOrgSummary, type OrgSummary } from '@webbpulse/tenancy';
-import type { ApiRequester } from '../api/client';
+import {
+  fetchMyOrgs,
+  parseOrgSummary,
+  type OrgSummary,
+} from '@webbpulse/tenancy';
+import { timerSleep, type ApiRequester } from '../api/client';
 import { isRecord } from '../api/decode';
 
 /** The route that answers the signed-in user's profile and orgs. */
@@ -66,17 +70,55 @@ export type CreateOrg = (
   signal: AbortSignal
 ) => Promise<OrgSummary>;
 
+/** How often the org list is read for a new org before moving on without it. */
+const LISTING_READS = 5;
+
+/** How long to wait between those reads, in milliseconds. */
+const LISTING_INTERVAL_MS = 400;
+
 /**
- * Builds the call that creates an org.
+ * Waits for a new org to show up in its owner's org list, which can lag the
+ * write. Opening the console before then would send a user with one org back to
+ * creating their first.
+ *
+ * @param orgList - The client the org list is read through.
+ * @param orgId - The new org.
+ * @param signal - Stops the wait.
+ */
+async function waitUntilListed(
+  orgList: ApiClient,
+  orgId: string,
+  signal: AbortSignal
+): Promise<void> {
+  for (let read = 1; read <= LISTING_READS; read += 1) {
+    const orgs = await fetchMyOrgs(orgList, { path: PROFILE_PATH, signal });
+    if (orgs.some((org) => org.orgId === orgId) || read === LISTING_READS) {
+      return;
+    }
+    await timerSleep(LISTING_INTERVAL_MS, signal);
+  }
+}
+
+/**
+ * Builds the call that creates an org and waits for its owner's org list to
+ * hold it. The org exists even when the list cannot be read, so that is not a
+ * failure to create it.
  *
  * @param request - The authenticated request function.
+ * @param orgList - The client the org list is read through.
  * @returns The call.
  */
-export function createOrgCreator(request: ApiRequester): CreateOrg {
-  return (org, signal) =>
-    request(
+export function createOrgCreator(
+  request: ApiRequester,
+  orgList: ApiClient
+): CreateOrg {
+  return async ({ name, slug }, signal) => {
+    const org = await request(
       ORGS_PATH,
-      { method: 'POST', body: { name: org.name, slug: org.slug }, signal },
+      { method: 'POST', body: { name, slug }, signal },
       (value) => parseOrgSummary(value)
     );
+    await waitUntilListed(orgList, org.orgId, signal).catch(() => undefined);
+    return org;
+  };
 }

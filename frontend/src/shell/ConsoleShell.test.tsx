@@ -7,7 +7,7 @@ import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import type { ConsoleRoute } from '../navigation/route';
 import { FakeApi } from '../test/FakeApi';
 import { THEME_STORAGE_KEY, themeStore } from '../theme/themeStore';
-import { consoleAreas } from './areas';
+import { CONSOLE_AREAS } from './areas';
 import { ConsoleShell } from './ConsoleShell';
 
 const LOGS: ConsoleRoute = { view: 'logs', search: DEFAULT_LOG_SEARCH };
@@ -24,7 +24,7 @@ function shell(children: ReactNode, route: ConsoleRoute = LOGS) {
     <MemoryRouter>
       <AuthProvider client={new FakeApi().auth}>
         <ConsoleShell
-          areas={consoleAreas('org_01')}
+          areas={CONSOLE_AREAS}
           route={route}
           navigate={vi.fn()}
           actions={null}
