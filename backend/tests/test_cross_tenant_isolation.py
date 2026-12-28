@@ -66,7 +66,6 @@ from app.domains.query.dependencies import (
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
 from app.domains.query.memory import InMemoryQueryRegistry, InMemoryScanMeter
 from app.domains.query.page_tokens import PageTokenCodec
-from app.domains.query.retired import require_signed_in
 from app.domains.saved_searches.dependencies import get_saved_search_store
 from app.settings import get_settings
 from app.wiring import build_app
@@ -201,19 +200,6 @@ def membership(org_id: str, authorization: Annotated[str, Header()] = "") -> Org
     return OrgContext(org=org, user_id=f"owner-{org.org_id}", role="owner")
 
 
-def signed_in(authorization: Annotated[str, Header()] = "") -> None:
-    """Verify the caller's bearer token, for the retired routes, which name no org.
-
-    Args:
-        authorization: The request's Authorization header.
-
-    Raises:
-        HTTPException: 401 for an unknown token.
-    """
-    if authorization.removeprefix("Bearer ") not in _org_by_token():
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
-
-
 @pytest.fixture
 def store(tmp_path: Path) -> Store:
     """Provide an empty Parquet root for the seeded telemetry.
@@ -258,7 +244,6 @@ def isolation_app(
     model = FakeModel()
     app.dependency_overrides[get_org_context] = membership
     app.dependency_overrides[get_deletion_context] = membership
-    app.dependency_overrides[require_signed_in] = signed_in
     app.dependency_overrides[get_query_engine] = lambda: engine
     app.dependency_overrides[get_query_registry] = lambda: registry
     app.dependency_overrides[get_scan_meter] = lambda: meter

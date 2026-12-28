@@ -27,15 +27,6 @@ GROUP: Final = f"{ORG}/error-groups/{'a' * 32}"
 
 PROTECTED_REQUESTS: Final = (
     ("GET", "/v1/me"),
-    ("POST", "/v1/query/logs"),
-    ("POST", "/v1/query/traces"),
-    ("POST", "/v1/query/histograms"),
-    ("POST", "/v1/query/errors"),
-    ("POST", "/v1/query/latency"),
-    ("POST", "/v1/query/trace-search"),
-    ("GET", "/v1/query/some-query"),
-    ("GET", "/v1/query/some-query/results"),
-    ("POST", f"/v1/analysis/traces/{'a' * 32}/explain"),
     ("POST", f"{ORG}/query/logs"),
     ("POST", f"{ORG}/query/traces"),
     ("POST", f"{ORG}/query/histograms"),
@@ -68,7 +59,7 @@ PROTECTED_REQUESTS: Final = (
     ("PATCH", f"{ORG}/saved-searches/some-search"),
     ("DELETE", f"{ORG}/saved-searches/some-search"),
 )
-"""One request per route the identity authorizer guards, retired paths included, except the public price list."""
+"""One request per route the identity authorizer guards, except the public price list."""
 
 
 @pytest.mark.parametrize("identity_enabled", [None, "false"], ids=["unset", "false"])
