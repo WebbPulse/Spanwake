@@ -33,8 +33,8 @@ MAIL_SKIPPED_FROM: Final = Version("0.250.0")
 """The first webbpulse release that sends no mail to the reserved e2e addresses."""
 
 SIGN_UP_SKIPPED: Final = (
-    "The deployed webbpulse still mails the reserved e2e addresses, which staging's mail sandbox refuses, "
-    "so signing up answers 503. The case runs from webbpulse 0.250.0."
+    "Needs webbpulse 0.250.0, the first release that sends no mail to the reserved e2e addresses. "
+    "An older one mails them, and each such send can bounce against the SES account."
 )
 
 

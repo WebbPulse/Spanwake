@@ -1,4 +1,4 @@
-"""The deployed build's identity mail: its routes, its per-recipient cap and its sandbox gate."""
+"""The deployed build's identity mail: its routes and its per-recipient cap."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from webbpulse.testing import create_table
 
 from app.domains.identity.mail import EMAILS_PER_RECIPIENT, build_capped_email_sender
 from app.domains.identity.router import build_identity_settings
-from app.settings import get_settings, reset_settings_cache
+from app.settings import get_settings
 from app.wiring import DOMAINS, build_app
 from tests.domains.identity.conftest import EMAIL_FROM
 
@@ -126,16 +126,3 @@ def test_one_address_is_mailed_no_more_than_its_cap(
 
     sender.send(message_to("other@example.com"))
     assert sent_count() == EMAILS_PER_RECIPIENT + 1
-
-
-def test_a_verified_recipient_list_drops_every_other_address(monkeypatch: pytest.MonkeyPatch, mocked_ses: None) -> None:
-    """With `SES_VERIFIED_RECIPIENTS` set, only the listed addresses are mailed."""
-    _ = mocked_ses
-    monkeypatch.setenv("SES_VERIFIED_RECIPIENTS", f'["{EMAIL}"]')
-    reset_settings_cache()
-    sender = deployed_sender()
-
-    sender.send(message_to("other@example.com"))
-    assert sent_count() == 0
-    sender.send(message_to(EMAIL))
-    assert sent_count() == 1

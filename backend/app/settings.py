@@ -24,8 +24,6 @@ class Settings(BaseServiceSettings):
         telemetry_glue_database: The Glue database holding the `logs` and `spans` tables; empty refuses every query.
         identity_enabled: Whether the API serves the console's sign-in under `/api/auth`. Off until the
             identity tables, signing keys and `IDENTITY_*` variables exist.
-        ses_verified_recipients: The only addresses identity mail may go to while SES is in its sandbox;
-            empty allows every address.
     """
 
     dynamodb_table_prefix: str = "spanwake-local"
@@ -35,7 +33,6 @@ class Settings(BaseServiceSettings):
     telemetry_athena_workgroup: str = ""
     telemetry_glue_database: str = ""
     identity_enabled: bool = False
-    ses_verified_recipients: frozenset[str] = frozenset()
 
 
 @lru_cache(maxsize=1)

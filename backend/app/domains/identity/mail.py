@@ -1,4 +1,4 @@
-"""The sender for verification and reset mail: SES, behind a per-recipient cap and a sandbox gate.
+"""The sender for verification and reset mail: SES, behind a per-recipient cap.
 
 The cap counts on the `<prefix>-rate-limits` table the issuer's own rate limits use, one row per
 recipient and hour. It fails open, so a DynamoDB outage does not stop anyone signing in.
@@ -32,13 +32,12 @@ def build_capped_email_sender(settings: Settings, identity_settings: IdentitySet
     """Build the SES sender, creating its client on the call and never at import.
 
     Args:
-        settings: Names the table prefix, any local endpoint and the sandbox's verified recipients.
+        settings: Names the table prefix and any local endpoint.
         identity_settings: Names the from address and the SES configuration set.
 
     Returns:
         The sender, or None when `IDENTITY_EMAIL_FROM` is empty.
     """
-    verified = settings.ses_verified_recipients
     return build_email_sender(
         identity_settings,
         cap=EmailSendCap(
@@ -46,5 +45,4 @@ def build_capped_email_sender(settings: Settings, identity_settings: IdentitySet
             prefix=settings.dynamodb_table_prefix,
             endpoint_url=settings.dynamodb_endpoint_url,
         ),
-        verified_recipients=lambda: verified,
     )
