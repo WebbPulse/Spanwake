@@ -44,6 +44,7 @@ RUN_ID = "12345678901-1"
 INGEST_KEY = "swk_live_plaintext"
 GATE = "gate-header-value"
 REFRESH_COOKIE = "minted-cookie"
+SIGNALS = {"logs": {"ingested_bytes": 40}, "spans": {"ingested_bytes": 0}, "errors": {"ingested_bytes": 2}}
 
 browser_artifacts_dir = conftest.browser_artifacts_dir
 
@@ -146,7 +147,7 @@ class FakeApi:
                 self.live_keys.discard(key_id)
                 status = 204
             case ["GET ", "v1", "orgs", _, "usage"]:
-                return httpx.Response(200, json={"current": {"ingested_bytes": 42}})
+                return httpx.Response(200, json={"current": {"ingested_bytes": 42, "signals": SIGNALS}})
             case ["GET ", "v1", "me"]:
                 orgs = [{"org_id": slug, "role": "owner"} for slug in self.orgs]
                 return httpx.Response(200, json={"email": next(iter(self.users)), "orgs": orgs})
@@ -283,6 +284,7 @@ def test_opening_and_removing_leaves_nothing(api: FakeApi, account: RunAccount) 
     opened = open_tenant(api.client(), account, mint_admin=lambda: "admin-token", mask=masked.append)
     assert not api.is_clean()
     assert opened.ingested_bytes() == 42
+    assert opened.split_bytes() == (42, 42)
     assert opened.profile() == module.Profile(email=account.email, orgs={account.org_slug: "owner"})
     expires = datetime.fromisoformat(api.key_request["expires_at"])
     assert expires - datetime.now(UTC) <= timedelta(hours=2)
