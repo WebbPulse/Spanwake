@@ -1,0 +1,288 @@
+"""Settling the scans of queries whose status nobody read: counted once, for the right org, never in the way."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Final
+
+import pytest
+
+from app.db import TTL_ATTRIBUTE, repository
+from app.domains.query import settlement
+from app.domains.query.compiler import Caller, PartitionWindow
+from app.domains.query.filters import TraceRequest
+from app.domains.query.memory import InMemoryQueryRegistry, UnconfiguredQueryEngine
+from app.domains.query.ports import EngineUnavailableError, QueryRecord, QueryStatus, UnknownExecutionError
+from app.domains.query.router import QueryContext, start_trace_lookup
+from app.domains.query.settlement import settle_scans
+from app.domains.query.store import OUTSTANDING_BATCH, DynamoScanMeter
+from app.settings import get_settings
+
+if TYPE_CHECKING:
+    from mypy_boto3_dynamodb.service_resource import Table
+
+    from app.domains.query.compiler import CompiledQuery
+    from app.domains.query.ports import QueryState
+
+pytestmark = pytest.mark.anyio
+
+NOW: Final = datetime(2026, 12, 31, 23, 50, tzinfo=UTC)
+"""When the unread queries start."""
+
+LATER: Final = NOW + timedelta(hours=1)
+"""When they are settled: the next UTC month."""
+
+
+class FakeEngine(UnconfiguredQueryEngine):
+    """An engine whose executions report the outcomes a test gives them."""
+
+    def __init__(self, outcomes: dict[str, QueryStatus | Exception], *, delay: float = 0) -> None:
+        """Set the outcomes.
+
+        Args:
+            outcomes: What polling each execution id answers or raises.
+            delay: How long each poll takes, in seconds.
+        """
+        self.outcomes = outcomes
+        self.polled: list[str] = []
+        self._delay = delay
+
+    async def start(self, query: CompiledQuery) -> str:
+        """Accept the statement as a new running execution.
+
+        Args:
+            query: The compiled statement, unused.
+
+        Returns:
+            The execution id.
+        """
+        _ = query
+        execution_id = f"started-{len(self.outcomes)}"
+        self.outcomes[execution_id] = QueryStatus(state="running")
+        return execution_id
+
+    async def poll(self, execution_id: str) -> QueryStatus:
+        """Answer the outcome set for an execution.
+
+        Args:
+            execution_id: The execution id.
+
+        Returns:
+            Its status.
+        """
+        self.polled.append(execution_id)
+        await asyncio.sleep(self._delay)
+        outcome = self.outcomes[execution_id]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def scan_meter(at: datetime = LATER) -> DynamoScanMeter:
+    """Build a meter as one Lambda instance would, over the shared table.
+
+    Args:
+        at: The time its clock reads.
+
+    Returns:
+        The meter.
+    """
+    return DynamoScanMeter(repository(get_settings()), clock=lambda: at)
+
+
+async def expect(query_id: str, *, tenant_id: str = "org-a", at: datetime = NOW) -> None:
+    """Note a started query whose execution id is `exec-<query_id>`.
+
+    Args:
+        query_id: The query id.
+        tenant_id: The owning org.
+        at: When it starts.
+    """
+    await scan_meter(at).expect(
+        QueryRecord(query_id=query_id, tenant_id=tenant_id, shape="trace", execution_id=f"exec-{query_id}")
+    )
+
+
+def pending_keys(table: Table) -> set[tuple[str, str]]:
+    """Read every org's uncounted queries straight from the table.
+
+    Args:
+        table: The main table.
+
+    Returns:
+        Their keys.
+    """
+    return {
+        (str(item["PK"]), str(item["SK"])) for item in table.scan()["Items"] if str(item["SK"]).startswith("PENDING#")
+    }
+
+
+@pytest.mark.parametrize("state", ["succeeded", "failed", "cancelled"])
+async def test_a_finished_unread_query_is_counted_in_the_month_it_ran(table: Table, state: QueryState) -> None:
+    """However it ended, an unread query's scan reaches its org's total for its own month."""
+    engine = FakeEngine({"exec-q1": QueryStatus(state=state, bytes_scanned=4_096)})
+    await expect("q1")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert await scan_meter().total("org-a", NOW) == 4_096
+    assert await scan_meter().total("org-a", LATER) == 0
+    assert pending_keys(table) == set()
+
+
+async def test_settling_never_reads_or_credits_another_org(table: Table) -> None:
+    """One org's activity leaves another's unread query alone, and each is credited only its own."""
+    engine = FakeEngine(
+        {
+            "exec-q1": QueryStatus(state="succeeded", bytes_scanned=100),
+            "exec-q2": QueryStatus(state="succeeded", bytes_scanned=7),
+        }
+    )
+    await expect("q1", tenant_id="org-a")
+    await expect("q2", tenant_id="org-b")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert engine.polled == ["exec-q1"]
+    assert await scan_meter().total("org-a", NOW) == 100
+    assert await scan_meter().total("org-b", NOW) == 0
+    assert pending_keys(table) == {("QUERY_SCAN#org-b", "PENDING#q2")}
+
+    await settle_scans("org-b", engine=engine, meter=scan_meter())
+
+    assert await scan_meter().total("org-a", NOW) == 100
+    assert await scan_meter().total("org-b", NOW) == 7
+
+
+async def test_a_query_whose_status_was_read_is_not_settled_again(table: Table) -> None:
+    """Counting on the status read clears the query, so settling has nothing left to poll."""
+    engine = FakeEngine({"exec-q1": QueryStatus(state="succeeded", bytes_scanned=64)})
+    await expect("q1")
+    await scan_meter(NOW).record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64)
+
+    assert pending_keys(table) == set()
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert engine.polled == []
+    assert await scan_meter().total("org-a", NOW) == 64
+
+
+async def test_settling_races_status_reads_and_itself_without_counting_twice(table: Table) -> None:
+    """Several instances settling a query while a client reads its status count it once in all."""
+    _ = table
+    engine = FakeEngine({"exec-q1": QueryStatus(state="succeeded", bytes_scanned=64)})
+    await expect("q1")
+
+    await asyncio.gather(
+        *(settle_scans("org-a", engine=engine, meter=scan_meter()) for _instance in range(3)),
+        scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64),
+    )
+    await scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64)
+
+    assert await scan_meter().total("org-a", NOW) + await scan_meter().total("org-a", LATER) == 64
+
+
+async def test_a_running_query_waits_for_a_later_settlement(table: Table) -> None:
+    """A query still running is left outstanding and counted once it has finished."""
+    engine = FakeEngine({"exec-q1": QueryStatus(state="running", bytes_scanned=10)})
+    await expect("q1")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+    assert await scan_meter().total("org-a", NOW) == 0
+    assert len(pending_keys(table)) == 1
+
+    engine.outcomes["exec-q1"] = QueryStatus(state="succeeded", bytes_scanned=90)
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+    assert await scan_meter().total("org-a", NOW) == 90
+
+
+async def test_a_recent_query_is_left_to_its_client(table: Table) -> None:
+    """A query started seconds ago is not polled on top of its own client's polling."""
+    _ = table
+    engine = FakeEngine({})
+    await expect("q1", at=LATER - timedelta(seconds=30))
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert engine.polled == []
+
+
+async def test_one_unavailable_query_does_not_stop_the_others(table: Table) -> None:
+    """A poll that fails keeps that query outstanding, and the rest of the batch is counted."""
+    engine = FakeEngine(
+        {
+            "exec-q1": EngineUnavailableError("GetQueryExecution"),
+            "exec-q2": QueryStatus(state="succeeded", bytes_scanned=5),
+        }
+    )
+    await expect("q1")
+    await expect("q2")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert await scan_meter().total("org-a", NOW) == 5
+    assert pending_keys(table) == {("QUERY_SCAN#org-a", "PENDING#q1")}
+
+
+async def test_a_query_the_engine_forgot_is_dropped(table: Table) -> None:
+    """A query the engine no longer knows is not retried for ever, and nothing is counted for it."""
+    engine = FakeEngine({"exec-q1": UnknownExecutionError("exec-q1")})
+    await expect("q1")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert pending_keys(table) == set()
+    assert await scan_meter().total("org-a", NOW) == 0
+
+
+async def test_a_backlog_is_settled_a_batch_at_a_time(table: Table) -> None:
+    """One settlement polls a bounded batch, and repeated ones drain the rest."""
+    count = OUTSTANDING_BATCH + 2
+    names = [f"q{number:02}" for number in range(count)]
+    engine = FakeEngine({f"exec-{name}": QueryStatus(state="succeeded", bytes_scanned=1) for name in names})
+    for name in names:
+        await expect(name)
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+    assert len(engine.polled) == OUTSTANDING_BATCH
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+    assert await scan_meter().total("org-a", NOW) == count
+    assert pending_keys(table) == set()
+
+
+async def test_a_slow_engine_does_not_hold_the_request(table: Table, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Settling gives up quietly at its time limit and leaves the query outstanding."""
+    monkeypatch.setattr(settlement, "SETTLE_TIMEOUT_SECONDS", 0.5)
+    engine = FakeEngine({"exec-q1": QueryStatus(state="succeeded", bytes_scanned=1)}, delay=30)
+    await expect("q1")
+
+    await settle_scans("org-a", engine=engine, meter=scan_meter())
+
+    assert len(pending_keys(table)) == 1
+
+
+async def test_an_expected_query_expires_when_the_engine_stops_reporting_it(table: Table) -> None:
+    """An uncounted query is kept for the 45 days Athena reports on it, then expires."""
+    await expect("q1")
+
+    [item] = table.scan()["Items"]
+
+    assert item[TTL_ATTRIBUTE] == int((NOW + timedelta(days=45)).timestamp())
+
+
+async def test_starting_a_query_settles_the_orgs_earlier_unread_one(table: Table) -> None:
+    """The start route notes its own query and counts the org's previous one nobody polled."""
+    engine = FakeEngine({})
+    registry = InMemoryQueryRegistry()
+
+    for at in (NOW, LATER):
+        context = QueryContext(engine=engine, registry=registry, meter=scan_meter(at), window=PartitionWindow())
+        accepted = await start_trace_lookup(
+            TraceRequest(trace_id="a" * 32), Caller(tenant_id="org-a"), context, lambda: NOW
+        )
+        engine.outcomes["started-0"] = QueryStatus(state="succeeded", bytes_scanned=512)
+
+    assert await scan_meter().total("org-a", NOW) == 512
+    assert pending_keys(table) == {("QUERY_SCAN#org-a", f"PENDING#{accepted.query_id}")}

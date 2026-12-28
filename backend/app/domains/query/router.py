@@ -59,6 +59,7 @@ from app.domains.query.ports import (
     ScanMeter,
     UnknownExecutionError,
 )
+from app.domains.query.settlement import settle_scans
 from app.identity_bearer import REQUIRES_IDENTITY
 
 router = APIRouter(prefix="/v1/orgs/{org_id}/query", tags=["query"], dependencies=[REQUIRES_IDENTITY])
@@ -500,13 +501,12 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such query.")
 
 
-async def _start(compiled: CompiledQuery, engine: QueryEngine, registry: QueryRegistry) -> QueryAccepted:
-    """Start a compiled statement and record who owns it.
+async def _start(compiled: CompiledQuery, context: QueryContext) -> QueryAccepted:
+    """Start a compiled statement, record who owns it and settle the org's earlier unread scans.
 
     Args:
         compiled: The statement.
-        engine: The query engine.
-        registry: The query registry.
+        context: The query ports.
 
     Returns:
         The accepted query.
@@ -515,16 +515,18 @@ async def _start(compiled: CompiledQuery, engine: QueryEngine, registry: QueryRe
         HTTPException: 422 when the engine refuses a value, 503 when it cannot take the statement.
     """
     try:
-        execution_id = await engine.start(compiled)
+        execution_id = await context.engine.start(compiled)
     except QueryRejectedError as error:
         raise _rejected(error) from error
     except EngineUnavailableError as error:
         raise _unavailable() from error
-    query_id = uuid.uuid4().hex
-    await registry.register(
-        QueryRecord(query_id=query_id, tenant_id=compiled.tenant_id, shape=compiled.shape, execution_id=execution_id)
+    record = QueryRecord(
+        query_id=uuid.uuid4().hex, tenant_id=compiled.tenant_id, shape=compiled.shape, execution_id=execution_id
     )
-    return QueryAccepted(query_id=query_id, shape=compiled.shape, state="queued")
+    await context.meter.expect(record)
+    await context.registry.register(record)
+    await settle_scans(compiled.tenant_id, engine=context.engine, meter=context.meter)
+    return QueryAccepted(query_id=record.query_id, shape=compiled.shape, state="queued")
 
 
 async def _owned(query_id: str, caller: Caller, registry: QueryRegistry) -> QueryRecord:
@@ -622,7 +624,7 @@ async def start_log_search(body: LogSearchRequest, caller: CurrentCaller, contex
         compiled = compile_log_search(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.post("/traces", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
@@ -650,7 +652,7 @@ async def start_trace_lookup(
         compiled = compile_trace(body, caller, now=clock(), dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.post("/trace-search", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
@@ -672,7 +674,7 @@ async def start_trace_search(body: TraceSearchRequest, caller: CurrentCaller, co
         compiled = compile_trace_search(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.post("/histograms", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
@@ -694,7 +696,7 @@ async def start_histogram(body: HistogramRequest, caller: CurrentCaller, context
         compiled = compile_histogram(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.post("/errors", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
@@ -716,7 +718,7 @@ async def start_error_counts(body: ErrorCountsRequest, caller: CurrentCaller, co
         compiled = compile_error_counts(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.post("/latency", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
@@ -738,7 +740,7 @@ async def start_latency(body: LatencyRequest, caller: CurrentCaller, context: Co
         compiled = compile_latency(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
-    return await _start(compiled, context.engine, context.registry)
+    return await _start(compiled, context)
 
 
 @router.get("/{query_id}", responses={status.HTTP_404_NOT_FOUND: {"description": "No such query."}})
