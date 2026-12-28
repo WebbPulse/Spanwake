@@ -1033,6 +1033,10 @@ time {
   color: var(--sw-muted);
 }
 
+.sw-span-detail li > code {
+  overflow-wrap: anywhere;
+}
+
 .sw-events {
   margin: 0;
   padding-left: 1.1rem;

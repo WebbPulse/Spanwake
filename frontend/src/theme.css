@@ -256,6 +256,13 @@ h1.sw-brand {
 }
 
 @media (max-width: 640px) {
+  :root {
+    --sw-text-2xs: 12px;
+    --sw-text-xs: 12px;
+    --sw-text-sm: 12px;
+    --sw-text-md: 12px;
+  }
+
   .sw-console .sw-search > .sw-button {
     margin-top: 0;
   }
