@@ -266,6 +266,20 @@ def _warn(request: pytest.FixtureRequest, failure: str) -> None:
     )
 
 
+@pytest.fixture(scope="session")
+def staging_identity(e2e_env: E2EEnvironment, boto3_session: Session) -> StagingIdentity:
+    """Return staging's identity key, for the journeys that make an account of their own.
+
+    Args:
+        e2e_env: The environment under test.
+        boto3_session: The run's AWS session.
+
+    Returns:
+        The identity key.
+    """
+    return _identity(e2e_env, boto3_session)
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Skip the one shared case that tests a feature Spanwake switches off.
 
