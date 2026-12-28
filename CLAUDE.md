@@ -129,6 +129,14 @@ Follows the global delivery pipeline. Repo-specific facts:
   and `AWS_DEPLOY_ROLE_ARN`, then `lambda-api-deploy.yml@v3` publishes the
   version, moves `live` and smokes `GET /health`. Rollback is
   `update-alias live` to the previous version.
+- The API and compaction functions ship separate zips. `spanwake-api` holds the
+  project dependencies; `spanwake-compaction` holds only the `compaction`
+  dependency group, the one place DuckDB is declared. A new import in
+  `app/compaction_lambda.py`'s tree needs its package in that group. CI and
+  the deploy fail either zip past 150 MiB unzipped.
+- Terraform creates both functions from `lambda/spanwake-api/bootstrap.zip`.
+  One seeded from today's API zip has no DuckDB, so in a new environment
+  compaction runs fail until `deploy-backend.yml` has published to it.
 - `deploy-frontend.yml` deploys the console through `spa-deploy.yml@v3`.
   `resolve-env` always runs and reports `enabled=false`, so the console job
   skips, while `AWS_DEPLOY_ROLE_ARN` is unset or, off `main`, while
