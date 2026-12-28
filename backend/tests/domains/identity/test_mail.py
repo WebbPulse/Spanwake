@@ -13,9 +13,12 @@ from moto.core.models import DEFAULT_ACCOUNT_ID
 from moto.ses.models import ses_backends
 from webbpulse.identity import EmailMessage
 from webbpulse.ratelimit import RATE_LIMIT_TABLE
-from webbpulse.testing import create_table
 
-from app.domains.identity.mail import EMAILS_PER_RECIPIENT, build_capped_email_sender
+from app.domains.identity.mail import (
+    NOTICES_PER_RECIPIENT,
+    REQUESTED_EMAILS_PER_RECIPIENT,
+    build_capped_email_sender,
+)
 from app.domains.identity.router import build_identity_settings
 from app.settings import get_settings
 from app.wiring import DOMAINS, build_app
@@ -73,16 +76,17 @@ def deployed_sender() -> EmailSender:
     return sender
 
 
-def message_to(address: str) -> EmailMessage:
-    """Build a verification email.
+def message_to(address: str, purpose: str = "verify_email") -> EmailMessage:
+    """Build an identity email.
 
     Args:
         address: The recipient.
+        purpose: The tag naming the kind of mail.
 
     Returns:
         The message.
     """
-    return EmailMessage(to=address, subject="Verify", text="Hi", html="<p>Hi</p>", tags={"purpose": "verify_email"})
+    return EmailMessage(to=address, subject="Verify", text="Hi", html="<p>Hi</p>", tags={"purpose": purpose})
 
 
 def test_a_from_address_mails_a_link_at_sign_up_and_again_on_request(mocked_ses: None) -> None:
@@ -111,18 +115,30 @@ def test_without_a_from_address_there_are_no_email_routes(
     assert response.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_one_address_is_mailed_no_more_than_its_cap(
-    monkeypatch: pytest.MonkeyPatch, mocked_ses: None, dynamodb_resource: DynamoDBServiceResource
-) -> None:
-    """Sends past the cap are skipped for that address and still go to another."""
-    _ = mocked_ses
-    create_table(dynamodb_resource, f"{get_settings().dynamodb_table_prefix}-{RATE_LIMIT_TABLE}")
+@pytest.mark.usefixtures("mocked_ses")
+def test_requested_mail_and_notices_are_capped_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every kind of requested mail shares one cap, which leaves notices and other addresses alone."""
     now = time.time()
     monkeypatch.setattr("webbpulse.email_cap.time.time", lambda: now)
     sender = deployed_sender()
-    for _attempt in range(EMAILS_PER_RECIPIENT + 2):
-        sender.send(message_to(EMAIL))
-    assert sent_count() == EMAILS_PER_RECIPIENT
+    for _attempt in range(REQUESTED_EMAILS_PER_RECIPIENT):
+        for purpose in ("verify_email", "reset_password", "registration_notice", "change_email"):
+            sender.send(message_to(EMAIL, purpose))
+    assert sent_count() == REQUESTED_EMAILS_PER_RECIPIENT
+
+    for _attempt in range(NOTICES_PER_RECIPIENT):
+        for purpose in ("password_changed", "email_changed"):
+            sender.send(message_to(EMAIL, purpose))
+    assert sent_count() == REQUESTED_EMAILS_PER_RECIPIENT + NOTICES_PER_RECIPIENT
 
     sender.send(message_to("other@example.com"))
-    assert sent_count() == EMAILS_PER_RECIPIENT + 1
+    assert sent_count() == REQUESTED_EMAILS_PER_RECIPIENT + NOTICES_PER_RECIPIENT + 1
+
+
+@pytest.mark.usefixtures("mocked_ses")
+@pytest.mark.parametrize("purpose", ["verify_email", "password_changed"])
+def test_mail_that_cannot_be_counted_is_skipped(purpose: str, dynamodb_resource: DynamoDBServiceResource) -> None:
+    """With the rate-limits table unreachable the send is skipped, and reported as not sent."""
+    dynamodb_resource.Table(f"{get_settings().dynamodb_table_prefix}-{RATE_LIMIT_TABLE}").delete()
+    assert deployed_sender().send(message_to(EMAIL, purpose)) == ""
+    assert sent_count() == 0

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from webbpulse.identity import create_identity_tables
+from webbpulse.ratelimit import RATE_LIMIT_TABLE
+from webbpulse.testing import create_table
 
 from app.settings import get_settings, reset_settings_cache
 
@@ -47,7 +49,7 @@ def identity_environment(
     monkeypatch: pytest.MonkeyPatch,
     dynamodb_resource: DynamoDBServiceResource,
 ) -> Iterator[None]:
-    """Switch the identity routes on and create their tables under the test prefix.
+    """Switch the identity routes on and create their tables and the rate-limits table under the test prefix.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
@@ -59,6 +61,8 @@ def identity_environment(
     for name, value in IDENTITY_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
     reset_settings_cache()
-    create_identity_tables(dynamodb_resource.meta.client, get_settings().dynamodb_table_prefix)
+    prefix = get_settings().dynamodb_table_prefix
+    create_identity_tables(dynamodb_resource.meta.client, prefix)
+    create_table(dynamodb_resource, f"{prefix}-{RATE_LIMIT_TABLE}")
     yield
     reset_settings_cache()

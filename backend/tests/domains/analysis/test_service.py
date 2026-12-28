@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections import deque
 from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import pytest
+from webbpulse.logging import JsonFormatter
 
 from app.domains.analysis.memory import InMemoryAnalysisCache, InMemoryUsageMeter
 from app.domains.analysis.models import PRICES, TokenUsage
@@ -245,3 +248,17 @@ async def test_the_cache_drops_the_least_recently_used(caller: Caller) -> None:
     assert await cache.get(keys[0]) is analysis
     assert await cache.get(keys[1]) is None
     assert await cache.get(keys[2]) is analysis
+
+
+async def test_the_log_line_keeps_its_usage_readable(caller: Caller, caplog: pytest.LogCaptureFixture) -> None:
+    """The deployed formatter masks none of the usage and cost the log line reports."""
+    with caplog.at_level(logging.INFO, logger="app.domains.analysis.service"):
+        await _service(ScriptedSource(), FakeModel()).explain(
+            caller=caller, kind="trace", subject_id=TRACE_ID, deep=False
+        )
+
+    [record] = [record for record in caplog.records if record.getMessage() == "Explained a subject"]
+    line = JsonFormatter().format(record)
+    logged = json.loads(line)
+    assert (logged["model_input_size"], logged["model_output_size"]) == (1_000, 200)
+    assert "redacted" not in line

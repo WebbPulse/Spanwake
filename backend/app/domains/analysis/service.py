@@ -250,8 +250,8 @@ class AnalysisService:
                 "depth": analysis.depth,
                 "escalated": analysis.escalated,
                 "models": [call.model for call in analysis.calls],
-                "input_tokens": sum(call.usage.input_tokens for call in analysis.calls),
-                "output_tokens": sum(call.usage.output_tokens for call in analysis.calls),
+                "model_input_size": sum(call.usage.input_tokens for call in analysis.calls),
+                "model_output_size": sum(call.usage.output_tokens for call in analysis.calls),
                 "cost_usd": str(analysis.cost_usd),
             },
         )
