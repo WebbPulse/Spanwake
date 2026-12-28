@@ -161,6 +161,17 @@ def _alert_rule_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _connection_routers() -> Sequence[APIRouter]:
+    """Import and return the connections domain's routers.
+
+    Returns:
+        The connections domain's routers.
+    """
+    from app.domains.connections.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -228,6 +239,12 @@ DOMAINS: Final = composition.DomainRegistry(
             name="alert_rules",
             title="Spanwake alert rules",
             load_routers=_alert_rule_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="connections",
+            title="Spanwake connections",
+            load_routers=_connection_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

@@ -4,6 +4,8 @@ locals {
 
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
+  standupless_api_url = var.environment == "production" ? "https://api.standupless.dev" : "https://api.${var.environment}.standupless.dev"
+
   api_runtime_policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat([
@@ -94,6 +96,13 @@ module "api_lambda" {
       INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
       TELEMETRY_ATHENA_WORKGROUP    = aws_athena_workgroup.telemetry.name
       TELEMETRY_GLUE_DATABASE       = aws_glue_catalog_database.telemetry.name
+
+      CONNECTIONS_TENANT_CMK_ARN        = module.tenant_foundation.pooled_key_arn
+      CONNECTIONS_KEY_STORE_TABLE       = module.tenant_foundation.key_store_table_name
+      CONNECTIONS_OAUTH_REDIRECT_URL    = "https://${local.console_host}/integrations/callback"
+      CONNECTIONS_STANDUPLESS_API_URL   = local.standupless_api_url
+      CONNECTIONS_STANDUPLESS_CLIENT_ID = var.standupless_oauth_client_id
+      CONNECTIONS_LINEAR_CLIENT_ID      = var.linear_oauth_client_id
     },
   )
 

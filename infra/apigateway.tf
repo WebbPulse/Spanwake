@@ -61,6 +61,13 @@ locals {
     "DELETE /v1/orgs/{org_id}/alert-rules/{rule_id}"                        = { integration = "api" }
     "PUT /v1/orgs/{org_id}/alert-rules/{rule_id}/mute"                      = { integration = "api" }
     "GET /v1/orgs/{org_id}/alert-rules/{rule_id}/firings"                   = { integration = "api" }
+    "GET /v1/orgs/{org_id}/integrations"                                    = { integration = "api" }
+    "POST /v1/orgs/{org_id}/integrations/webhooks"                          = { integration = "api" }
+    "POST /v1/orgs/{org_id}/integrations/oauth/start"                       = { integration = "api" }
+    "POST /v1/orgs/{org_id}/integrations/oauth/complete"                    = { integration = "api" }
+    "GET /v1/orgs/{org_id}/integrations/{connection_id}"                    = { integration = "api" }
+    "POST /v1/orgs/{org_id}/integrations/{connection_id}/test"              = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}/integrations/{connection_id}"                 = { integration = "api" }
 
     "POST /v1/logs"      = local.ingest_route
     "POST /v1/traces"    = local.ingest_route
