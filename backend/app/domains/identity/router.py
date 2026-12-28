@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Final
 
 from webbpulse.identity import DynamoUsersHooks, IdentitySettings, User, build_dynamo_router
 
+from app.domains.identity.mail import build_capped_email_sender
 from app.version import VERSION
 
 if TYPE_CHECKING:
@@ -47,7 +48,7 @@ def build_identity_router(
         settings: The application settings naming the table prefix and any local endpoint.
         identity_settings: The issuer settings, defaulting to the `IDENTITY_*` environment.
         email_sender: The sender for verification and reset links, defaulting to SES from
-            `IDENTITY_EMAIL_FROM`; with neither, the issuer declares no email routes.
+            `IDENTITY_EMAIL_FROM` behind the per-recipient cap; with neither, the issuer declares no email routes.
 
     Returns:
         The router, to be mounted with no prefix of its own.
@@ -56,6 +57,7 @@ def build_identity_router(
         pydantic.ValidationError: When the issuer settings are read and the environment is incomplete.
     """
     resolved = identity_settings or build_identity_settings()
+    sender = email_sender or build_capped_email_sender(settings, resolved)
     prefix = settings.dynamodb_table_prefix
     endpoint_url = settings.dynamodb_endpoint_url
     hooks: DynamoUsersHooks[User] = DynamoUsersHooks(prefix=prefix, endpoint_url=endpoint_url)
@@ -66,5 +68,5 @@ def build_identity_router(
         endpoint_url=endpoint_url,
         service=IDENTITY_SERVICE,
         version=VERSION,
-        email_sender=email_sender,
+        email_sender=sender,
     )
