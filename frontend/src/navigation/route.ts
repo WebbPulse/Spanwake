@@ -49,13 +49,15 @@ export type ConsoleRoute =
       readonly view: 'projects';
       readonly orgId: string | null;
       readonly projectId: string | null;
-    };
+    }
+  | { readonly view: 'not-found' };
 
 /**
  * Reads a route from a URL query string.
  *
  * @param search - The query string, with or without its leading `?`.
- * @returns The route; a missing or invalid trace falls back to the log search.
+ * @returns The route; a missing or invalid trace falls back to the log search,
+ *   and a view the console does not have is not found.
  */
 export function parseRoute(search: string): ConsoleRoute {
   const params = new URLSearchParams(search);
@@ -86,7 +88,25 @@ export function parseRoute(search: string): ConsoleRoute {
       from: from === null ? null : parseTraceSearch(new URLSearchParams(from)),
     };
   }
+  const view = params.get('view');
+  if (view !== null && view !== 'logs' && view !== 'trace') {
+    return { view: 'not-found' };
+  }
   return { view: 'logs', search: parseLogSearch(params) };
+}
+
+/** The path every console view sits on. */
+const CONSOLE_PATH = '/';
+
+/**
+ * Reads the console route at a location.
+ *
+ * @param pathname - The location's path.
+ * @param search - The location's query string.
+ * @returns The route, or not found for a path the console does not serve.
+ */
+export function parseLocation(pathname: string, search: string): ConsoleRoute {
+  return pathname === CONSOLE_PATH ? parseRoute(search) : { view: 'not-found' };
 }
 
 /**
@@ -122,11 +142,24 @@ export function routeHref(route: ConsoleRoute): string {
       writeTraceSearch(route.from, from);
       params.set('from', from.toString());
     }
+  } else if (route.view === 'not-found') {
+    params.set('view', 'not-found');
   } else {
     writeLogSearch(route.search, params);
   }
   const query = params.toString();
   return query === '' ? '?' : `?${query}`;
+}
+
+/**
+ * Writes a route as an absolute path, so a link works from any page.
+ *
+ * @param route - The route.
+ * @returns The path and query string.
+ */
+export function consoleHref(route: ConsoleRoute): string {
+  const query = routeHref(route);
+  return query === '?' ? CONSOLE_PATH : `${CONSOLE_PATH}${query}`;
 }
 
 /**
@@ -140,6 +173,15 @@ function subscribe(onChange: () => void): () => void {
   return () => {
     window.removeEventListener('popstate', onChange);
   };
+}
+
+/**
+ * Reads the current path.
+ *
+ * @returns `window.location.pathname`.
+ */
+function currentPathname(): string {
+  return window.location.pathname;
 }
 
 /**
@@ -160,15 +202,15 @@ export function useConsoleRoute(): readonly [
   ConsoleRoute,
   (route: ConsoleRoute) => void,
 ] {
+  const pathname = useSyncExternalStore(subscribe, currentPathname);
   const search = useSyncExternalStore(subscribe, currentSearch);
   const navigate = useCallback((route: ConsoleRoute) => {
-    window.history.pushState(
-      null,
-      '',
-      `${window.location.pathname}${routeHref(route)}`
-    );
+    window.history.pushState(null, '', consoleHref(route));
     window.dispatchEvent(new PopStateEvent('popstate'));
   }, []);
-  const route = useMemo(() => parseRoute(search), [search]);
+  const route = useMemo(
+    () => parseLocation(pathname, search),
+    [pathname, search]
+  );
   return [route, navigate];
 }

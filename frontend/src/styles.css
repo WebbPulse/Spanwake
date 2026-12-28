@@ -62,9 +62,69 @@ time {
   background: var(--sw-raised);
 }
 
+.sw-shell {
+  display: flex;
+  flex: 1;
+}
+
+.sw-sidenav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 11rem;
+  padding: 1.25rem 0.9rem;
+  border-right: 1px solid var(--sw-line);
+}
+
+.sw-sidenav__toggle {
+  display: none;
+}
+
 .sw-main {
   flex: 1;
+  min-width: 0;
   padding: 1.25rem 1.5rem;
+}
+
+.sw-theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius);
+  color: var(--sw-text);
+  background: transparent;
+  cursor: pointer;
+}
+
+.sw-theme-toggle svg {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+@media (max-width: 959px) {
+  .sw-shell {
+    flex-direction: column;
+  }
+
+  .sw-sidenav {
+    display: none;
+    width: auto;
+    padding: 0.6rem 0.75rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--sw-line);
+  }
+
+  .sw-sidenav--open {
+    display: flex;
+  }
+
+  .sw-sidenav__toggle {
+    display: block;
+  }
 }
 
 .sw-footer {

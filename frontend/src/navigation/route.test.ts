@@ -1,10 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import { DEFAULT_TRACE_SEARCH } from '../traces/filters';
-import { parseRoute, routeHref, type ConsoleRoute } from './route';
+import {
+  consoleHref,
+  parseLocation,
+  parseRoute,
+  routeHref,
+  type ConsoleRoute,
+} from './route';
 
 const TRACE = 'ab'.repeat(16);
 const SPAN = 'cd'.repeat(8);
+
+describe('console locations', () => {
+  it.each([
+    ['/nowhere', ''],
+    ['/nowhere', '?view=traces'],
+    ['/', '?view=nowhere'],
+    ['/', '?view='],
+  ])('does not find %s%s', (pathname, search) => {
+    expect(parseLocation(pathname, search)).toEqual({ view: 'not-found' });
+  });
+
+  it('opens the log search at the console’s root', () => {
+    expect(parseLocation('/', '')).toEqual({
+      view: 'logs',
+      search: DEFAULT_LOG_SEARCH,
+    });
+  });
+
+  it('writes an absolute link, so one from an unknown page works', () => {
+    expect(consoleHref({ view: 'logs', search: DEFAULT_LOG_SEARCH })).toBe('/');
+    expect(consoleHref({ view: 'traces', search: DEFAULT_TRACE_SEARCH })).toBe(
+      '/?view=traces'
+    );
+  });
+
+  it('stays not found through a round trip', () => {
+    expect(parseRoute(routeHref({ view: 'not-found' }))).toEqual({
+      view: 'not-found',
+    });
+  });
+});
 
 describe('console routes', () => {
   it('round-trips a trace route', () => {

@@ -5,7 +5,7 @@
  */
 
 import type { MouseEvent, ReactNode } from 'react';
-import { routeHref, type ConsoleRoute } from './route';
+import { consoleHref, type ConsoleRoute } from './route';
 
 /** Props for {@link RouteLink}. */
 export interface RouteLinkProps {
@@ -17,6 +17,8 @@ export interface RouteLinkProps {
   readonly children: ReactNode;
   /** An optional class name. */
   readonly className?: string;
+  /** Whether the link goes to the page on screen. */
+  readonly current?: boolean;
 }
 
 /**
@@ -31,6 +33,7 @@ export function RouteLink({
   navigate,
   children,
   className,
+  current = false,
 }: RouteLinkProps) {
   /**
    * Navigates in place unless a modifier asks for a new tab or window.
@@ -51,7 +54,12 @@ export function RouteLink({
     navigate(to);
   }
   return (
-    <a href={routeHref(to)} onClick={onClick} className={className}>
+    <a
+      href={consoleHref(to)}
+      onClick={onClick}
+      className={className}
+      aria-current={current ? 'page' : undefined}
+    >
       {children}
     </a>
   );

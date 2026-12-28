@@ -10,19 +10,10 @@ import {
 const THEME = `:root {
   --sw-sev-error: var(--sw-error);
   --sw-chart-bar: var(--sw-accent);
-  --sw-bg: #000000;
-  --sw-panel: #111111;
-  --sw-error: #ff6666;
-  --sw-accent: #33cccc;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --sw-bg: #ffffff;
-    --sw-panel: #fafafa;
-    --sw-error: #cc0000;
-    --sw-accent: #007777;
-  }
+  --sw-bg: light-dark(#ffffff, #000000);
+  --sw-panel: light-dark(#fafafa, #111111);
+  --sw-error: light-dark(#cc0000, #ff6666);
+  --sw-accent: light-dark(#007777, #33cccc);
 }`;
 
 describe('theme contrast', () => {
@@ -33,7 +24,7 @@ describe('theme contrast', () => {
     expect(contrastRatio('red', '#ffffff')).toBeNull();
   });
 
-  it('applies the light overrides over the dark scheme and follows var()', () => {
+  it('reads each scheme’s half of light-dark() and follows var()', () => {
     const schemes = readSchemes(THEME);
 
     expect(resolveToken('--sw-sev-error', schemes.dark)).toBe('#ff6666');
@@ -47,10 +38,7 @@ describe('theme contrast', () => {
   });
 
   it('flags a colour that fades into the light surface', () => {
-    const faded = THEME.replace(
-      '--sw-accent: #007777;',
-      '--sw-accent: #dddddd;'
-    );
+    const faded = THEME.replace('light-dark(#007777,', 'light-dark(#dddddd,');
 
     const violations = findContrastViolations(faded);
 
