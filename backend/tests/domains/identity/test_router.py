@@ -187,6 +187,20 @@ def test_a_new_address_signs_up_verifies_signs_in_and_calls_an_org_route(
     assert projects.status_code == HTTPStatus.OK, projects.text
 
 
+def test_an_unverified_account_is_told_so_only_with_the_right_password(identity_client: TestClient) -> None:
+    """The right password answers 401 `EMAIL_NOT_VERIFIED`, and a wrong one never names the address's state."""
+    identity_client.post("/api/auth/register", json={"email": EMAIL, "password": PASSWORD})
+
+    unverified = identity_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    wrong = identity_client.post("/api/auth/login", json={"email": EMAIL, "password": f"{PASSWORD}!"})
+
+    assert unverified.status_code == HTTPStatus.UNAUTHORIZED, unverified.text
+    assert unverified.json()["error_code"] == "EMAIL_NOT_VERIFIED"
+    assert unverified.json()["message"] == "This account may not sign in."
+    assert wrong.status_code == HTTPStatus.UNAUTHORIZED, wrong.text
+    assert wrong.json().get("error_code") != "EMAIL_NOT_VERIFIED"
+
+
 def test_an_org_route_without_a_verified_token_is_refused(identity_client: TestClient) -> None:
     """With no authorizer claims the org-scoped routes answer 401, never an anonymous read."""
     org_id = asyncio.run(_create_org("user-somebody"))

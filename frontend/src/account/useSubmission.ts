@@ -11,8 +11,14 @@ import { useCallback, useState } from 'react';
 export const UNREACHABLE =
   'Spanwake could not be reached. Check your connection and try again.';
 
-/** The code the identity routes send until an address is verified. */
-const VERIFICATION_REQUIRED_CODE = 'EMAIL_VERIFICATION_REQUIRED';
+/**
+ * The codes the identity routes send until an address is verified: sign-up
+ * answers the first, and sign-in with the right password the second.
+ */
+const UNVERIFIED_CODES: ReadonlySet<string> = new Set([
+  'EMAIL_VERIFICATION_REQUIRED',
+  'EMAIL_NOT_VERIFIED',
+]);
 
 /**
  * Tells an unverified address from any other refusal.
@@ -21,10 +27,11 @@ const VERIFICATION_REQUIRED_CODE = 'EMAIL_VERIFICATION_REQUIRED';
  * @returns Whether the account's address must be verified first.
  */
 export function needsVerification(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    getWebbPulseError(error).errorCode === VERIFICATION_REQUIRED_CODE
-  );
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  const { errorCode } = getWebbPulseError(error);
+  return errorCode !== undefined && UNVERIFIED_CODES.has(errorCode);
 }
 
 /**

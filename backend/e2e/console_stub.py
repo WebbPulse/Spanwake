@@ -101,7 +101,7 @@ class ApiStub:
         elif path in {"/api/auth/verify-email", "/api/auth/reset"}:
             route.fulfill(json={"sent": True})
         elif path == "/api/auth/login":
-            route.fulfill(status=403, json=_refusal(403, "EMAIL_VERIFICATION_REQUIRED"))
+            route.fulfill(status=401, json=_refusal(401, "EMAIL_NOT_VERIFIED", "This account may not sign in."))
         else:
             route.fulfill(status=401, json=_refusal(401, "NO_SESSION"))
 
@@ -378,12 +378,13 @@ def _org(org_id: str, name: str) -> Json:
     }
 
 
-def _refusal(status: int, code: str) -> Json:
+def _refusal(status: int, code: str, message: str = "The request was refused.") -> Json:
     """Build a refusal in the shared error envelope.
 
     Args:
         status: The HTTP status.
         code: The error code.
+        message: The sentence sent with the code.
 
     Returns:
         The response body.
@@ -391,7 +392,7 @@ def _refusal(status: int, code: str) -> Json:
     return {
         "success": False,
         "status": status,
-        "message": "The request was refused.",
+        "message": message,
         "request_id": "stubbed",
         "error_code": code,
     }
