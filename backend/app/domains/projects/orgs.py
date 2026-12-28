@@ -39,14 +39,17 @@ SLUG_TAKEN: Final = "That slug is already taken."
 Slug = Annotated[str, AfterValidator(validate_slug)]
 """An org slug: 3 to 40 lowercase letters, digits and inner hyphens."""
 
-NO_CONTROL_CHARACTERS: Final = r"^[^\x00-\x1f\x7f-\x9f]*$"
-"""Matches text with no C0 or C1 control character and no delete character."""
+NO_CONTROL_CHARACTERS: Final = r"^[^\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]*$"
+"""Matches text with no C0, C1 or delete character, no bidi control and no line or paragraph separator.
+
+The zero-width joiner, U+200D, is accepted because joined emoji need it.
+"""
 
 Name = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH, pattern=NO_CONTROL_CHARACTERS),
 ]
-"""An org display name, trimmed, with no control characters."""
+"""An org display name, trimmed, with no control, bidi control or line separator characters."""
 
 
 class OrgCreateRequest(BaseModel):
