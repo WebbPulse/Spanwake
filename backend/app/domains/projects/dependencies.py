@@ -30,6 +30,7 @@ from webbpulse.tenancy.store import (
 from app.db import repository
 from app.domains.billing.meters import build_usage_counter
 from app.domains.projects.org_closure import OrgClosure
+from app.domains.projects.org_deletion import OrgDeletion
 from app.domains.projects.org_names import OrgNames
 from app.domains.projects.resolver import CacheWindows, ProjectKeyResolver
 from app.domains.projects.settings import get_projects_settings
@@ -124,6 +125,16 @@ def get_project_store() -> ProjectStore:
         The store.
     """
     return DynamoProjectStore(repository(get_settings()))
+
+
+@lru_cache(maxsize=1)
+def get_org_deletion() -> OrgDeletion:
+    """Return the finisher of org deletions, over the org closure, the API key store and the project store.
+
+    Returns:
+        The finisher.
+    """
+    return OrgDeletion(closure=get_org_closure(), keys=get_api_key_store(), projects=get_project_store())
 
 
 @lru_cache(maxsize=1)
