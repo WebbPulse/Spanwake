@@ -287,21 +287,36 @@ def aggregate(occurrences: Iterable[ErrorOccurrence]) -> list[GroupUpdate]:
         key = (occurrence.org_id, occurrence.project_id, occurrence.group_id)
         moment = occurrence.sample.timestamp_unix_nano
         hour = hour_bucket(moment)
+        origin = (occurrence.sample.service, occurrence.sample.environment)
         current = updates.get(key)
         if current is None:
-            updates[key] = _update_from(occurrence, count=1, first=moment, hourly={hour: 1})
+            updates[key] = _update_from(
+                occurrence, count=1, first=moment, hourly={hour: 1}, origins=frozenset({origin})
+            )
             continue
         hourly = dict(current.hourly)
         hourly[hour] = hourly.get(hour, 0) + 1
         first = min(current.first_seen_unix_nano, moment)
+        origins = current.origins | {origin}
         if moment >= current.last_seen_unix_nano:
-            updates[key] = _update_from(occurrence, count=current.count + 1, first=first, hourly=hourly)
+            updates[key] = _update_from(
+                occurrence, count=current.count + 1, first=first, hourly=hourly, origins=origins
+            )
         else:
-            updates[key] = replace(current, count=current.count + 1, first_seen_unix_nano=first, hourly=hourly)
+            updates[key] = replace(
+                current, count=current.count + 1, first_seen_unix_nano=first, hourly=hourly, origins=origins
+            )
     return list(updates.values())
 
 
-def _update_from(occurrence: ErrorOccurrence, *, count: int, first: int, hourly: dict[str, int]) -> GroupUpdate:
+def _update_from(
+    occurrence: ErrorOccurrence,
+    *,
+    count: int,
+    first: int,
+    hourly: dict[str, int],
+    origins: frozenset[tuple[str, str]],
+) -> GroupUpdate:
     """Build a group update whose latest occurrence is the given one.
 
     Args:
@@ -309,6 +324,7 @@ def _update_from(occurrence: ErrorOccurrence, *, count: int, first: int, hourly:
         count: The batch's occurrences of the group so far.
         first: The earliest occurrence's timestamp.
         hourly: The occurrences per hour so far.
+        origins: The service and environment pairs so far.
 
     Returns:
         The update.
@@ -326,4 +342,5 @@ def _update_from(occurrence: ErrorOccurrence, *, count: int, first: int, hourly:
         last_seen_unix_nano=occurrence.sample.timestamp_unix_nano,
         sample=occurrence.sample,
         hourly=hourly,
+        origins=origins,
     )

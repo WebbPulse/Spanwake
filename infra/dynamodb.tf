@@ -9,10 +9,28 @@ module "dynamodb" {
       attributes = [
         { name = "PK", type = "S" },
         { name = "SK", type = "S" },
+        { name = "group_last_seen", type = "N" },
+        { name = "group_event_count", type = "N" },
       ]
       hash_key      = "PK"
       range_key     = "SK"
       ttl_attribute = "expires_at"
+      global_secondary_indexes = [
+        {
+          name               = "PK-group_last_seen-index"
+          hash_key           = "PK"
+          range_key          = "group_last_seen"
+          projection_type    = "INCLUDE"
+          non_key_attributes = ["project_id", "state", "origins"]
+        },
+        {
+          name               = "PK-group_event_count-index"
+          hash_key           = "PK"
+          range_key          = "group_event_count"
+          projection_type    = "INCLUDE"
+          non_key_attributes = ["project_id", "state", "origins"]
+        },
+      ]
     }
     usage = {
       attributes = [

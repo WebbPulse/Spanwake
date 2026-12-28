@@ -6,8 +6,11 @@ needs `data:write`.
 
 Shapes, for the console:
 
-- `GET ""` answers `{"items": [ErrorGroupView, ...], "next_cursor": str | null}`, filtered by
-  the optional `project_id` and `state` query parameters, paged by `cursor` and `limit`.
+- `GET ""` answers `{"items": [ErrorGroupView, ...], "next_cursor": str | null, "total": int | null,
+  "total_is_lower_bound": bool}`, ordered by `sort` (`last_seen` or `event_count`) and `order`
+  (`desc` or `asc`), paged by `cursor` and `limit`. The optional `project_id`, `state`, `service`
+  and `environment` filters combine. The total is on the first page only, and
+  `include_total=false` skips it.
 - `GET "/{group_id}"` answers one `ErrorGroupView`.
 - `PATCH "/{group_id}"` takes `{"state": "unresolved" | "resolved" | "ignored"}` and answers the
   updated `ErrorGroupView`.
@@ -25,9 +28,11 @@ from typing import TYPE_CHECKING, Annotated, Final
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel
 from webbpulse.dynamodb import InvalidStartKey
-from webbpulse.http import CursorPage
+from webbpulse.listing import PagedResponse
+from webbpulse.pagination import PageResult
 from webbpulse.tenancy import OrgContext
 
+from app.domains.catalog.models import MAX_VALUE_BYTES
 from app.domains.error_groups.dependencies import Clock, get_clock, get_error_group_store
 from app.domains.error_groups.grouping import NANOS_PER_SECOND, hour_bucket
 from app.domains.error_groups.models import (
@@ -36,7 +41,10 @@ from app.domains.error_groups.models import (
     ErrorGroup,
     ErrorSample,
     ErrorSignal,
+    GroupFilters,
+    GroupSort,
     GroupState,
+    SortOrder,
 )
 from app.domains.error_groups.ports import ErrorGroupStore
 from app.domains.error_groups.store import HOURLY_RETENTION_DAYS
@@ -147,6 +155,8 @@ class ErrorGroupView(BaseModel):
         last_seen: The latest occurrence.
         state_changed_at: When its state last changed.
         sample: The latest occurrence.
+        services: Every service it was seen in, which the `service` filter matches.
+        environments: Every environment it was seen in, which the `environment` filter matches.
     """
 
     group_id: str
@@ -161,6 +171,8 @@ class ErrorGroupView(BaseModel):
     last_seen: str
     state_changed_at: str
     sample: ErrorSampleView
+    services: list[str]
+    environments: list[str]
 
     @classmethod
     def of(cls, group: ErrorGroup) -> ErrorGroupView:
@@ -185,6 +197,8 @@ class ErrorGroupView(BaseModel):
             last_seen=_iso(group.last_seen_unix_nano),
             state_changed_at=_iso(group.state_changed_at_unix_nano),
             sample=ErrorSampleView.of(group.sample),
+            services=list(group.services),
+            environments=list(group.environments),
         )
 
 
@@ -245,39 +259,55 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such error group.")
 
 
-@router.get("")
+@router.get("", responses={status.HTTP_400_BAD_REQUEST: {"description": "A bad cursor."}})
 async def list_error_groups(  # noqa: PLR0913
     *,
     ctx: Membership,
     store: Store,
     project_id: str | None = None,
     state: GroupState | None = None,
+    service: Annotated[str | None, Query(min_length=1, max_length=MAX_VALUE_BYTES)] = None,
+    environment: Annotated[str | None, Query(min_length=1, max_length=MAX_VALUE_BYTES)] = None,
+    sort: GroupSort = "last_seen",
+    order: SortOrder = "desc",
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_GROUP_PAGE_SIZE)] = GROUP_PAGE_SIZE,
-) -> CursorPage[ErrorGroupView]:
-    """Read one page of the org's error groups.
+    include_total: bool = True,
+) -> PagedResponse[ErrorGroupView]:
+    """Read one sorted, filtered page of the org's error groups.
 
     Args:
         ctx: The caller's membership.
         store: The error group store.
         project_id: Only this project's groups.
         state: Only groups in this state.
+        service: Only groups ever seen in this service.
+        environment: Only groups ever seen in this environment; with `service`, seen in both at once.
+        sort: What the list is ordered by.
+        order: Which end of the order comes first.
         cursor: The `next_cursor` of the page before.
-        limit: The most groups the page reads before filtering.
+        limit: The most groups the page holds.
+        include_total: Whether the first page counts the list.
 
     Returns:
-        The page and the cursor for the next, None at the end.
+        The page and the cursor for the next, None at the end, with the total on the first page.
 
     Raises:
-        HTTPException: 400 when `cursor` was not issued for this org's group list.
+        HTTPException: 400 when `cursor` was not issued for this org, order and set of filters.
     """
     _require(ctx, "data:read")
+    org_id = str(ctx.org_id)
+    filters = GroupFilters(project_id=project_id, state=state, service=service, environment=environment)
     try:
-        page = await store.list(str(ctx.org_id), project_id=project_id, state=state, cursor=cursor, limit=limit)
+        page = await store.list(org_id, filters=filters, sort=sort, order=order, cursor=cursor, limit=limit)
     except InvalidStartKey as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The cursor is not valid.") from error
-    return CursorPage[ErrorGroupView](
-        items=[ErrorGroupView.of(group) for group in page.items], next_cursor=page.next_cursor
+    total = await store.count(org_id, filters=filters) if cursor is None and include_total else None
+    return PagedResponse[ErrorGroupView].from_result(
+        PageResult(items=[ErrorGroupView.of(group) for group in page.items], next_cursor=page.next_cursor),
+        request_cursor=cursor,
+        total=lambda: total,
+        include_total=include_total,
     )
 
 

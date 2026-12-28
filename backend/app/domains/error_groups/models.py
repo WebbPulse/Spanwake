@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal
 
 GroupState = Literal["unresolved", "resolved", "ignored"]
@@ -10,6 +10,12 @@ GroupState = Literal["unresolved", "resolved", "ignored"]
 
 ErrorSignal = Literal["logs", "spans"]
 """The storage signal an occurrence was read from."""
+
+GroupSort = Literal["last_seen", "event_count"]
+"""What a list of groups is ordered by."""
+
+SortOrder = Literal["desc", "asc"]
+"""Which end of the order a list starts from."""
 
 GROUP_PAGE_SIZE: Final = 50
 """The most groups one list page holds by default."""
@@ -102,6 +108,7 @@ class GroupUpdate:
         last_seen_unix_nano: The latest occurrence in the batch.
         sample: The latest occurrence.
         hourly: The batch's occurrences per UTC hour, keyed `YYYY-MM-DDTHH`.
+        origins: Every service and environment pair the batch's occurrences came from.
     """
 
     org_id: str
@@ -116,6 +123,7 @@ class GroupUpdate:
     last_seen_unix_nano: int
     sample: ErrorSample
     hourly: dict[str, int]
+    origins: frozenset[tuple[str, str]] = field(default_factory=frozenset[tuple[str, str]])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -136,6 +144,8 @@ class ErrorGroup:
         last_seen_unix_nano: The latest occurrence.
         state_changed_at_unix_nano: When its state last changed, by a person or by a reopen.
         sample: The latest occurrence.
+        services: Every service it was seen in, sorted.
+        environments: Every environment it was seen in, sorted.
     """
 
     org_id: str
@@ -151,6 +161,30 @@ class ErrorGroup:
     last_seen_unix_nano: int
     state_changed_at_unix_nano: int
     sample: ErrorSample
+    services: tuple[str, ...]
+    environments: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GroupFilters:
+    """Which of an org's groups a list holds. Every filter given must match.
+
+    Attributes:
+        project_id: Only this project's groups, or None for every project.
+        state: Only groups in this state, or None for every state.
+        service: Only groups ever seen in this service, or None for every service.
+        environment: Only groups ever seen in this environment, or None for every environment.
+            With `service` too, the group must have been seen in both at once.
+    """
+
+    project_id: str | None = None
+    state: GroupState | None = None
+    service: str | None = None
+    environment: str | None = None
+
+
+NO_FILTERS: Final = GroupFilters()
+"""Every group of the org."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
