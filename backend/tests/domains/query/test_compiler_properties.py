@@ -20,6 +20,7 @@ from app.domains.query.compiler import (
     compile_latency,
     compile_log_search,
     compile_trace,
+    compile_trace_search,
     to_unix_nano,
 )
 from app.domains.query.filters import (
@@ -33,6 +34,8 @@ from app.domains.query.filters import (
     SpanFilter,
     TimeRange,
     TraceRequest,
+    TraceSearchFilter,
+    TraceSearchRequest,
 )
 
 if TYPE_CHECKING:
@@ -41,8 +44,8 @@ if TYPE_CHECKING:
 PIN: Final = '(tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND "timestamp" >= ? AND "timestamp" < ?)'
 """The conjunction every statement must open its WHERE clause with."""
 
-WHERE_BODY: Final = re.compile(r" WHERE (.*?)(?: ORDER BY | GROUP BY |$)")
-"""Captures a statement's WHERE clause."""
+WHERE_BODY: Final = re.compile(r" WHERE (.*?)(?: ORDER BY | GROUP BY |\), \w+ AS \(|$)")
+"""Captures each WHERE clause of a statement, a common table expression's ending at its closing parenthesis."""
 
 tenants = st.from_regex(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", fullmatch=True)
 hostile_text = st.text(min_size=1, max_size=64).filter(lambda value: value.strip() != "")
@@ -144,6 +147,16 @@ def _compile(  # noqa: PLR0913
     if shape == "latency_percentiles":
         latency = LatencyRequest(time_range=time_range, filter=span_filter)
         return lambda caller: compile_latency(latency, caller, window=window)
+    if shape == "trace_search":
+        search = TraceSearchRequest(
+            time_range=time_range,
+            filter=TraceSearchFilter(
+                services=span_filter.services,
+                environments=span_filter.environments,
+                operations=span_filter.operations,
+            ),
+        )
+        return lambda caller: compile_trace_search(search, caller, window=window)
     if shape == "log_search":
         request = LogSearchRequest(time_range=time_range, filter=log_filter)
         return lambda caller: compile_log_search(request, caller, window=window)
@@ -201,7 +214,15 @@ def _blank_spans(span_filter: SpanFilter) -> SpanFilter:
 @settings(max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(
     shape=st.sampled_from(
-        ["log_search", "trace", "histogram", "histogram_by_severity", "error_counts", "latency_percentiles"]
+        [
+            "log_search",
+            "trace",
+            "histogram",
+            "histogram_by_severity",
+            "error_counts",
+            "latency_percentiles",
+            "trace_search",
+        ]
     ),
     tenant=tenants,
     start=moments,
@@ -245,12 +266,15 @@ def test_compiled_queries_stay_inside_the_callers_tenant_and_a_bounded_range(  #
         0 < compiled.end_unix_nano - compiled.start_unix_nano <= to_unix_nano(start + max_range) - to_unix_nano(start)
     )
 
-    match = WHERE_BODY.search(compiled.sql)
-    assert match is not None
-    conjuncts = _top_level_conjuncts(match.group(1))
-    assert conjuncts[0] == PIN
-    assert all(part.startswith("(") and part.endswith(")") for part in conjuncts)
-    assert compiled.sql.count(" WHERE ") == 1
+    relation = f"FROM {compiled.signal}"
+    reads = [match for match in WHERE_BODY.finditer(compiled.sql) if compiled.sql[: match.start()].endswith(relation)]
+    assert reads
+    assert compiled.sql.count(relation) == len(reads)
+    for match in reads:
+        conjuncts = _top_level_conjuncts(match.group(1))
+        assert conjuncts[0] == PIN
+        assert all(part.startswith("(") and part.endswith(")") for part in conjuncts)
+    assert compiled.sql.count(" WHERE ") == len(reads) + (1 if compiled.shape == "trace_search" else 0)
     assert compiled.sql.count("?") == len(compiled.parameters)
 
     prefix = f"tenant={tenant}/signal={compiled.signal}/"

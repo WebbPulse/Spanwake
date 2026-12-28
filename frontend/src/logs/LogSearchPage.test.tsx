@@ -5,10 +5,12 @@ import {
 } from '@webbpulse/vitest-config/pending';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, type QueryClient } from '../api/client';
+import { ApiError, NetworkError, type QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, LogEntry } from '../api/schemas';
 import { accepted, BASE_NANO, makeClient, makeLog } from '../test/fixtures';
+import { makeCatalogClient, makeCatalogPage } from '../test/catalogFixtures';
+import { CatalogClientContext } from './catalog';
 import { DEFAULT_LOG_SEARCH } from './filters';
 import { LogSearchPage } from './LogSearchPage';
 
@@ -16,15 +18,25 @@ const NOW = new Date('2026-12-26T12:00:00.000Z');
 const fixedNow = () => NOW;
 const TRACE = 'a'.repeat(32);
 
+/** A catalog client that lists one value of each kind. */
+const CATALOG = makeCatalogClient({
+  listCatalog: (_orgId, kind) =>
+    Promise.resolve(makeCatalogPage(kind, ['api'])),
+});
+
 /**
- * Wraps the page in a query client.
+ * Wraps the page in a query client and a catalog client.
  *
  * @param client - The client to provide.
  * @returns A wrapper component.
  */
 function withClient(client: QueryClient) {
   return function Wrapper({ children }: { readonly children: ReactNode }) {
-    return <QueryClientContext value={client}>{children}</QueryClientContext>;
+    return (
+      <QueryClientContext value={client}>
+        <CatalogClientContext value={CATALOG}>{children}</CatalogClientContext>
+      </QueryClientContext>
+    );
   };
 }
 
@@ -95,6 +107,7 @@ describe('LogSearchPage', () => {
 
     await expectNoPlaceholderWhilePending(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -109,6 +122,7 @@ describe('LogSearchPage', () => {
     expect(
       screen.getByRole('status', { name: 'Loading log volume' })
     ).toBeInTheDocument();
+    expect(screen.getByTestId('log-volume')).toHaveClass('sw-volume--reserved');
     expect(
       screen.getByRole('status', { name: 'Loading logs' })
     ).toBeInTheDocument();
@@ -124,7 +138,12 @@ describe('LogSearchPage', () => {
     };
 
     render(
-      <LogSearchPage search={search} navigate={vi.fn()} now={fixedNow} />,
+      <LogSearchPage
+        orgId="org_1"
+        search={search}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
       { wrapper: withClient(client) }
     );
 
@@ -175,6 +194,7 @@ describe('LogSearchPage', () => {
     const navigate = vi.fn();
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={navigate}
         now={fixedNow}
@@ -201,6 +221,7 @@ describe('LogSearchPage', () => {
     const navigate = vi.fn();
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={navigate}
         now={fixedNow}
@@ -236,6 +257,7 @@ describe('LogSearchPage', () => {
   it('moves between results with the arrow keys', async () => {
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -272,6 +294,7 @@ describe('LogSearchPage', () => {
 
     render(
       <LogSearchPage
+        orgId="org_1"
         search={DEFAULT_LOG_SEARCH}
         navigate={vi.fn()}
         now={fixedNow}
@@ -282,11 +305,63 @@ describe('LogSearchPage', () => {
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.map((alert) => alert.textContent)).toEqual([
       'the time range may cover at most 7 days',
-      'You are not signed in to an organisation that can run this query.',
+      'Your session has expired. Sign in again to continue.',
     ]);
   });
 
-  it('says so when nothing matches', async () => {
+  it('runs a failed search again on retry', async () => {
+    const startLogSearch = vi
+      .fn<QueryClient['startLogSearch']>()
+      .mockRejectedValueOnce(new ApiError(503, 'engine: connection reset'))
+      .mockResolvedValue(accepted('l1'));
+    render(
+      <LogSearchPage
+        orgId="org_1"
+        search={DEFAULT_LOG_SEARCH}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
+      { wrapper: withClient({ ...searchClient(), startLogSearch }) }
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Spanwake could not complete this request');
+    expect(alert).not.toHaveTextContent('connection reset');
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('payment declined')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(startLogSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the loaded logs and retries only the page that failed', async () => {
+    const client = searchClient();
+    let reads = 0;
+    const readLogPage: QueryClient['readLogPage'] = (...args) => {
+      reads += 1;
+      return reads === 2
+        ? Promise.reject(new NetworkError(new TypeError('Failed to fetch')))
+        : client.readLogPage(...args);
+    };
+    render(
+      <LogSearchPage
+        orgId="org_1"
+        search={DEFAULT_LOG_SEARCH}
+        navigate={vi.fn()}
+        now={fixedNow}
+      />,
+      { wrapper: withClient({ ...client, readLogPage }) }
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('session started')).toBeVisible();
+    expect(screen.getByText('payment declined')).toBeVisible();
+    expect(client.startLogSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when nothing matches and offers a broader search', async () => {
     const client = makeClient({
       startHistogram: vi.fn(() => Promise.resolve(accepted('h1'))),
       readHistogramPage: vi.fn(() =>
@@ -298,10 +373,12 @@ describe('LogSearchPage', () => {
       ),
     });
 
+    const navigate = vi.fn();
     render(
       <LogSearchPage
-        search={DEFAULT_LOG_SEARCH}
-        navigate={vi.fn()}
+        orgId="org_1"
+        search={{ ...DEFAULT_LOG_SEARCH, text: 'declined' }}
+        navigate={navigate}
         now={fixedNow}
       />,
       { wrapper: withClient(client) }
@@ -313,5 +390,17 @@ describe('LogSearchPage', () => {
     expect(await screen.findByTestId('log-total')).toHaveTextContent(
       '0 matching logs'
     );
+    expect(screen.queryByRole('figure')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('histogram-plot')).not.toBeInTheDocument();
+    expect(screen.getByTestId('log-volume')).not.toHaveClass(
+      'sw-volume--reserved'
+    );
+    expect(screen.getByText('No logs match this search.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(navigate).toHaveBeenCalledWith({
+      view: 'logs',
+      search: DEFAULT_LOG_SEARCH,
+    });
   });
 });

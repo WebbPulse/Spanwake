@@ -1,12 +1,17 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { UNLISTED_FACETS, type LogFacets } from './facets';
+import type { LogFacets } from './facets';
 import { DEFAULT_LOG_SEARCH, type LogSearchState } from './filters';
 import { SearchForm } from './SearchForm';
 
 const LISTED: LogFacets = {
-  services: ['api', 'checkout'],
-  environments: ['production'],
+  services: { status: 'ready', values: ['api', 'checkout'], more: false },
+  environments: { status: 'ready', values: ['production'], more: false },
+};
+
+const LOADING: LogFacets = {
+  services: { status: 'loading' },
+  environments: { status: 'loading' },
 };
 
 /**
@@ -21,13 +26,21 @@ function renderForm(
   initial: LogSearchState = DEFAULT_LOG_SEARCH
 ) {
   const onSearch = vi.fn<(search: LogSearchState) => void>();
-  render(<SearchForm initial={initial} facets={facets} onSearch={onSearch} />);
+  render(
+    <SearchForm
+      initial={initial}
+      facets={facets}
+      orgId="org_1"
+      navigate={vi.fn()}
+      onSearch={onSearch}
+    />
+  );
   return onSearch;
 }
 
 describe('SearchForm', () => {
   it('folds the filters behind a Filters button that counts the ones in use', () => {
-    renderForm(UNLISTED_FACETS, {
+    renderForm(LOADING, {
       ...DEFAULT_LOG_SEARCH,
       severities: ['ERROR'],
       services: ['api'],
@@ -47,7 +60,7 @@ describe('SearchForm', () => {
   });
 
   it('shows severities as chips that toggle a checkbox', () => {
-    const onSearch = renderForm(UNLISTED_FACETS);
+    const onSearch = renderForm(LOADING);
     const warn = screen.getByRole('checkbox', { name: 'WARN' });
     expect(warn.closest('label')).toHaveClass('sw-chip');
     fireEvent.click(warn);
@@ -57,21 +70,8 @@ describe('SearchForm', () => {
     );
   });
 
-  it('disables the pickers and says why while the API cannot list values', () => {
-    renderForm(UNLISTED_FACETS);
-    expect(
-      screen.getByRole('combobox', { name: 'Add service' })
-    ).toBeDisabled();
-    expect(
-      screen.getByRole('combobox', { name: 'Add environment' })
-    ).toBeDisabled();
-    expect(
-      screen.getByText('The service list is not available yet.')
-    ).toBeInTheDocument();
-  });
-
   it('keeps values from the link removable when the list is unavailable', () => {
-    const onSearch = renderForm(UNLISTED_FACETS, {
+    const onSearch = renderForm(LOADING, {
       ...DEFAULT_LOG_SEARCH,
       services: ['api', 'checkout'],
     });
@@ -82,36 +82,29 @@ describe('SearchForm', () => {
     );
   });
 
-  it('offers only listed values that are not picked yet', () => {
-    const onSearch = renderForm(LISTED);
-    const picker = screen.getByRole('combobox', { name: 'Add service' });
-    fireEvent.change(picker, { target: { value: 'checkout' } });
-    expect(
-      screen.getByRole('button', { name: 'Remove service checkout' })
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('option', { name: 'checkout' })
-    ).not.toBeInTheDocument();
-    fireEvent.change(
-      screen.getByRole('combobox', { name: 'Add environment' }),
-      {
-        target: { value: 'production' },
-      }
+  it('searches several services and an environment from the listed values', () => {
+    const onSearch = renderForm(LISTED, {
+      ...DEFAULT_LOG_SEARCH,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add service' }));
+    fireEvent.click(screen.getByRole('option', { name: 'api' }));
+    fireEvent.click(screen.getByRole('option', { name: 'checkout' }));
+    fireEvent.keyDown(
+      screen.getByRole('combobox', { name: 'Search services' }),
+      { key: 'Escape' }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add environment' }));
+    fireEvent.click(screen.getByRole('option', { name: 'production' }));
+    fireEvent.keyDown(
+      screen.getByRole('combobox', { name: 'Search environments' }),
+      { key: 'Escape' }
     );
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(onSearch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        services: ['checkout'],
-        environments: ['production'],
-      })
-    );
-  });
-
-  it('says when no values have been seen', () => {
-    renderForm({ services: [], environments: [] });
-    expect(
-      screen.getByText('No services have sent telemetry yet.')
-    ).toBeInTheDocument();
+    expect(onSearch).toHaveBeenCalledWith({
+      ...DEFAULT_LOG_SEARCH,
+      services: ['api', 'checkout'],
+      environments: ['production'],
+    });
   });
 
   it('keeps a range dragged on the chart until another range is picked', () => {
@@ -120,7 +113,7 @@ describe('SearchForm', () => {
       since: '2026-12-26T10:00:00.000Z',
       until: '2026-12-26T10:30:00.000Z',
     };
-    const onSearch = renderForm(UNLISTED_FACETS, dragged);
+    const onSearch = renderForm(LOADING, dragged);
     const range = screen.getByRole('combobox', { name: 'Range' });
 
     expect(range).toHaveDisplayValue('Selected range');

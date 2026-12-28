@@ -3,9 +3,8 @@
 The shared kit in `webbpulse.e2e.isolation` walks every route the full app serves, so a route
 added later is covered with no change here. What is local is the seeding, which creates a
 project, an ingest key, a stored trace and a started query in each org through the API, and
-the bridge from an org's bearer token to the two ways Spanwake resolves a tenant: the org
-membership the `/v1/orgs/{org_id}` routes check, and the caller the query and analysis routes
-authenticate.
+the bridge from an org's bearer token to the org membership every `/v1/orgs/{org_id}` route
+checks.
 
 Spanwake names its tenant `org_id` in every tenant-scoped path, so the kit is given that
 parameter explicitly (PLAT-806), and every route naming the org and a resource is also probed
@@ -19,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Final
@@ -43,28 +43,31 @@ from webbpulse.tenancy import Org, OrgContext, OrgId
 
 from app.domains.analysis.dependencies import get_analysis_settings, get_model_client
 from app.domains.analysis.settings import AnalysisSettings
+from app.domains.catalog.dependencies import get_catalog_store
+from app.domains.catalog.models import CatalogSighting
 from app.domains.error_groups.dependencies import get_error_group_store
 from app.domains.error_groups.grouping import aggregate, log_occurrences
 from app.domains.ingest.dependencies import get_key_resolver, get_record_sink
 from app.domains.ingest.sentry_router import ENVELOPE_PATH, SDK_ENVELOPE_PATH
 from app.domains.projects.dependencies import (
     get_api_key_store,
+    get_deletion_context,
     get_org_context,
     get_project_store,
     get_usage_counter,
 )
 from app.domains.projects.settings import get_projects_settings
-from app.domains.query.compiler import Caller
 from app.domains.query.dependencies import (
-    get_caller_resolver,
     get_clock,
     get_query_engine,
     get_query_registry,
     get_scan_meter,
 )
 from app.domains.query.duckdb_engine import DuckDBQueryEngine
-from app.domains.query.memory import InMemoryCallerResolver, InMemoryQueryRegistry, InMemoryScanMeter
+from app.domains.query.memory import InMemoryQueryRegistry, InMemoryScanMeter
 from app.domains.query.page_tokens import PageTokenCodec
+from app.domains.query.retired import require_signed_in
+from app.domains.saved_searches.dependencies import get_saved_search_store
 from app.settings import get_settings
 from app.wiring import build_app
 from tests.domains.analysis.conftest import FakeModel
@@ -121,6 +124,12 @@ KEYS_PATH: Final = "/v1/orgs/{org_id}/projects/{project_id}/api-keys"
 KEY_REQUEST: Final[JsonValue] = {"name": "ci", "scopes": ["ingest:write"]}
 """A key request that passes validation."""
 
+SEARCHES_PATH: Final = "/v1/orgs/{org_id}/saved-searches"
+"""Where an org's saved searches are listed and created."""
+
+SEARCH_PATH: Final = "/v1/orgs/{org_id}/saved-searches/{search_id}"
+"""The route that renames or edits a saved search."""
+
 GROUP_PATH: Final = "/v1/orgs/{org_id}/error-groups/{group_id}"
 """The route that changes an error group's state."""
 
@@ -135,6 +144,8 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_key_resolver,
     get_record_sink,
     get_error_group_store,
+    get_catalog_store,
+    get_saved_search_store,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -190,6 +201,19 @@ def membership(org_id: str, authorization: Annotated[str, Header()] = "") -> Org
     return OrgContext(org=org, user_id=f"owner-{org.org_id}", role="owner")
 
 
+def signed_in(authorization: Annotated[str, Header()] = "") -> None:
+    """Verify the caller's bearer token, for the retired routes, which name no org.
+
+    Args:
+        authorization: The request's Authorization header.
+
+    Raises:
+        HTTPException: 401 for an unknown token.
+    """
+    if authorization.removeprefix("Bearer ") not in _org_by_token():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> Store:
     """Provide an empty Parquet root for the seeded telemetry.
@@ -228,13 +252,13 @@ def isolation_app(
     monkeypatch.setenv("PROJECTS_INGEST_HOST", INGEST_HOST)
     _clear_caches()
     app = build_app()
-    resolver = InMemoryCallerResolver({token_for(org): Caller(tenant_id=org.org_id) for org in ORGS})
     engine = DuckDBQueryEngine(str(store.root), page_tokens=PageTokenCodec(PAGE_TOKEN_KEY), threads=2)
     registry = InMemoryQueryRegistry()
     meter = InMemoryScanMeter()
     model = FakeModel()
     app.dependency_overrides[get_org_context] = membership
-    app.dependency_overrides[get_caller_resolver] = lambda: resolver
+    app.dependency_overrides[get_deletion_context] = membership
+    app.dependency_overrides[require_signed_in] = signed_in
     app.dependency_overrides[get_query_engine] = lambda: engine
     app.dependency_overrides[get_query_registry] = lambda: registry
     app.dependency_overrides[get_scan_meter] = lambda: meter
@@ -335,7 +359,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, an ingest key, a trace, an error group and a started query in one org.
+    """Create a project, a key, a trace, an error group, a catalog entry, a saved search and a query in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -374,7 +398,17 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
         error = exception_log("KeyError", f"secret for {tenant.org.name}", PYTHON_TRACEBACK_V1, tenant_id=org_id)
         asyncio.run(groups.record(aggregate(log_occurrences([replace(error, project_id=project_id)]))))
         [group] = asyncio.run(groups.list(org_id, limit=10)).items
-        query = tenant.requester.request("POST", "/v1/query/logs", json=LOG_QUERY)
+        sighting = CatalogSighting(
+            org_id=org_id, kind="service", value=f"service of {tenant.org.name}", service="", retention_days=30
+        )
+        asyncio.run(get_catalog_store().upsert(sighting, seen_unix_nano=time.time_ns()))
+        saved = tenant.requester.request(
+            "POST",
+            SEARCHES_PATH.format(org_id=org_id),
+            json={"name": f"search of {tenant.org.name}", "range": {"kind": "relative", "duration_seconds": 3600}},
+        )
+        assert saved.status_code == status.HTTP_201_CREATED, saved.text
+        query = tenant.requester.request("POST", f"/v1/orgs/{org_id}/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
             params={
@@ -383,8 +417,14 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 "query_id": _field(query.text, "query_id"),
                 "trace_id": trace_id,
                 "group_id": group.group_id,
+                "search_id": _field(saved.text, "search_id"),
             },
-            bodies={("POST", KEYS_PATH): KEY_REQUEST, ("PATCH", GROUP_PATH): {"state": "resolved"}},
+            bodies={
+                ("POST", KEYS_PATH): KEY_REQUEST,
+                ("PATCH", GROUP_PATH): {"state": "resolved"},
+                ("POST", SEARCHES_PATH): {"name": "probe", "range": {"kind": "relative", "duration_seconds": 60}},
+                ("PATCH", SEARCH_PATH): {"name": "renamed"},
+            },
         )
 
     return seed

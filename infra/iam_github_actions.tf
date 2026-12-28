@@ -11,6 +11,14 @@ locals {
       resources = [module.api.access_log_group_arn, "${module.api.access_log_group_arn}:*"]
     },
   ]
+
+  github_actions_e2e_mint_statements = local.ephemeral_users_enabled ? [
+    {
+      sid       = "MintStagingE2eAdminToken"
+      actions   = ["kms:Sign", "kms:GetPublicKey"]
+      resources = [module.identity.active_signing_key_arn]
+    },
+  ] : []
 }
 
 locals {
@@ -96,7 +104,7 @@ module "github_actions_role" {
       actions   = ["lambda:InvokeFunction"]
       resources = [module.api_lambda.alias_arn]
     },
-  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements, flatten(module.staging_access_gate[*].ci_reader_policy_statements))
+  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_e2e_mint_statements, local.github_actions_lambda_artifact_statements, flatten(module.staging_access_gate[*].ci_reader_policy_statements))
 
   spa_deploy = {
     bucket_arns       = [module.console.bucket_arn]

@@ -76,33 +76,6 @@ function renderProject(client: ProjectsClient) {
 }
 
 describe('ProjectsPage', () => {
-  it('asks for an org before listing anything', () => {
-    const client = makeProjectsClient();
-    const navigate = vi.fn();
-    render(<ProjectsPage orgId={null} projectId={null} navigate={navigate} />, {
-      wrapper: withClient(client),
-    });
-
-    fireEvent.change(screen.getByLabelText('Org id'), {
-      target: { value: 'a/b' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Open org' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('An org id is');
-    expect(navigate).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText('Org id'), {
-      target: { value: ' org_1 ' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Open org' }));
-
-    expect(navigate).toHaveBeenCalledWith({
-      view: 'projects',
-      orgId: 'org_1',
-      projectId: null,
-    });
-    expect(client.listProjects).not.toHaveBeenCalled();
-  });
-
   it('shows a loading state, never empty text, while projects load', async () => {
     const gate = createPendingGate<CursorPage<Project>>();
     const client = makeProjectsClient({
@@ -181,9 +154,9 @@ describe('ProjectsPage', () => {
       'https://ingest.example.test'
     );
     const keys = await screen.findByRole('list', { name: 'Ingest keys' });
-    expect(within(keys).getByLabelText('Masked DSN')).toHaveTextContent(
-      'https://feedfa••••••••@ingest.example.test/42'
-    );
+    expect(
+      within(keys).getByText('Masked DSN:').parentElement
+    ).toHaveTextContent('https://feedfa••••••••@ingest.example.test/42');
     expect(document.body).not.toHaveTextContent(FAKE_SECRET);
   });
 

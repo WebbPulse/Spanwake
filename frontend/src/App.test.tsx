@@ -1,7 +1,14 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { OrgProvider } from '@webbpulse/tenancy/react';
+import { AuthProvider } from '@webbpulse/auth/react';
 import { App } from './App';
 import { appConfig } from './config/app';
+import type { CatalogClient } from './logs/catalog';
+import { createOrgListClient, PROFILE_PATH } from './orgs/client';
+import { makeCatalogClient, makeCatalogPage } from './test/catalogFixtures';
+import { FakeApi, ORG_A } from './test/FakeApi';
 import { accepted, makeClient, makeSpan } from './test/fixtures';
 import { makeProjectsClient } from './test/projectFixtures';
 
@@ -26,21 +33,54 @@ function pendingClient() {
   });
 }
 
+/**
+ * Renders the console for a signed-in user, with queries that never finish.
+ *
+ * @param catalog - The catalog client.
+ */
+function renderApp(catalog: CatalogClient = makeCatalogClient()): void {
+  const api = new FakeApi();
+  const client = pendingClient();
+  render(
+    <MemoryRouter>
+      <AuthProvider client={api.auth}>
+        <OrgProvider
+          client={createOrgListClient({
+            baseUrl: 'https://api.example.test',
+            auth: api.auth,
+            probePath: '/health',
+            fetch: api.fetch,
+          })}
+          path={PROFILE_PATH}
+        >
+          <App
+            queryClientFor={() => client}
+            projects={makeProjectsClient()}
+            catalog={catalog}
+          />
+        </OrgProvider>
+      </AuthProvider>
+    </MemoryRouter>
+  );
+}
+
 describe('App', () => {
   afterEach(() => {
     window.history.replaceState(null, '', '/');
     vi.unstubAllEnvs();
   });
 
-  it('hides the API address outside a development build', () => {
+  it('hides the API address outside a development build', async () => {
     vi.stubEnv('DEV', false);
-    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+    renderApp();
+    await screen.findByTestId('page-console');
     expect(screen.queryByTestId('console-api')).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(appConfig.apiBaseUrl);
   });
 
-  it('renders the console with the log search by default', () => {
-    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+  it('renders the console with the log search by default', async () => {
+    renderApp();
+    await screen.findByTestId('page-console');
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
       'Spanwake'
@@ -55,7 +95,8 @@ describe('App', () => {
   it('opens the trace the URL names', async () => {
     window.history.replaceState(null, '', `/?view=trace&trace=${TRACE}`);
 
-    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+    renderApp();
+    await screen.findByTestId('page-console');
 
     expect(screen.getByTestId('page-trace')).toBeInTheDocument();
     expect(await screen.findByTestId('trace-summary')).toHaveTextContent(
@@ -63,14 +104,66 @@ describe('App', () => {
     );
   });
 
-  it('opens the projects screen the URL names', () => {
+  it('opens the projects screen the URL names', async () => {
     window.history.replaceState(null, '', '/?view=projects');
 
-    render(<App client={pendingClient()} projects={makeProjectsClient()} />);
+    renderApp();
+    await screen.findByTestId('page-console');
 
     expect(screen.getByTestId('page-projects')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Projects' })).toHaveClass(
       'sw-nav--active'
+    );
+  });
+
+  it('puts a service picked from the current org’s catalog in the URL', async () => {
+    const listCatalog = vi.fn<CatalogClient['listCatalog']>((_orgId, kind) =>
+      Promise.resolve(
+        makeCatalogPage(kind, kind === 'service' ? ['api', 'checkout'] : [])
+      )
+    );
+    renderApp(makeCatalogClient({ listCatalog }));
+
+    const picker = await screen.findByRole('button', { name: 'Add service' });
+    await waitFor(() => {
+      expect(picker).toBeEnabled();
+    });
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: 'checkout' }));
+    fireEvent.keyDown(
+      screen.getByRole('combobox', { name: 'Search services' }),
+      { key: 'Escape' }
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    expect(new URLSearchParams(window.location.search).get('service')).toBe(
+      'checkout'
+    );
+    expect(listCatalog).toHaveBeenCalledWith(
+      ORG_A.org_id,
+      'service',
+      expect.any(AbortSignal)
+    );
+  });
+
+  it('keeps a service from a pasted link that the catalog does not hold', async () => {
+    window.history.replaceState(null, '', '/?view=logs&service=chekout');
+    renderApp(
+      makeCatalogClient({
+        listCatalog: vi.fn<CatalogClient['listCatalog']>((_orgId, kind) =>
+          Promise.resolve(makeCatalogPage(kind, ['checkout']))
+        ),
+      })
+    );
+
+    expect(
+      await screen.findByRole('button', {
+        name: 'Remove service chekout, not seen in this org',
+      })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(new URLSearchParams(window.location.search).get('service')).toBe(
+      'chekout'
     );
   });
 });

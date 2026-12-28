@@ -8,6 +8,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { usePagedQuery, type PagedState } from '../api/hooks';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
+import { RequestError } from '../ui/RequestError';
 import { ErrorNotice, Loading } from '../ui/Status';
 import { useProjectsClient } from './context';
 import { cursorSource } from './cursorSource';
@@ -15,12 +16,10 @@ import { ProjectDetail } from './ProjectDetail';
 import type { Project } from './schemas';
 import { useAction } from './useAction';
 
-const ORG_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-
 /** Props for {@link ProjectsPage}. */
 export interface ProjectsPageProps {
-  /** The org whose projects to show, or null before one is chosen. */
-  readonly orgId: string | null;
+  /** The org whose projects to show. */
+  readonly orgId: string;
   /** The selected project, or null. */
   readonly projectId: string | null;
   /** Pushes a route onto the history. */
@@ -28,7 +27,7 @@ export interface ProjectsPageProps {
 }
 
 /**
- * Shows the projects screen for the org the URL names.
+ * Shows the projects screen for an org.
  *
  * @param props - The org, the selected project and the navigator.
  * @returns The page.
@@ -40,70 +39,8 @@ export function ProjectsPage({
 }: ProjectsPageProps) {
   return (
     <section className="sw-projects-page" data-testid="page-projects">
-      {orgId === null ? (
-        <OrgPicker navigate={navigate} />
-      ) : (
-        <OrgProjects orgId={orgId} projectId={projectId} navigate={navigate} />
-      )}
+      <OrgProjects orgId={orgId} projectId={projectId} navigate={navigate} />
     </section>
-  );
-}
-
-/** Props for {@link OrgPicker}. */
-interface OrgPickerProps {
-  /** Pushes a route onto the history. */
-  readonly navigate: (route: ConsoleRoute) => void;
-}
-
-/**
- * Asks which org to open.
- *
- * @param props - The navigator.
- * @returns The org form.
- */
-function OrgPicker({ navigate }: OrgPickerProps) {
-  const [orgId, setOrgId] = useState('');
-  const [invalid, setInvalid] = useState(false);
-
-  /**
-   * Opens the typed org.
-   *
-   * @param event - The form submission.
-   */
-  function onSubmit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const trimmed = orgId.trim();
-    const valid = ORG_ID_PATTERN.test(trimmed);
-    setInvalid(!valid);
-    if (valid) {
-      navigate({ view: 'projects', orgId: trimmed, projectId: null });
-    }
-  }
-
-  return (
-    <>
-      <h2>Projects</h2>
-      <p className="sw-muted">Open an org to manage its projects and keys.</p>
-      <form className="sw-search" onSubmit={onSubmit}>
-        <label className="sw-search__text">
-          Org id
-          <input
-            type="text"
-            value={orgId}
-            required
-            onChange={(event) => {
-              setOrgId(event.target.value);
-            }}
-          />
-        </label>
-        <button type="submit" className="sw-button">
-          Open org
-        </button>
-      </form>
-      {invalid && (
-        <ErrorNotice message="An org id is letters, digits, dashes and underscores." />
-      )}
-    </>
   );
 }
 
@@ -232,7 +169,7 @@ function ProjectList({
     return <Loading label="Loading projects" />;
   }
   if (projects.status === 'error') {
-    return <ErrorNotice message={projects.message} />;
+    return <RequestError failure={projects.failure} onRetry={projects.retry} />;
   }
   if (projects.items.length === 0) {
     return <p className="sw-empty">No projects yet. Create the first one.</p>;
@@ -257,9 +194,9 @@ function ProjectList({
         ))}
       </ul>
       {projects.moreError !== null && (
-        <ErrorNotice message={projects.moreError} />
+        <RequestError failure={projects.moreError} onRetry={loadMore} />
       )}
-      {projects.hasMore && (
+      {projects.hasMore && projects.moreError === null && (
         <button
           type="button"
           className="sw-button sw-button--quiet"

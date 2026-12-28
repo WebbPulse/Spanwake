@@ -1,4 +1,4 @@
-"""The structured query language a client sends: filters, time ranges and the five query shapes.
+"""The structured query language a client sends: filters, time ranges and the six query shapes.
 
 Nothing here is SQL. Every field is a value the compiler binds as a parameter, or a closed
 choice the compiler maps to a fixed SQL fragment. Attribute keys are also bound, and are held
@@ -23,6 +23,9 @@ AttributeOperator = Literal["equals", "contains"]
 BucketWidth = Literal["1m", "5m", "15m", "1h", "6h", "1d"]
 """The histogram bucket widths a client may ask for."""
 
+TraceSort = Literal["newest", "slowest"]
+"""How trace search orders its traces: latest root start first, or longest root duration first."""
+
 ATTRIBUTE_KEY_PATTERN: Final = r"^[A-Za-z0-9_][A-Za-z0-9_.:/@-]{0,127}$"
 """The allowlist an attribute key must match: an OTel-style dotted name, at most 128 characters."""
 
@@ -40,6 +43,12 @@ MAX_SEARCH_LIMIT: Final = 10_000
 
 DEFAULT_SEARCH_LIMIT: Final = 1_000
 """The row cap a log search uses when the client names none."""
+
+MAX_TRACE_SEARCH_LIMIT: Final = 1_000
+"""The most traces one trace search returns across all its pages."""
+
+DEFAULT_TRACE_SEARCH_LIMIT: Final = 100
+"""The trace cap a trace search uses when the client names none."""
 
 FilterValue = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 """A project id, service, environment or operation name to match exactly."""
@@ -210,3 +219,62 @@ class LatencyRequest(_Model):
 
     time_range: TimeRange
     filter: SpanFilter = SpanFilter()
+
+
+class TraceSearchFilter(_Model):
+    """Conditions a trace must meet, all of them; each list matches any of its values.
+
+    The service, environment, operation and duration conditions are on the trace's root span.
+
+    Attributes:
+        projects: Project ids to keep, or empty for every project of the tenant.
+        services: Root service names to keep, or empty for every service.
+        environments: Root deployment environments to keep, or empty for every environment.
+        operations: Root span names to keep, or empty for every operation.
+        min_duration_ns: The shortest root duration to keep, inclusive, or None.
+        max_duration_ns: The longest root duration to keep, inclusive, or None.
+        error: True for traces with at least one error span, False for traces with none, None for both.
+    """
+
+    projects: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    services: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    environments: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    operations: tuple[FilterValue, ...] = Field(default=(), max_length=MAX_FILTER_VALUES)
+    min_duration_ns: int | None = Field(default=None, ge=0)
+    max_duration_ns: int | None = Field(default=None, ge=0)
+    error: bool | None = None
+
+    @model_validator(mode="after")
+    def _ordered_durations(self) -> Self:
+        """Refuse a minimum duration above the maximum.
+
+        Returns:
+            The validated filter.
+
+        Raises:
+            ValueError: When both bounds are set and the minimum exceeds the maximum.
+        """
+        if (
+            self.min_duration_ns is not None
+            and self.max_duration_ns is not None
+            and self.min_duration_ns > self.max_duration_ns
+        ):
+            msg = "min_duration_ns must not exceed max_duration_ns"
+            raise ValueError(msg)
+        return self
+
+
+class TraceSearchRequest(_Model):
+    """A search for traces whose root span started in a time range, one row per trace.
+
+    Attributes:
+        time_range: The range the root span must start in.
+        filter: The conditions a trace must meet.
+        sort: Newest root first, or slowest root first.
+        limit: The most traces to return across every page.
+    """
+
+    time_range: TimeRange
+    filter: TraceSearchFilter = TraceSearchFilter()
+    sort: TraceSort = "newest"
+    limit: int = Field(default=DEFAULT_TRACE_SEARCH_LIMIT, ge=1, le=MAX_TRACE_SEARCH_LIMIT)

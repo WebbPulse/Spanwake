@@ -22,10 +22,12 @@ from webbpulse.tenancy import OrgContext  # noqa: TC002
 from app.domains.projects.dependencies import get_api_key_store, get_org_context, get_project_store
 from app.domains.projects.dsn import dsn_template, otlp_endpoint
 from app.domains.projects.models import INGEST_SCOPE, INGEST_SCOPES, PROJECT_PAGE_SIZE, Project
+from app.domains.projects.org_lifecycle import org_router
 from app.domains.projects.orgs import orgs_router
 from app.domains.projects.ports import ProjectStore  # noqa: TC001
 from app.domains.projects.resolver import INGEST_KEY_FORMATS
 from app.domains.projects.settings import get_projects_settings
+from app.identity_bearer import REQUIRES_IDENTITY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -120,7 +122,7 @@ def _require(ctx: OrgContext, permission: OrgPermission) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your role cannot do this.")
 
 
-projects_router = APIRouter(prefix=PREFIX, tags=["projects"])
+projects_router = APIRouter(prefix=PREFIX, tags=["projects"], dependencies=[REQUIRES_IDENTITY])
 
 
 @projects_router.post("", status_code=status.HTTP_201_CREATED)
@@ -261,7 +263,7 @@ def build_routers() -> Sequence[APIRouter]:
     Returns:
         The routers.
     """
-    keys = APIRouter(prefix=f"{PREFIX}/{{project_id}}", tags=["projects"])
+    keys = APIRouter(prefix=f"{PREFIX}/{{project_id}}", tags=["projects"], dependencies=[REQUIRES_IDENTITY])
     keys.include_router(
         api_key_routes.router(
             store=get_api_key_store(),
@@ -274,4 +276,4 @@ def build_routers() -> Sequence[APIRouter]:
             allowed_formats=INGEST_KEY_FORMATS,
         )
     )
-    return [orgs_router, projects_router, keys]
+    return [orgs_router, org_router, projects_router, keys]

@@ -1,5 +1,5 @@
 locals {
-  dedicated_grant_tables = ["usage", "org-directory", "org-members"]
+  dedicated_grant_tables = ["usage", "org-directory", "org-members", "users", "rate-limits"]
   api_table_arns         = [for key in sort(keys(module.dynamodb.table_arns)) : module.dynamodb.table_arns[key] if !contains(local.dedicated_grant_tables, key)]
 
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
@@ -82,15 +82,20 @@ module "api_lambda" {
   memory_size = 1024
   timeout     = 15
 
-  environment_variables = {
-    ENVIRONMENT           = var.environment
-    SERVICE_NAME          = "spanwake-api"
-    DYNAMODB_TABLE_PREFIX = local.prefix
-    CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
-    PROJECTS_INGEST_HOST  = local.ingest_host
+  environment_variables = merge(
+    local.identity_lambda_environment,
+    {
+      ENVIRONMENT           = var.environment
+      SERVICE_NAME          = "spanwake-api"
+      DYNAMODB_TABLE_PREFIX = local.prefix
+      CORS_ALLOW_ORIGINS    = jsonencode(local.frontend_urls)
+      PROJECTS_INGEST_HOST  = local.ingest_host
 
-    INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
-  }
+      INGEST_FIREHOSE_STREAM_PREFIX = trimsuffix(aws_kinesis_firehose_delivery_stream.telemetry["logs"].name, "-logs")
+      TELEMETRY_ATHENA_WORKGROUP    = aws_athena_workgroup.telemetry.name
+      TELEMETRY_GLUE_DATABASE       = aws_glue_catalog_database.telemetry.name
+    },
+  )
 
   api_role = {
     inline_policies = {

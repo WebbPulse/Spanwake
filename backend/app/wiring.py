@@ -50,11 +50,12 @@ def _query_routers() -> Sequence[APIRouter]:
     """Import and return the query domain's routers.
 
     Returns:
-        The query domain's routers.
+        The query routes and the retired paths that preceded them.
     """
+    from app.domains.query.retired import router as retired_router  # noqa: PLC0415
     from app.domains.query.router import router  # noqa: PLC0415
 
-    return [router]
+    return [router, retired_router]
 
 
 def _billing_routers() -> Sequence[APIRouter]:
@@ -63,9 +64,10 @@ def _billing_routers() -> Sequence[APIRouter]:
     Returns:
         The billing domain's routers.
     """
+    from app.domains.billing.org_usage import org_usage_router  # noqa: PLC0415
     from app.domains.billing.router import router  # noqa: PLC0415
 
-    return [router]
+    return [router, org_usage_router]
 
 
 def _analysis_routers() -> Sequence[APIRouter]:
@@ -97,6 +99,53 @@ def _error_groups_routers() -> Sequence[APIRouter]:
         The error group domain's routers.
     """
     from app.domains.error_groups.router import router  # noqa: PLC0415
+
+    return [router]
+
+
+def _identity_routers() -> Sequence[APIRouter]:
+    """Import and return the identity domain's routers, none while `IDENTITY_ENABLED` is off.
+
+    Returns:
+        The identity router, or nothing while the identity routes are switched off.
+    """
+    settings = get_settings()
+    if not settings.identity_enabled:
+        return []
+    from app.domains.identity.router import build_identity_router  # noqa: PLC0415
+
+    return [build_identity_router(settings)]
+
+
+def _me_routers() -> Sequence[APIRouter]:
+    """Import and return the me domain's routers.
+
+    Returns:
+        The `GET /v1/me` router.
+    """
+    from app.domains.me.router import router  # noqa: PLC0415
+
+    return [router]
+
+
+def _catalog_routers() -> Sequence[APIRouter]:
+    """Import and return the catalog domain's routers.
+
+    Returns:
+        The catalog domain's routers.
+    """
+    from app.domains.catalog.router import router  # noqa: PLC0415
+
+    return [router]
+
+
+def _saved_search_routers() -> Sequence[APIRouter]:
+    """Import and return the saved searches domain's routers.
+
+    Returns:
+        The saved searches domain's routers.
+    """
+    from app.domains.saved_searches.router import router  # noqa: PLC0415
 
     return [router]
 
@@ -138,6 +187,30 @@ DOMAINS: Final = composition.DomainRegistry(
             name="error_groups",
             title="Spanwake error groups",
             load_routers=_error_groups_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="identity",
+            title="Spanwake identity",
+            load_routers=_identity_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="me",
+            title="Spanwake me",
+            load_routers=_me_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="catalog",
+            title="Spanwake catalog",
+            load_routers=_catalog_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+        ),
+        composition.Domain(
+            name="saved_searches",
+            title="Spanwake saved searches",
+            load_routers=_saved_search_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
         ),
         composition.Domain(

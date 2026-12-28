@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 
+import { LoadError } from '@webbpulse/ui';
 import type { Attributes } from '../api/schemas';
 
 /** Props for {@link Loading}. */
@@ -37,19 +38,23 @@ export function Loading({ label }: LoadingProps) {
 export interface ErrorNoticeProps {
   /** The sentence to show. */
   readonly message: string;
+  /** Runs the failed read again. Without it no retry is offered. */
+  readonly onRetry?: (() => void) | undefined;
 }
 
 /**
- * Shows why something failed to load.
+ * Shows why something failed.
  *
- * @param props - The message.
+ * @param props - The message and the retry handler.
  * @returns An alert element.
  */
-export function ErrorNotice({ message }: ErrorNoticeProps) {
+export function ErrorNotice({ message, onRetry }: ErrorNoticeProps) {
   return (
-    <p className="sw-error" role="alert">
-      {message}
-    </p>
+    <LoadError
+      className="sw-error"
+      message={message}
+      {...(onRetry === undefined ? {} : { onRetry })}
+    />
   );
 }
 

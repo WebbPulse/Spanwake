@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 
+import { retryAfterFromHeaders } from '@webbpulse/api-client';
 import { decode, type Decoder } from './decode';
 import {
   errorDetail,
@@ -80,17 +81,41 @@ export interface TraceBody {
 export class ApiError extends Error {
   /** The HTTP status. */
   readonly status: number;
+  /** The sentence the API wrote for the caller, or null when it sent none. */
+  readonly detail: string | null;
+  /** The seconds its `Retry-After` header asked for, or null without one. */
+  readonly retryAfterSeconds: number | null;
 
   /**
    * Creates the error.
    *
    * @param status - The HTTP status.
-   * @param message - The API's detail, or a description of the status.
+   * @param detail - The sentence the API wrote for the caller, or null.
+   * @param retryAfterSeconds - The wait the API asked for, or null.
    */
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(
+    status: number,
+    detail: string | null,
+    retryAfterSeconds: number | null = null
+  ) {
+    super(detail ?? `The API answered ${String(status)}.`);
     this.name = 'ApiError';
     this.status = status;
+    this.detail = detail;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** Raised when a request got no complete answer from the API. */
+export class NetworkError extends Error {
+  /**
+   * Creates the error.
+   *
+   * @param cause - What the browser reported.
+   */
+  constructor(cause: unknown) {
+    super('The API could not be reached.', { cause });
+    this.name = 'NetworkError';
   }
 }
 
@@ -108,14 +133,19 @@ export class NotSignedInError extends Error {
 
 /** Raised when a query ends failed or cancelled, or never finishes. */
 export class QueryFailedError extends Error {
+  /** Whether the query ran out of time. */
+  readonly timedOut: boolean;
+
   /**
    * Creates the error.
    *
-   * @param message - Why the query did not succeed.
+   * @param message - Why the query did not succeed, safe to show.
+   * @param timedOut - Whether the query ran out of time.
    */
-  constructor(message: string) {
+  constructor(message: string, timedOut = false) {
     super(message);
     this.name = 'QueryFailedError';
+    this.timedOut = timedOut;
   }
 }
 
@@ -131,8 +161,6 @@ export interface QueryClientOptions extends ApiConnection {
   readonly pollIntervalsMs?: readonly number[];
   /** The longest a query may take before the client gives up, in ms. */
   readonly timeoutMs?: number;
-  /** The sleep used between polls; injectable for tests. */
-  readonly sleep?: Sleep;
 }
 
 /** The query API operations the console uses. */
@@ -182,6 +210,12 @@ export interface QueryClient {
 
 const DEFAULT_POLL_INTERVALS_MS: readonly number[] = [250, 500, 1000, 2000];
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/** The waits after a 429 that names none; their count is the retry limit. */
+const RATE_LIMIT_WAITS_MS: readonly number[] = [1000, 2000];
+
+/** The longest `Retry-After` waited out before the failure is shown. */
+const MAX_RATE_LIMIT_WAIT_MS = 5000;
 
 /**
  * Gives the reason a signal aborted as an Error.
@@ -246,8 +280,16 @@ export interface ApiConnection {
   readonly baseUrl: string;
   /** The bearer token source the console's auth supplies. */
   readonly getAccessToken: AccessTokenSource;
+  /**
+   * Renews an expired access token, resolving to the new one, or to null when
+   * the session is over. Concurrent calls must share one renewal. Without it a
+   * 401 is final.
+   */
+  readonly refreshAccessToken?: AccessTokenSource;
   /** The fetch implementation; defaults to the global one. */
   readonly fetch?: typeof fetch;
+  /** The sleep used between polls and retries; injectable for tests. */
+  readonly sleep?: Sleep;
 }
 
 /** One API call: its method, JSON body and cancellation signal. */
@@ -272,26 +314,61 @@ export type ApiRequester = <T>(
 ) => Promise<T>;
 
 /**
- * Builds the authenticated request function every API client shares.
+ * Works out how long to wait before repeating a rate-limited read.
+ *
+ * @param error - The failure.
+ * @param attempt - How many times the read was already repeated.
+ * @returns The wait in milliseconds, or null when it should not be repeated.
+ */
+function rateLimitWaitMs(error: unknown, attempt: number): number | null {
+  const fallback = RATE_LIMIT_WAITS_MS[attempt];
+  if (
+    !(error instanceof ApiError) ||
+    error.status !== 429 ||
+    fallback === undefined
+  ) {
+    return null;
+  }
+  const waitMs =
+    error.retryAfterSeconds === null
+      ? fallback
+      : error.retryAfterSeconds * 1000;
+  return waitMs <= MAX_RATE_LIMIT_WAIT_MS ? waitMs : null;
+}
+
+/**
+ * Builds the authenticated request function every API client shares. A 401
+ * renews the access token and repeats the call once. A 429 on a GET is
+ * repeated after the wait the API asks for, when that wait is short.
  *
  * @param connection - Where the API is and how to authenticate to it.
  * @returns The request function. It throws NotSignedInError without sending
- *   anything when there is no token, and ApiError on a non-success status.
+ *   anything when there is no token, ApiError on a non-success status,
+ *   NetworkError when no answer arrives and DecodeError on an unexpected body.
  */
 export function createApiRequester(connection: ApiConnection): ApiRequester {
   const fetchImpl = connection.fetch ?? globalThis.fetch.bind(globalThis);
   const baseUrl = connection.baseUrl.replace(/\/+$/, '');
-  return async <T>(
+  const sleep = connection.sleep ?? timerSleep;
+
+  /**
+   * Sends one call and reads its body.
+   *
+   * @param path - The API path.
+   * @param init - The method, body and signal.
+   * @param token - The bearer token.
+   * @returns The parsed success body.
+   * @throws ApiError on a non-success status, NetworkError without an answer.
+   */
+  async function send(
     path: string,
     init: ApiRequestInit,
-    decoder: Decoder<T>
-  ): Promise<T> => {
-    const headers = new Headers({ Accept: 'application/json' });
-    const token = await connection.getAccessToken();
-    if (token === null) {
-      throw new NotSignedInError();
-    }
-    headers.set('Authorization', `Bearer ${token}`);
+    token: string
+  ): Promise<unknown> {
+    const headers = new Headers({
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+    });
     const requestInit: RequestInit = {
       method: init.method,
       headers,
@@ -301,25 +378,109 @@ export function createApiRequester(connection: ApiConnection): ApiRequester {
       headers.set('Content-Type', 'application/json');
       requestInit.body = JSON.stringify(init.body);
     }
-    const response = await fetchImpl(`${baseUrl}${path}`, requestInit);
-    const body = await readJson(response);
+    let response: Response;
+    let body: unknown;
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, requestInit);
+      body = await readJson(response);
+    } catch (error) {
+      if (init.signal.aborted) {
+        throw error;
+      }
+      throw new NetworkError(error);
+    }
     if (!response.ok) {
       throw new ApiError(
         response.status,
-        errorDetail(body) ?? `The API answered ${response.status}.`
+        errorDetail(body),
+        retryAfterFromHeaders(response.status, response.headers) ?? null
       );
     }
-    return decode(decoder, body);
+    return body;
+  }
+
+  /**
+   * Finds a token to replace one the API refused, renewing it unless another
+   * call already has.
+   *
+   * @param refused - The token the API refused.
+   * @returns The replacement, or null when there is none.
+   */
+  async function replaceToken(refused: string): Promise<string | null> {
+    if (connection.refreshAccessToken === undefined) {
+      return null;
+    }
+    const current = await connection.getAccessToken();
+    return current !== null && current !== refused
+      ? current
+      : connection.refreshAccessToken();
+  }
+
+  /**
+   * Sends one call, renewing the access token and repeating it once on a 401.
+   *
+   * @param path - The API path.
+   * @param init - The method, body and signal.
+   * @returns The parsed success body.
+   * @throws NotSignedInError without a token, or what {@link send} throws.
+   */
+  async function sendSignedIn(
+    path: string,
+    init: ApiRequestInit
+  ): Promise<unknown> {
+    const token = await connection.getAccessToken();
+    if (token === null) {
+      throw new NotSignedInError();
+    }
+    try {
+      return await send(path, init, token);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 401) {
+        throw error;
+      }
+      const replacement = await replaceToken(token);
+      if (replacement === null) {
+        throw error;
+      }
+      return send(path, init, replacement);
+    }
+  }
+
+  return async <T>(
+    path: string,
+    init: ApiRequestInit,
+    decoder: Decoder<T>
+  ): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      let body: unknown;
+      try {
+        body = await sendSignedIn(path, init);
+      } catch (error) {
+        const waitMs =
+          init.method === 'GET' ? rateLimitWaitMs(error, attempt) : null;
+        if (waitMs === null) {
+          throw error;
+        }
+        await sleep(waitMs, init.signal);
+        continue;
+      }
+      return decode(decoder, body);
+    }
   };
 }
 
 /**
- * Builds a query client over the API at `options.baseUrl`.
+ * Builds a query client for one org over the API at `options.baseUrl`.
  *
+ * @param orgId - The org every query reads.
  * @param options - Where the API is and how to authenticate to it.
  * @returns The client.
  */
-export function createQueryClient(options: QueryClientOptions): QueryClient {
+export function createQueryClient(
+  orgId: string,
+  options: QueryClientOptions
+): QueryClient {
+  const base = `/v1/orgs/${encodeURIComponent(orgId)}/query`;
   const intervals = options.pollIntervalsMs ?? DEFAULT_POLL_INTERVALS_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const sleep = options.sleep ?? timerSleep;
@@ -342,25 +503,25 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
     if (pageToken !== null) {
       params.set('page_token', pageToken);
     }
-    return `/v1/query/${encodeURIComponent(queryId)}/results?${params.toString()}`;
+    return `${base}/${encodeURIComponent(queryId)}/results?${params.toString()}`;
   }
 
   return {
     startLogSearch: (body, signal) =>
       request(
-        '/v1/query/logs',
+        `${base}/logs`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
     startHistogram: (body, signal) =>
       request(
-        '/v1/query/histograms',
+        `${base}/histograms`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
     startTrace: (body, signal) =>
       request(
-        '/v1/query/traces',
+        `${base}/traces`,
         { method: 'POST', body, signal },
         queryAcceptedDecoder
       ),
@@ -368,20 +529,27 @@ export function createQueryClient(options: QueryClientOptions): QueryClient {
       const deadline = Date.now() + timeoutMs;
       for (let attempt = 0; ; attempt += 1) {
         const status = await request(
-          `/v1/query/${encodeURIComponent(queryId)}`,
+          `${base}/${encodeURIComponent(queryId)}`,
           { method: 'GET', signal },
           queryStatusDecoder
         );
         if (status.state === 'succeeded') {
           return status;
         }
-        if (status.state === 'failed' || status.state === 'cancelled') {
+        if (status.state === 'failed') {
+          throw new QueryFailedError(status.error ?? 'The query failed.');
+        }
+        if (status.state === 'cancelled') {
           throw new QueryFailedError(
-            status.error ?? `The query was ${status.state}.`
+            status.error ??
+              'The query was stopped before it finished. Try a narrower time range.'
           );
         }
         if (Date.now() >= deadline) {
-          throw new QueryFailedError('The query took too long to finish.');
+          throw new QueryFailedError(
+            'The query took too long to finish. The time range is too wide; narrow it and try again.',
+            true
+          );
         }
         const wait = intervals[Math.min(attempt, intervals.length - 1)] ?? 1000;
         await sleep(wait, signal);
@@ -430,23 +598,4 @@ export async function readAllPages<T>(
     token = page.nextPageToken;
   } while (token !== null);
   return items;
-}
-
-/**
- * Describes an error for a person reading the console.
- *
- * @param error - What was thrown.
- * @returns A sentence to show.
- */
-export function describeError(error: unknown): string {
-  if (
-    error instanceof NotSignedInError ||
-    (error instanceof ApiError && error.status === 401)
-  ) {
-    return 'You are not signed in to an organisation that can run this query.';
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return 'Something went wrong running the query.';
 }

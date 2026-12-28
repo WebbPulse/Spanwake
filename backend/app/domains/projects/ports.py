@@ -53,6 +53,20 @@ class ProjectStore(Protocol):
         """
         ...
 
+    async def mark_all_deleted(self, org_id: str, *, deleted_at: str) -> int:
+        """Mark every project of an org deleted, so `get` and `list` no longer answer them.
+
+        The projects stay stored. One already marked keeps its first time, so a repeat is safe.
+
+        Args:
+            org_id: The org.
+            deleted_at: When the org was deleted, ISO 8601.
+
+        Returns:
+            How many projects this call marked.
+        """
+        ...
+
     async def next_sentry_project_id(self) -> int:
         """Allocate the next numeric Sentry project id, never handed out before.
 

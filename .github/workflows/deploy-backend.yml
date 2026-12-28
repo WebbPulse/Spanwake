@@ -41,7 +41,8 @@ jobs:
         run: |
           set -euo pipefail
           FUNCTION="spanwake-${ENVIRONMENT}-api"
-          DEPLOY_TARGETS=$(jq -cn --arg fn "$FUNCTION" '{($fn): ["live"]}')
+          COMPACTION="spanwake-${ENVIRONMENT}-compaction"
+          DEPLOY_TARGETS=$(jq -cn --arg fn "$FUNCTION" --arg compaction "$COMPACTION" '{($fn): ["live"], ($compaction): ["live"]}')
           {
             echo "environment=${ENVIRONMENT}"
             echo "api-function=${FUNCTION}"
@@ -75,7 +76,7 @@ jobs:
         backend/app
         backend/run.sh
       handler: run.sh
-      import-targets: app.lambda_api
+      import-targets: app.lambda_api app.compaction_lambda
       lockfile: backend/uv.lock
       seed-bootstrap-key: lambda/spanwake-api/bootstrap.zip
       aws-region: us-west-2

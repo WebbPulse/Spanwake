@@ -18,8 +18,9 @@ from app.domains.billing.catalogue import (
     MeterKey,
     RetentionDays,
 )
+from app.identity_bearer import REQUIRES_IDENTITY
 
-router = APIRouter(prefix="/v1/billing", tags=["billing"])
+router = APIRouter(prefix="/v1/billing", tags=["billing"], dependencies=[REQUIRES_IDENTITY])
 
 PLAN_PATH: Final = "/plan"
 """The price list route, under the router's prefix."""

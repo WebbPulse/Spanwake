@@ -2,7 +2,7 @@
 
 The resolver reads the project ingest keys the projects domain mints, so an unknown key is
 refused. The sink writes to Firehose when the settings name its streams, and keeps rows in
-memory otherwise; either way each accepted row is counted on the shared usage counters.
+memory otherwise; either way each batch is stored once and counted on the shared usage counters.
 """
 
 from __future__ import annotations
@@ -16,7 +16,11 @@ from typing import Annotated, Final
 from fastapi import Depends
 
 from app.db import repository
+from app.domains.catalog.recorder import CatalogRecorder
+from app.domains.catalog.store import DynamoCatalogStore
 from app.domains.error_groups.store import DynamoErrorGroupStore
+from app.domains.ingest.batch_claims import BatchClaims
+from app.domains.ingest.catalog_sink import CatalogSink
 from app.domains.ingest.error_grouping_sink import ErrorGroupingSink
 from app.domains.ingest.firehose import build_record_sink
 from app.domains.ingest.metered_sink import MeteredRecordSink
@@ -88,10 +92,15 @@ def get_record_sink() -> RecordSink:
 
     Returns:
         The Firehose sink when `INGEST_FIREHOSE_STREAM_PREFIX` is set, otherwise an in-memory
-        sink, metered on the shared usage counters, with each accepted batch's errors grouped.
+        sink, with each stored batch's errors grouped and its services, environments and operations
+        recorded in the catalog. Metering wraps them all, so a repeated batch is neither stored,
+        counted, grouped nor recorded again.
     """
-    metered = MeteredRecordSink(build_record_sink(get_settings()), get_usage_counter())
-    return ErrorGroupingSink(metered, DynamoErrorGroupStore(repository(get_settings())))
+    settings = get_settings()
+    repo = repository(settings)
+    grouping = ErrorGroupingSink(build_record_sink(settings), DynamoErrorGroupStore(repo))
+    cataloged = CatalogSink(grouping, CatalogRecorder(DynamoCatalogStore(repo)))
+    return MeteredRecordSink(cataloged, get_usage_counter(), BatchClaims(repo))
 
 
 def get_limits() -> IngestLimits:

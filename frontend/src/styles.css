@@ -192,6 +192,7 @@ time {
 }
 
 .sw-chip--on {
+  gap: 0.35rem;
   font: inherit;
   font-size: var(--sw-text-sm);
   color: var(--sw-text);
@@ -216,6 +217,96 @@ time {
 .sw-facet__hint {
   margin: 0;
   font-size: var(--sw-text-xs);
+  color: var(--sw-muted);
+}
+
+.sw-facet__hint--error {
+  color: var(--sw-error);
+}
+
+.sw-chip__note {
+  font-size: var(--sw-text-2xs);
+  color: var(--sw-warn);
+}
+
+.sw-picker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius);
+  font: inherit;
+  color: var(--sw-text);
+  background: var(--sw-raised);
+  cursor: pointer;
+}
+
+.sw-picker:disabled {
+  color: var(--sw-muted);
+  cursor: not-allowed;
+}
+
+.sw-picker__panel {
+  z-index: 10;
+  min-width: var(--radix-popover-trigger-width);
+  max-width: min(24rem, 90vw);
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius);
+  color: var(--sw-text);
+  background: var(--sw-panel);
+}
+
+.sw-picker__panel .wp-combobox-input {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-bottom: 1px solid var(--sw-line);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+
+.sw-picker__panel .wp-combobox-listbox {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.sw-picker__panel .wp-combobox-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sw-picker__panel .wp-combobox-option[data-active] {
+  background: var(--sw-raised);
+}
+
+.sw-picker__panel .wp-combobox-option[aria-disabled='true'] {
+  color: var(--sw-muted);
+  cursor: not-allowed;
+}
+
+.sw-picker__panel .wp-combobox-check {
+  flex: none;
+  width: 0.8rem;
+  height: 0.8rem;
+  border: 1px solid var(--sw-muted);
+  border-radius: var(--sw-radius-xs);
+}
+
+.sw-picker__panel .wp-combobox-check[data-state='checked'] {
+  border-color: var(--sw-accent);
+  background: var(--sw-accent);
+}
+
+.sw-picker__panel .wp-combobox-message {
+  padding: 0.5rem 0.6rem;
+  font-size: var(--sw-text-sm);
   color: var(--sw-muted);
 }
 
@@ -244,6 +335,9 @@ time {
 
 .sw-volume {
   margin: 1rem 0;
+}
+
+.sw-volume--reserved {
   min-height: 5.5rem;
 }
 
@@ -436,6 +530,22 @@ time {
   padding: 0.6rem 0.8rem;
   border-left: 3px solid var(--sw-error);
   background: var(--sw-error-bg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0;
+}
+
+.sw-error .wp-button {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--sw-line);
+  border-radius: var(--sw-radius);
+  font: inherit;
+  font-size: var(--sw-text-md);
+  color: var(--sw-text);
+  background: var(--sw-raised);
+  cursor: pointer;
 }
 
 .sw-empty {
@@ -469,6 +579,11 @@ time {
   color: inherit;
   background: transparent;
   cursor: pointer;
+}
+
+.sw-log__row:focus-visible,
+.sw-span:focus-visible {
+  outline-offset: -2px;
 }
 
 .sw-log__row:hover,
@@ -690,13 +805,27 @@ time {
 }
 
 .sw-span__label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sw-span__service,
+.sw-span__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sw-span__service {
   color: var(--sw-accent);
+}
+
+.sw-span__label .sw-tag {
+  flex: none;
+  margin-left: 0;
 }
 
 .sw-span__track {

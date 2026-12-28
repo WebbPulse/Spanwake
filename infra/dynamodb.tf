@@ -40,6 +40,27 @@ module "dynamodb" {
       hash_key  = "pk"
       range_key = "sk"
     }
+    users = {
+      attributes = [
+        { name = "id", type = "S" },
+        { name = "email_lower", type = "S" },
+      ]
+      hash_key = "id"
+      global_secondary_indexes = [
+        {
+          name            = "email_lower-index"
+          hash_key        = "email_lower"
+          projection_type = "ALL"
+        },
+      ]
+    }
+    rate-limits = {
+      attributes = [
+        { name = "pk", type = "S" },
+      ]
+      hash_key      = "pk"
+      ttl_attribute = "expires_at"
+    }
     api-keys = {
       attributes = [
         { name = "key_hash", type = "S" },

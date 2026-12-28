@@ -1,7 +1,6 @@
-"""The boundaries the query domain depends on: who is calling, where queries run, and what they cost.
+"""The boundaries the query domain depends on: where queries run, who owns them, and what they cost.
 
-`CallerResolver` turns a bearer token into the tenant every query is pinned to. `QueryEngine`
-runs compiled statements with an async start, poll and page shape, so slow engines such as
+`QueryEngine` runs compiled statements with an async start, poll and page shape, so slow engines such as
 Athena fit the same API as DuckDB. `QueryRegistry` remembers which tenant owns each query so
 one tenant can never poll or page another's. `ScanMeter` records the bytes each query scanned
 for metering and abuse limits.
@@ -13,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
-    from app.domains.query.compiler import Caller, CompiledQuery, Dialect, QueryShape
+    from app.domains.query.compiler import CompiledQuery, Dialect, QueryShape
 
 QueryState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 """Where a query is in its life."""
@@ -82,21 +81,6 @@ class QueryRecord:
     execution_id: str
 
 
-class CallerResolver(Protocol):
-    """Resolves a bearer token to the tenant it acts for."""
-
-    async def resolve(self, token: str) -> Caller | None:
-        """Look a token up.
-
-        Args:
-            token: The presented bearer token.
-
-        Returns:
-            The caller, or None when the token is unknown.
-        """
-        ...
-
-
 class QueryEngine(Protocol):
     """Runs compiled statements asynchronously."""
 
@@ -116,6 +100,7 @@ class QueryEngine(Protocol):
 
         Raises:
             EngineUnavailableError: When the engine cannot take queries.
+            QueryRejectedError: When a value is longer than the engine accepts.
         """
         ...
 
@@ -130,6 +115,7 @@ class QueryEngine(Protocol):
 
         Raises:
             UnknownExecutionError: When the id is unknown.
+            EngineUnavailableError: When the engine cannot answer right now.
         """
         ...
 
@@ -146,6 +132,7 @@ class QueryEngine(Protocol):
 
         Raises:
             UnknownExecutionError: When the id is unknown.
+            EngineUnavailableError: When the engine cannot answer right now.
             InvalidCursor: When the token is not signed, or was signed for another execution.
             InvalidPageTokenError: When a signed token points outside this execution's rows.
         """

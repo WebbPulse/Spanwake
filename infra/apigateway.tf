@@ -1,5 +1,72 @@
 locals {
-  ingest_route = { integration = "api", authorization_type = "NONE" }
+  ingest_route   = { integration = "api", authorization_type = "NONE" }
+  health_route   = { integration = "api", authorization_type = "NONE" }
+  public_route   = { integration = "api", require_identity_jwt = false }
+  identity_route = { integration = "api", require_identity_jwt = false }
+
+  declared_routes = {
+    "GET /health" = local.health_route
+    "GET /"       = local.public_route
+
+    "GET /api/auth/{proxy+}"    = local.identity_route
+    "POST /api/auth/{proxy+}"   = local.identity_route
+    "DELETE /api/auth/{proxy+}" = local.identity_route
+
+    "POST /v1/query/logs"                                                   = { integration = "api" }
+    "POST /v1/query/traces"                                                 = { integration = "api" }
+    "POST /v1/query/histograms"                                             = { integration = "api" }
+    "POST /v1/query/errors"                                                 = { integration = "api" }
+    "POST /v1/query/latency"                                                = { integration = "api" }
+    "POST /v1/query/trace-search"                                           = { integration = "api" }
+    "GET /v1/query/{query_id}"                                              = { integration = "api" }
+    "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
+    "GET /v1/me"                                                            = { integration = "api" }
+    "GET /v1/billing/plan"                                                  = { integration = "api" }
+    "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/logs"                                     = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/traces"                                   = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/histograms"                               = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/errors"                                   = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/latency"                                  = { integration = "api" }
+    "POST /v1/orgs/{org_id}/query/trace-search"                             = { integration = "api" }
+    "GET /v1/orgs/{org_id}/query/{query_id}"                                = { integration = "api" }
+    "GET /v1/orgs/{org_id}/query/{query_id}/results"                        = { integration = "api" }
+    "POST /v1/orgs/{org_id}/analysis/traces/{trace_id}/explain"             = { integration = "api" }
+    "POST /v1/orgs"                                                         = { integration = "api" }
+    "GET /v1/orgs/{org_id}"                                                 = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}"                                               = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}"                                              = { integration = "api" }
+    "GET /v1/orgs/{org_id}/usage"                                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys"                 = { integration = "api" }
+    "GET /v1/orgs/{org_id}/projects/{project_id}/api-keys"                  = { integration = "api" }
+    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}/rotate" = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}"      = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups"                                    = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups/{group_id}"                         = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}/error-groups/{group_id}"                       = { integration = "api" }
+    "GET /v1/orgs/{org_id}/error-groups/{group_id}/hourly"                  = { integration = "api" }
+    "GET /v1/orgs/{org_id}/catalog"                                         = { integration = "api" }
+    "GET /v1/orgs/{org_id}/saved-searches"                                  = { integration = "api" }
+    "POST /v1/orgs/{org_id}/saved-searches"                                 = { integration = "api" }
+    "GET /v1/orgs/{org_id}/saved-searches/{search_id}"                      = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}/saved-searches/{search_id}"                    = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}/saved-searches/{search_id}"                   = { integration = "api" }
+
+    "POST /v1/logs"      = local.ingest_route
+    "POST /v1/traces"    = local.ingest_route
+    "POST /api/{proxy+}" = local.ingest_route
+  }
+
+  api_routes = {
+    for key, route in local.declared_routes : key => {
+      integration          = route.integration
+      authorization_type   = try(route.authorization_type, null)
+      require_identity_jwt = try(route.require_identity_jwt, try(route.authorization_type, null) == null)
+    }
+  }
 }
 
 module "api" {
@@ -14,36 +81,11 @@ module "api" {
 
   default_integration = null
 
-  routes = {
-    "GET /health" = { integration = "api", authorization_type = "NONE" }
-    "GET /"       = { integration = "api" }
+  routes = local.api_routes
 
-    "POST /v1/query/logs"                                                   = { integration = "api" }
-    "POST /v1/query/traces"                                                 = { integration = "api" }
-    "POST /v1/query/histograms"                                             = { integration = "api" }
-    "POST /v1/query/errors"                                                 = { integration = "api" }
-    "POST /v1/query/latency"                                                = { integration = "api" }
-    "GET /v1/query/{query_id}"                                              = { integration = "api" }
-    "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
-    "GET /v1/billing/plan"                                                  = { integration = "api" }
-    "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
-    "POST /v1/orgs"                                                         = { integration = "api" }
-    "POST /v1/orgs/{org_id}/projects"                                       = { integration = "api" }
-    "GET /v1/orgs/{org_id}/projects"                                        = { integration = "api" }
-    "GET /v1/orgs/{org_id}/projects/{project_id}"                           = { integration = "api" }
-    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys"                 = { integration = "api" }
-    "GET /v1/orgs/{org_id}/projects/{project_id}/api-keys"                  = { integration = "api" }
-    "POST /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}/rotate" = { integration = "api" }
-    "DELETE /v1/orgs/{org_id}/projects/{project_id}/api-keys/{key_id}"      = { integration = "api" }
-    "GET /v1/orgs/{org_id}/error-groups"                                    = { integration = "api" }
-    "GET /v1/orgs/{org_id}/error-groups/{group_id}"                         = { integration = "api" }
-    "PATCH /v1/orgs/{org_id}/error-groups/{group_id}"                       = { integration = "api" }
-    "GET /v1/orgs/{org_id}/error-groups/{group_id}/hourly"                  = { integration = "api" }
+  identity_jwt = local.identity_jwt_native_enforced ? local.identity_jwt_settings : null
 
-    "POST /v1/logs"      = local.ingest_route
-    "POST /v1/traces"    = local.ingest_route
-    "POST /api/{proxy+}" = local.ingest_route
-  }
+  identity_jwt_depends_on = [module.api_lambda.alias_arn, module.api_lambda.version, module.identity.active_signing_key_arn, aws_iam_role_policy.api_identity.id]
 
   authorizer_id = local.staging_gate_enabled ? module.staging_access_gate[0].http_api_authorizer_id : null
 

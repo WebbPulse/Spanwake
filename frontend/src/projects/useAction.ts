@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { describeError } from '../api/client';
+import { classifyFailure } from '../api/failure';
 
 /** The state of a user action. */
 export interface ActionState {
@@ -56,7 +56,7 @@ export function useAction(): ActionState {
         if (!current.signal.aborted) {
           controller.current = null;
           setPending(false);
-          setError(describeError(failure));
+          setError(classifyFailure(failure).message);
         }
       }
     );

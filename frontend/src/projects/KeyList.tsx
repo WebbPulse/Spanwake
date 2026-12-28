@@ -6,7 +6,8 @@
 
 import { useState } from 'react';
 import type { PagedState } from '../api/hooks';
-import { ErrorNotice, Loading } from '../ui/Status';
+import { RequestError } from '../ui/RequestError';
+import { Loading } from '../ui/Status';
 import { maskKey, maskedDsn, servesDsn } from './dsn';
 import type { IngestKey, Project } from './schemas';
 import type { ActionState } from './useAction';
@@ -63,7 +64,7 @@ export function KeyList({
     return <Loading label="Loading ingest keys" />;
   }
   if (keys.status === 'error') {
-    return <ErrorNotice message={keys.message} />;
+    return <RequestError failure={keys.failure} onRetry={keys.retry} />;
   }
   if (keys.items.length === 0) {
     return (
@@ -85,7 +86,8 @@ export function KeyList({
                 {revoked && <span className="sw-tag">Revoked</span>}
               </div>
               {servesDsn(key) && (
-                <code className="sw-key__dsn" aria-label="Masked DSN">
+                <code className="sw-key__dsn">
+                  <span className="sw-visually-hidden">Masked DSN: </span>
                   {maskedDsn(project.dsnTemplate, key)}
                 </code>
               )}
@@ -147,8 +149,10 @@ export function KeyList({
           );
         })}
       </ul>
-      {keys.moreError !== null && <ErrorNotice message={keys.moreError} />}
-      {keys.hasMore && (
+      {keys.moreError !== null && (
+        <RequestError failure={keys.moreError} onRetry={loadMore} />
+      )}
+      {keys.hasMore && keys.moreError === null && (
         <button
           type="button"
           className="sw-button sw-button--quiet"

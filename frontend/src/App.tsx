@@ -1,89 +1,146 @@
+import { OrgSwitcher, useOrg } from '@webbpulse/tenancy/react';
+import { useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { SignOutButton } from './account/AccountScreen';
+import { CREATE_ORG_PATH } from './account/paths';
 import type { QueryClient } from './api/client';
 import { QueryClientContext } from './api/hooks';
 import { appConfig } from './config/app';
+import { CatalogClientContext, type CatalogClient } from './logs/catalog';
 import { LogSearchPage } from './logs/LogSearchPage';
 import { DEFAULT_LOG_SEARCH } from './logs/filters';
 import { RouteLink } from './navigation/RouteLink';
 import { useConsoleRoute } from './navigation/route';
+import { useRouteOrg } from './orgs/useRouteOrg';
 import type { ProjectsClient } from './projects/client';
 import { ProjectsClientContext } from './projects/context';
 import { ProjectsPage } from './projects/ProjectsPage';
 import { TracePage } from './traces/TracePage';
 import { Logo } from './ui/Logo';
+import { ErrorNotice, Loading } from './ui/Status';
 
 /** Props for {@link App}. */
 export interface AppProps {
-  /** The query API client every view reads through. */
-  readonly client: QueryClient;
+  /** Builds the query API client every view of an org reads through. */
+  readonly queryClientFor: (orgId: string) => QueryClient;
   /** The projects and ingest keys client. */
   readonly projects: ProjectsClient;
+  /** The catalog client that fills the log search pickers. */
+  readonly catalog: CatalogClient;
 }
 
 /**
  * The Spanwake console: log search, the trace waterfall and projects, picked
- * by the URL.
+ * by the URL, in the signed-in user's current org. Switching org starts every
+ * view over.
  *
- * @param props - The query and projects clients.
+ * @param props - The query client factory and the projects and catalog clients.
  * @returns The page's root element.
  */
-export function App({ client, projects }: AppProps) {
+export function App({ queryClientFor, projects, catalog }: AppProps) {
   const [route, navigate] = useConsoleRoute();
+  const openPage = useNavigate();
+  const { org } = useOrg();
+  const client = useMemo(
+    () => queryClientFor(org.orgId),
+    [queryClientFor, org.orgId]
+  );
+  const onSwitched = useCallback(
+    (orgId: string) => {
+      navigate({ view: 'projects', orgId, projectId: null });
+    },
+    [navigate]
+  );
+  const routeOrg = useRouteOrg(
+    route.view === 'projects' ? route.orgId : null,
+    onSwitched
+  );
   return (
     <QueryClientContext value={client}>
       <ProjectsClientContext value={projects}>
-        <div className="sw-console" data-testid="page-console">
-          <header className="sw-topbar">
-            <Logo />
-            <nav aria-label="Console">
-              <RouteLink
-                navigate={navigate}
-                to={{ view: 'logs', search: DEFAULT_LOG_SEARCH }}
-                className={
-                  route.view === 'logs' ? 'sw-nav sw-nav--active' : 'sw-nav'
-                }
-              >
-                Logs
-              </RouteLink>
-              <RouteLink
-                navigate={navigate}
-                to={{
-                  view: 'projects',
-                  orgId: route.view === 'projects' ? route.orgId : null,
-                  projectId: null,
-                }}
-                className={
-                  route.view === 'projects' ? 'sw-nav sw-nav--active' : 'sw-nav'
-                }
-              >
-                Projects
-              </RouteLink>
-            </nav>
-          </header>
-          <main className="sw-main">
-            {route.view === 'projects' ? (
-              <ProjectsPage
-                orgId={route.orgId}
-                projectId={route.projectId}
-                navigate={navigate}
-              />
-            ) : route.view === 'trace' ? (
-              <TracePage
-                key={route.traceId}
-                traceId={route.traceId}
-                spanId={route.spanId}
-                aroundMs={route.aroundMs}
-                navigate={navigate}
-              />
-            ) : (
-              <LogSearchPage search={route.search} navigate={navigate} />
+        <CatalogClientContext value={catalog}>
+          <div className="sw-console" data-testid="page-console">
+            <header className="sw-topbar">
+              <Logo />
+              <nav aria-label="Console">
+                <RouteLink
+                  navigate={navigate}
+                  to={{ view: 'logs', search: DEFAULT_LOG_SEARCH }}
+                  className={
+                    route.view === 'logs' ? 'sw-nav sw-nav--active' : 'sw-nav'
+                  }
+                >
+                  Logs
+                </RouteLink>
+                <RouteLink
+                  navigate={navigate}
+                  to={{
+                    view: 'projects',
+                    orgId: org.orgId,
+                    projectId: null,
+                  }}
+                  className={
+                    route.view === 'projects'
+                      ? 'sw-nav sw-nav--active'
+                      : 'sw-nav'
+                  }
+                >
+                  Projects
+                </RouteLink>
+              </nav>
+              <div className="sw-topbar__end">
+                <OrgSwitcher
+                  className="sw-org-switcher"
+                  label="Org"
+                  createOrgLabel="New org"
+                  onCreateOrg={() => {
+                    void openPage(CREATE_ORG_PATH);
+                  }}
+                />
+                <SignOutButton />
+              </div>
+            </header>
+            <main className="sw-main">
+              {route.view === 'projects' ? (
+                routeOrg.status === 'open' ? (
+                  <ProjectsPage
+                    key={routeOrg.orgId}
+                    orgId={routeOrg.orgId}
+                    projectId={route.projectId}
+                    navigate={navigate}
+                  />
+                ) : routeOrg.status === 'switching' ? (
+                  <Loading label="Switching org" />
+                ) : (
+                  <section data-testid="page-org-not-found">
+                    <h2>Not found</h2>
+                    <ErrorNotice message="There is no such org, or you are not a member of it." />
+                  </section>
+                )
+              ) : route.view === 'trace' ? (
+                <TracePage
+                  key={`${org.orgId}:${route.traceId}`}
+                  traceId={route.traceId}
+                  spanId={route.spanId}
+                  aroundMs={route.aroundMs}
+                  navigate={navigate}
+                />
+              ) : (
+                <LogSearchPage
+                  key={org.orgId}
+                  orgId={org.orgId}
+                  search={route.search}
+                  navigate={navigate}
+                />
+              )}
+            </main>
+            {import.meta.env.DEV && (
+              <footer className="sw-footer" data-testid="console-api">
+                API: {appConfig.apiBaseUrl}
+              </footer>
             )}
-          </main>
-          {import.meta.env.DEV && (
-            <footer className="sw-footer" data-testid="console-api">
-              API: {appConfig.apiBaseUrl}
-            </footer>
-          )}
-        </div>
+          </div>
+        </CatalogClientContext>
       </ProjectsClientContext>
     </QueryClientContext>
   );

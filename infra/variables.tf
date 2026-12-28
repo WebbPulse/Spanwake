@@ -148,3 +148,41 @@ variable "staging_access_users" {
     error_message = "staging_access_users lists an address twice; the gate creates one Cognito user per address."
   }
 }
+
+variable "identity_jwt_enabled" {
+  description = "Whether a verified identity access token is required on every console route: the HTTP API's native JWT authorizer in production, the staging access gate's identity check on staging. API Gateway fetches <issuer>/.well-known/openid-configuration during CreateAuthorizer, so the authorizer is ordered after the function, identity module and role policy it needs. Set false only to get past an apply whose CreateAuthorizer raced the first deploy, then set it back; while false those routes reach the app, whose claims dependency refuses every request with 401."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "ephemeral_users_enabled" {
+  description = "Whether the API mounts the admin-only ephemeral e2e user routes under /api/auth/e2e/users, the API role may Scan the users table to sweep leftovers, and the deploy role may sign the admin token that calls them with the active identity signing key. The deployed e2e suite then creates its own throwaway user and deletes it at the end. Staging only: every other environment ignores it."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "ses_verified_recipients" {
+  description = "Addresses to verify as SES recipients while the account is in the SES sandbox, so sign-up and reset mail reaches them. Empty once the account has production access."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for address in var.ses_verified_recipients : can(regex("^[^@[:space:]]+@[^@[:space:]]+$", address))])
+    error_message = "ses_verified_recipients must be email addresses."
+  }
+}
+
+variable "firehose_buffering_seconds" {
+  description = "Seconds Firehose holds telemetry before it writes a Parquet file, unless the 64 MiB size limit is reached first. Shorter makes new telemetry queryable sooner and writes more, smaller files. Staging shortens it so the deployed e2e suite can put several files in one hour for compaction."
+  type        = number
+  default     = 240
+  nullable    = false
+
+  validation {
+    condition     = var.firehose_buffering_seconds >= 60 && var.firehose_buffering_seconds <= 900 && floor(var.firehose_buffering_seconds) == var.firehose_buffering_seconds
+    error_message = "firehose_buffering_seconds must be a whole number from 60 to 900; dynamic partitioning accepts no less than 60."
+  }
+}

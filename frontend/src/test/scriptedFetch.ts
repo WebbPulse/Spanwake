@@ -19,11 +19,15 @@ export interface Call {
 /**
  * Builds a fetch that answers queued responses in order and records calls.
  *
- * @param responses - The status and body of each response.
+ * @param responses - The status, body and any headers of each response.
  * @returns The fetch and the calls it saw.
  */
 export function scriptedFetch(
-  responses: readonly (readonly [number, unknown])[]
+  responses: readonly (readonly [
+    status: number,
+    body: unknown,
+    headers?: Readonly<Record<string, string>>,
+  ])[]
 ) {
   const calls: Call[] = [];
   let index = 0;
@@ -46,9 +50,12 @@ export function scriptedFetch(
     if (next === undefined) {
       return Promise.reject(new Error('Unexpected request.'));
     }
-    const [status, body] = next;
+    const [status, body, extra] = next;
     return Promise.resolve(
-      new Response(body === null ? null : JSON.stringify(body), { status })
+      new Response(body === null ? null : JSON.stringify(body), {
+        status,
+        headers: { ...extra },
+      })
     );
   };
   return { fetchImpl, calls };

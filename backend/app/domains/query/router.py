@@ -1,8 +1,8 @@
-"""The query API: start a log search, trace lookup, histogram, error count or latency query, then poll and page it.
+"""The query API: start a log, trace, histogram, error count or latency query, then poll and page it.
 
-Every route authenticates a bearer token to one tenant, and every statement it runs is
-compiled pinned to that tenant. A query id belonging to another tenant answers the same 404
-as an unknown one.
+Every route names an org in its path and checks the caller is a member who may read its data,
+and every statement it runs is compiled pinned to that org. An ingest key opens none of them. A
+query id belonging to another org answers the same 404 as an unknown one.
 """
 
 import json
@@ -11,10 +11,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, Field, field_validator
 from webbpulse.http import InvalidCursor
+from webbpulse.tenancy import OrgContext
 
+from app.domains.projects.dependencies import get_org_context
 from app.domains.query.compiler import (
     Caller,
     CompiledQuery,
@@ -26,10 +28,10 @@ from app.domains.query.compiler import (
     compile_latency,
     compile_log_search,
     compile_trace,
+    compile_trace_search,
 )
 from app.domains.query.dependencies import (
     Clock,
-    get_caller_resolver,
     get_clock,
     get_partition_window,
     get_query_engine,
@@ -42,10 +44,10 @@ from app.domains.query.filters import (
     LatencyRequest,
     LogSearchRequest,
     TraceRequest,
+    TraceSearchRequest,
 )
 from app.domains.query.ports import (
     TERMINAL_STATES,
-    CallerResolver,
     Cell,
     EngineUnavailableError,
     InvalidPageTokenError,
@@ -57,11 +59,9 @@ from app.domains.query.ports import (
     ScanMeter,
     UnknownExecutionError,
 )
+from app.identity_bearer import REQUIRES_IDENTITY
 
-router = APIRouter(prefix="/v1/query", tags=["query"])
-
-BEARER_SCHEME: Final = "bearer"
-"""The Authorization scheme a query token is sent under, lower-cased."""
+router = APIRouter(prefix="/v1/orgs/{org_id}/query", tags=["query"], dependencies=[REQUIRES_IDENTITY])
 
 QUERY_ID_PATTERN: Final = r"^[0-9a-f]{32}$"
 """A public query id: 32 lower-case hex characters."""
@@ -279,6 +279,28 @@ class OperationLatency(BaseModel):
     p99_ns: int
 
 
+class TraceSummary(BaseModel):
+    """One trace found by a trace search, described by its root span.
+
+    Attributes:
+        trace_id: The trace id.
+        root_service: The service that emitted the root span.
+        root_operation: The root span's name.
+        start_unix_nano: When the root span started.
+        duration_ns: How long the root span ran.
+        span_count: The trace's spans that started in the searched range.
+        error_count: Those spans whose status is error.
+    """
+
+    trace_id: str
+    root_service: str
+    root_operation: str
+    start_unix_nano: int
+    duration_ns: int
+    span_count: int
+    error_count: int
+
+
 class LogSearchResults(BaseModel):
     """A page of log search results, newest first.
 
@@ -349,42 +371,49 @@ class LatencyResults(BaseModel):
     next_page_token: str | None = None
 
 
-AnyResults = LogSearchResults | TraceResults | HistogramResults | ErrorCountResults | LatencyResults
+class TraceSearchResults(BaseModel):
+    """A page of trace search results, in the search's sort order.
+
+    Attributes:
+        shape: Always `trace_search`.
+        items: The traces.
+        next_page_token: The token for the next page, or None on the last.
+    """
+
+    shape: Literal["trace_search"] = "trace_search"
+    items: list[TraceSummary]
+    next_page_token: str | None = None
+
+
+AnyResults = (
+    LogSearchResults | TraceResults | HistogramResults | ErrorCountResults | LatencyResults | TraceSearchResults
+)
 """Any results page."""
 
 QueryResults = Annotated[AnyResults, Field(discriminator="shape")]
 """A results page, its model picked by the query shape."""
 
 
-async def current_caller(
-    request: Request,
-    resolver: Annotated[CallerResolver, Depends(get_caller_resolver)],
-) -> Caller:
-    """Authenticate the request's bearer token to a tenant.
+async def current_caller(membership: Annotated[OrgContext, Depends(get_org_context)]) -> Caller:
+    """Pin the request to the org its path names, once the caller's membership of it is checked.
 
     Args:
-        request: The incoming request.
-        resolver: The caller resolver.
+        membership: The caller's membership; its dependency answers 401 without a verified caller
+            and 404 for an org the caller is not in.
 
     Returns:
-        The caller.
+        The org as the tenant every statement is pinned to.
 
     Raises:
-        HTTPException: 401 when the token is missing or unknown.
+        HTTPException: 403 when the caller's role cannot read data.
     """
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    caller = await resolver.resolve(token.strip()) if scheme.lower() == BEARER_SCHEME and token.strip() else None
-    if caller is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="A valid bearer token is required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return caller
+    if not membership.can("data:read"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your role cannot do this.")
+    return Caller(tenant_id=str(membership.org_id))
 
 
 CurrentCaller = Annotated[Caller, Depends(current_caller)]
-"""The authenticated caller."""
+"""The org the path names, for a caller who may read its data."""
 
 Engine = Annotated[QueryEngine, Depends(get_query_engine)]
 """The query engine."""
@@ -483,10 +512,12 @@ async def _start(compiled: CompiledQuery, engine: QueryEngine, registry: QueryRe
         The accepted query.
 
     Raises:
-        HTTPException: 503 when the engine cannot take it.
+        HTTPException: 422 when the engine refuses a value, 503 when it cannot take the statement.
     """
     try:
         execution_id = await engine.start(compiled)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
     except EngineUnavailableError as error:
         raise _unavailable() from error
     query_id = uuid.uuid4().hex
@@ -565,6 +596,8 @@ def _results(shape: QueryShape, rows: Sequence[dict[str, Cell]], next_token: str
         return ErrorCountResults(
             items=[ServiceErrorCount.model_validate(row) for row in rows], next_page_token=next_token
         )
+    if shape == "trace_search":
+        return TraceSearchResults(items=[TraceSummary.model_validate(row) for row in rows], next_page_token=next_token)
     if shape == "latency_percentiles":
         return LatencyResults(items=[OperationLatency.model_validate(row) for row in rows], next_page_token=next_token)
     return HistogramResults(items=[HistogramBucket.model_validate(row) for row in rows], next_page_token=next_token)
@@ -615,6 +648,28 @@ async def start_trace_lookup(
     """
     try:
         compiled = compile_trace(body, caller, now=clock(), dialect=context.engine.dialect, window=context.window)
+    except QueryRejectedError as error:
+        raise _rejected(error) from error
+    return await _start(compiled, context.engine, context.registry)
+
+
+@router.post("/trace-search", status_code=status.HTTP_202_ACCEPTED, responses={**_REJECTED, **_UNAVAILABLE})
+async def start_trace_search(body: TraceSearchRequest, caller: CurrentCaller, context: Context) -> QueryAccepted:
+    """Start a search for traces whose root span started in a time range, newest or slowest first.
+
+    Args:
+        body: The search.
+        caller: The authenticated caller.
+        context: The query ports.
+
+    Returns:
+        The accepted query.
+
+    Raises:
+        HTTPException: 422 when the range exceeds the caller's limits.
+    """
+    try:
+        compiled = compile_trace_search(body, caller, dialect=context.engine.dialect, window=context.window)
     except QueryRejectedError as error:
         raise _rejected(error) from error
     return await _start(compiled, context.engine, context.registry)

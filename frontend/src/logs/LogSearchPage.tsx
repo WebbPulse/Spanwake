@@ -19,7 +19,8 @@ import { formatCount } from '../format';
 import { Timestamp } from '../ui/Timestamp';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { ErrorNotice, Loading } from '../ui/Status';
+import { RequestError } from '../ui/RequestError';
+import { Loading } from '../ui/Status';
 import {
   histogramBucket,
   resolveTimeRange,
@@ -28,9 +29,10 @@ import {
   toLogSearchBody,
   type LogSearchState,
 } from './filters';
+import { EmptySearch } from './EmptySearch';
 import { Histogram } from './Histogram';
 import { LogDetail } from './LogDetail';
-import { UNLISTED_FACETS } from './facets';
+import { useLogFacets } from './catalog';
 import { SearchForm } from './SearchForm';
 import { layoutHistogram } from './volume';
 
@@ -41,6 +43,8 @@ const LOG_PAGE_SIZE = 100;
 export interface LogSearchPageProps {
   /** The search the URL names. */
   readonly search: LogSearchState;
+  /** The org whose catalog fills the pickers. */
+  readonly orgId: string;
   /** Pushes a new route. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** The clock; injectable for tests. */
@@ -68,11 +72,12 @@ const systemNow = (): Date => new Date();
 /**
  * Searches logs over the URL's filters and time range.
  *
- * @param props - The search, navigator and clock.
+ * @param props - The search, org, navigator and clock.
  * @returns The page.
  */
 export function LogSearchPage({
   search,
+  orgId,
   navigate,
   now = systemNow,
 }: LogSearchPageProps) {
@@ -112,6 +117,7 @@ export function LogSearchPage({
   );
 
   const histogram = useAsyncResult(histogramTask);
+  const facets = useLogFacets(orgId);
   const [logs, loadMore] = usePagedQuery(logSource);
 
   return (
@@ -130,7 +136,9 @@ export function LogSearchPage({
       <SearchForm
         key={routeHref({ view: 'logs', search })}
         initial={search}
-        facets={UNLISTED_FACETS}
+        facets={facets}
+        orgId={orgId}
+        navigate={navigate}
         onSearch={(next) => {
           navigate({
             view: 'logs',
@@ -141,12 +149,20 @@ export function LogSearchPage({
           });
         }}
       />
-      <div className="sw-volume" aria-live="polite">
+      <div
+        className={
+          histogram.status === 'ready'
+            ? 'sw-volume'
+            : 'sw-volume sw-volume--reserved'
+        }
+        data-testid="log-volume"
+        aria-live="polite"
+      >
         {histogram.status === 'loading' && (
           <Loading label="Loading log volume" />
         )}
         {histogram.status === 'error' && (
-          <ErrorNotice message={histogram.message} />
+          <RequestError failure={histogram.failure} onRetry={histogram.retry} />
         )}
         {histogram.status === 'ready' && (
           <VolumeSummary
@@ -168,16 +184,25 @@ export function LogSearchPage({
         )}
       </div>
       {logs.status === 'loading' && <Loading label="Loading logs" />}
-      {logs.status === 'error' && <ErrorNotice message={logs.message} />}
+      {logs.status === 'error' && (
+        <RequestError failure={logs.failure} onRetry={logs.retry} />
+      )}
       {logs.status === 'ready' && (
         <>
           {logs.items.length === 0 ? (
-            <p className="sw-empty">No logs match this search.</p>
+            <EmptySearch
+              search={search}
+              onSearch={(next) => {
+                navigate({ view: 'logs', search: next });
+              }}
+            />
           ) : (
             <LogResults items={logs.items} navigate={navigate} />
           )}
-          {logs.moreError !== null && <ErrorNotice message={logs.moreError} />}
-          {logs.hasMore && (
+          {logs.moreError !== null && (
+            <RequestError failure={logs.moreError} onRetry={loadMore} />
+          )}
+          {logs.hasMore && logs.moreError === null && (
             <button
               type="button"
               className="sw-button sw-button--quiet"

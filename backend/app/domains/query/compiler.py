@@ -1,6 +1,6 @@
 """Compile the structured query language into parameterised SQL pinned to one tenant and time range.
 
-Every compiled statement opens its WHERE clause with the same conjunction: the caller's
+Every read of a stored relation opens its WHERE clause with the same conjunction: the caller's
 `tenant` partition, the shape's `signal` partition, the `dt` partitions the range can touch,
 and the event timestamp range. Client conditions are only ever ANDed after it, each one in
 its own parentheses and built from fixed fragments with `?` placeholders, so no client input
@@ -35,16 +35,19 @@ if TYPE_CHECKING:
         LogSearchRequest,
         SpanFilter,
         TraceRequest,
+        TraceSearchFilter,
+        TraceSearchRequest,
+        TraceSort,
     )
 
 Signal = Literal["logs", "spans"]
 """The storage signal a query reads, the `signal=` partition segment and the relation name."""
 
-QueryShape = Literal["log_search", "trace", "histogram", "error_counts", "latency_percentiles"]
+QueryShape = Literal["log_search", "trace", "histogram", "error_counts", "latency_percentiles", "trace_search"]
 """The query shapes the API answers."""
 
 Dialect = Literal["duckdb", "athena"]
-"""The SQL dialect a statement is rendered for; they differ only in map access and the quantile function."""
+"""The SQL dialect a statement is rendered for; they differ in map access, whole maps and the quantile function."""
 
 Parameter = str | int
 """A value bound to one `?` placeholder."""
@@ -92,21 +95,29 @@ _BUCKET_WIDTHS: Final[dict[BucketWidth, timedelta]] = {
 _TIMESTAMP: Final = '"timestamp"'
 """The stored event time column, quoted because `timestamp` is also a type keyword."""
 
+MAP_COLUMNS: Final = ("attributes", "resource")
+"""The stored string maps, which Athena returns as JSON since it renders a map as ambiguous text."""
+
 _LOG_COLUMNS: Final = (
     f"{_TIMESTAMP} AS timestamp_unix_nano, coalesce(project_id, '') AS project_id, service, environment, severity, "
-    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
-    "attributes, resource"
+    "body, trace_id, span_id, coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version"
 )
-"""The log columns a search returns; columns older files lack read as empty."""
+"""The log columns a search returns besides its maps; columns older files lack read as empty."""
 
 _SPAN_COLUMNS: Final = (
     f"{_TIMESTAMP} AS timestamp_unix_nano, duration_ns, coalesce(project_id, '') AS project_id, service, environment, "
     "trace_id, span_id, parent_span_id, coalesce(trace_state, '') AS trace_state, name, "
     "coalesce(kind, 'unspecified') AS kind, status, coalesce(status_message, '') AS status_message, "
-    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, attributes, resource, "
+    "coalesce(scope_name, '') AS scope_name, coalesce(scope_version, '') AS scope_version, "
     "coalesce(events, '[]') AS events, coalesce(links, '[]') AS links"
 )
-"""The span columns a trace lookup returns; columns older files lack read as empty, and events and links as `[]`."""
+"""The span columns a trace lookup returns besides its maps; those older files lack read as empty, or `[]`."""
+
+_TRACE_SORTS: Final[dict[TraceSort, str]] = {
+    "newest": "start_unix_nano DESC, trace_id ASC",
+    "slowest": "duration_ns DESC, start_unix_nano DESC, trace_id ASC",
+}
+"""The ORDER BY each trace search sort maps to."""
 
 _PIN: Final = f"tenant = ? AND signal = ? AND dt BETWEEN ? AND ? AND {_TIMESTAMP} >= ? AND {_TIMESTAMP} < ?"
 """The conjunction every statement's WHERE clause starts with."""
@@ -272,6 +283,20 @@ def _map_value(dialect: Dialect, column: str) -> str:
     return f"{column}[?]"
 
 
+def _map_columns(dialect: Dialect) -> str:
+    """Render the stored maps as result columns.
+
+    Args:
+        dialect: The target dialect.
+
+    Returns:
+        The SQL fragment, each map under its own name.
+    """
+    if dialect == "athena":
+        return ", ".join(f"json_format(CAST({column} AS JSON)) AS {column}" for column in MAP_COLUMNS)
+    return ", ".join(MAP_COLUMNS)
+
+
 def _attribute_clause(where: _Where, dialect: Dialect, condition: AttributeFilter) -> None:
     """Add one attribute comparison.
 
@@ -400,7 +425,7 @@ def compile_log_search(
     where, partitions, start, end = _pinned(caller, "logs", request.time_range, window or PartitionWindow())
     _log_filter(where, dialect, request.filter)
     sql = (
-        f"SELECT {_LOG_COLUMNS} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
+        f"SELECT {_LOG_COLUMNS}, {_map_columns(dialect)} FROM logs WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         f"ORDER BY {_TIMESTAMP} DESC, span_id DESC LIMIT ?"
     )
     return CompiledQuery(
@@ -442,7 +467,7 @@ def compile_trace(
     where.add("trace_id = ?", request.trace_id)
     _any_of(where, "project_id", request.projects)
     sql = (
-        f"SELECT {_SPAN_COLUMNS} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
+        f"SELECT {_SPAN_COLUMNS}, {_map_columns(dialect)} FROM spans WHERE {' AND '.join(where.clauses)} "  # noqa: S608  # nosec B608
         f"ORDER BY {_TIMESTAMP} ASC, span_id ASC LIMIT ?"
     )
     return CompiledQuery(
@@ -579,6 +604,92 @@ def compile_latency(
         dialect=dialect,
         sql=sql,
         parameters=(*where.parameters, MAX_AGGREGATE_GROUPS),
+        start_unix_nano=start,
+        end_unix_nano=end,
+        partitions=partitions,
+    )
+
+
+def _trace_search_filter(where: _Where, search_filter: TraceSearchFilter) -> None:
+    """Add every root span condition of a trace search filter.
+
+    Args:
+        where: The clause being built.
+        search_filter: The filter.
+    """
+    _any_of(where, "project_id", search_filter.projects)
+    _any_of(where, "service", search_filter.services)
+    _any_of(where, "environment", search_filter.environments)
+    _any_of(where, "name", search_filter.operations)
+    if search_filter.min_duration_ns is not None:
+        where.add("duration_ns >= ?", search_filter.min_duration_ns)
+    if search_filter.max_duration_ns is not None:
+        where.add("duration_ns <= ?", search_filter.max_duration_ns)
+
+
+def _error_condition(*, error: bool | None) -> str:
+    """Render the trace-level error status condition on the counts.
+
+    Args:
+        error: True for traces with an error span, False for traces with none, None for both.
+
+    Returns:
+        A fixed SQL fragment to AND after the root rank condition, or empty.
+    """
+    if error is None:
+        return ""
+    return " AND counts.error_count > 0" if error else " AND counts.error_count = 0"
+
+
+def compile_trace_search(
+    request: TraceSearchRequest,
+    caller: Caller,
+    *,
+    dialect: Dialect = "duckdb",
+    window: PartitionWindow | None = None,
+) -> CompiledQuery:
+    """Compile a search for traces whose root span started in the range, one row per trace.
+
+    The root is the trace's earliest span without a parent that meets the root conditions. Span
+    and error counts cover the trace's spans that started in the same range, read under the same
+    tenant and partition pin as the roots.
+
+    Args:
+        request: The search.
+        caller: The tenant it runs for.
+        dialect: The target dialect.
+        window: The partition window, or None for the default.
+
+    Returns:
+        The compiled statement.
+    """
+    roots, partitions, start, end = _pinned(caller, "spans", request.time_range, window or PartitionWindow())
+    roots.add("parent_span_id = ''")
+    _trace_search_filter(roots, request.filter)
+    counted = _Where()
+    counted.add(_PIN, caller.tenant_id, "spans", partitions[0].dt, partitions[-1].dt, start, end)
+    sql = (
+        "WITH roots AS ("  # noqa: S608  # nosec B608
+        f"SELECT trace_id, service, name, {_TIMESTAMP} AS start_unix_nano, duration_ns, "
+        f"row_number() OVER (PARTITION BY trace_id ORDER BY {_TIMESTAMP} ASC, span_id ASC) AS root_rank "
+        f"FROM spans WHERE {' AND '.join(roots.clauses)}), "
+        "counts AS ("
+        f"SELECT trace_id, count(*) AS span_count, count_if(status = '{ERROR_STATUS}') AS error_count "
+        f"FROM spans WHERE {' AND '.join(counted.clauses)} GROUP BY trace_id) "
+        "SELECT roots.trace_id AS trace_id, roots.service AS root_service, roots.name AS root_operation, "
+        "roots.start_unix_nano AS start_unix_nano, roots.duration_ns AS duration_ns, "
+        "counts.span_count AS span_count, counts.error_count AS error_count "
+        "FROM roots JOIN counts ON counts.trace_id = roots.trace_id "
+        f"WHERE roots.root_rank = 1{_error_condition(error=request.filter.error)} "
+        f"ORDER BY {_TRACE_SORTS[request.sort]} LIMIT ?"
+    )
+    return CompiledQuery(
+        shape="trace_search",
+        tenant_id=caller.tenant_id,
+        signal="spans",
+        dialect=dialect,
+        sql=sql,
+        parameters=(*roots.parameters, *counted.parameters, request.limit),
         start_unix_nano=start,
         end_unix_nano=end,
         partitions=partitions,

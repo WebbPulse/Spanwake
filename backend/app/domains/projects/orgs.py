@@ -19,6 +19,7 @@ from webbpulse.tenancy import OrgDirectory  # noqa: TC002
 from webbpulse.tenancy.core import Org, OrgRole, OrgStatus, SlugUnavailable, validate_slug
 
 from app.domains.projects.dependencies import caller_claims, get_org_directory
+from app.identity_bearer import REQUIRES_IDENTITY
 
 PREFIX: Final = "/v1/orgs"
 """Where the org collection is mounted."""
@@ -38,8 +39,14 @@ SLUG_TAKEN: Final = "That slug is already taken."
 Slug = Annotated[str, AfterValidator(validate_slug)]
 """An org slug: 3 to 40 lowercase letters, digits and inner hyphens."""
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
-"""An org display name, trimmed."""
+NO_CONTROL_CHARACTERS: Final = r"^[^\x00-\x1f\x7f-\x9f]*$"
+"""Matches text with no C0 or C1 control character and no delete character."""
+
+Name = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH, pattern=NO_CONTROL_CHARACTERS),
+]
+"""An org display name, trimmed, with no control characters."""
 
 
 class OrgCreateRequest(BaseModel):
@@ -139,7 +146,7 @@ async def _replayed(directory: OrgDirectory, body: OrgCreateRequest, user_id: st
     return org
 
 
-orgs_router = APIRouter(prefix=PREFIX, tags=["orgs"])
+orgs_router = APIRouter(prefix=PREFIX, tags=["orgs"], dependencies=[REQUIRES_IDENTITY])
 """The routes over the org collection, outside any one org's scope."""
 
 

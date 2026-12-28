@@ -12,12 +12,14 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import TYPE_CHECKING, Annotated, Final
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
 from webbpulse.dynamodb import Repository, TableSpec
-from webbpulse.identity import AuthorizerClaims, claims_or_api_key
+from webbpulse.identity import AuthorizerClaims, claims_or_api_key, tenant_matches
 from webbpulse.identity.api_keys import API_KEYS_TABLE, ApiKeyStore, DynamoApiKeyStore
-from webbpulse.tenancy import OrgContext, OrgDirectory  # noqa: TC002
-from webbpulse.tenancy.fastapi import org_context_dependency
+from webbpulse.messages import not_found
+from webbpulse.tenancy import OrgContext, OrgDirectory, parse_org_id
+from webbpulse.tenancy.core import InvalidOrgId
+from webbpulse.tenancy.fastapi import NOT_FOUND_ERROR_CODE, org_context_dependency
 from webbpulse.tenancy.store import (
     DIRECTORY_TABLE_NAME,
     DynamoOrgDirectory,
@@ -27,6 +29,8 @@ from webbpulse.tenancy.store import (
 
 from app.db import repository
 from app.domains.billing.meters import build_usage_counter
+from app.domains.projects.org_closure import OrgClosure
+from app.domains.projects.org_names import OrgNames
 from app.domains.projects.resolver import CacheWindows, ProjectKeyResolver
 from app.domains.projects.settings import get_projects_settings
 from app.domains.projects.store import DynamoProjectStore
@@ -80,6 +84,26 @@ def get_org_directory() -> OrgDirectory:
         _repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, settings),
         _repository(ORG_MEMBERS_TABLE_SPEC.logical_name, settings),
     )
+
+
+@lru_cache(maxsize=1)
+def get_org_names() -> OrgNames:
+    """Return the writer of org display names, over the `org-directory` table.
+
+    Returns:
+        The writer.
+    """
+    return OrgNames(_repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, get_settings()))
+
+
+@lru_cache(maxsize=1)
+def get_org_closure() -> OrgClosure:
+    """Return the writer that closes an org for deletion, over the `org-directory` table.
+
+    Returns:
+        The writer.
+    """
+    return OrgClosure(_repository(ORG_DIRECTORY_TABLE_SPEC.logical_name, get_settings()))
 
 
 @lru_cache(maxsize=1)
@@ -150,3 +174,53 @@ async def get_org_context(
     """
     resolve = org_context_dependency(get_org_directory(), claims_dependency=caller_claims)
     return await resolve(request, claims)
+
+
+def org_not_found() -> HTTPException:
+    """Build the 404 the shared org context answers for every org a caller cannot see.
+
+    Returns:
+        The refusal.
+    """
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={"message": not_found("org"), "error_code": NOT_FOUND_ERROR_CODE},
+    )
+
+
+async def get_deletion_context(
+    org_id: str,
+    claims: Annotated[AuthorizerClaims, Depends(caller_claims)],
+) -> OrgContext:
+    """Resolve the caller's membership of the org the path names, whatever the org's status.
+
+    `get_org_context` hides an org once its deletion starts and refuses writes to a suspended one,
+    so it could neither finish an interrupted delete, answer a repeated one, nor let the owner of a
+    suspended org delete it. The membership checks are the same: a malformed or unknown org, a
+    credential bound to another org and a caller who is not a member all get one 404.
+
+    Args:
+        org_id: The org id from the path.
+        claims: The claims an authorizer verified.
+
+    Returns:
+        The caller's membership.
+
+    Raises:
+        HTTPException: 401 when the claims name no subject, and 404 when the caller cannot see the org.
+    """
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication is required.")
+    try:
+        parsed = parse_org_id(org_id)
+    except InvalidOrgId as error:
+        raise org_not_found() from error
+    if not tenant_matches(claims, parsed):
+        raise org_not_found()
+    directory = get_org_directory()
+    org = await directory.get_org(parsed)
+    membership = await directory.get_membership(parsed, subject)
+    if org is None or membership is None:
+        raise org_not_found()
+    return OrgContext(org=org, user_id=subject, role=membership.role)

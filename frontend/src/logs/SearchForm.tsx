@@ -6,6 +6,7 @@
 
 import { useId, useState, type FormEvent } from 'react';
 import { SEVERITIES, type Severity } from '../api/schemas';
+import type { ConsoleRoute } from '../navigation/route';
 import { FacetPicker } from './FacetPicker';
 import type { LogFacets } from './facets';
 import {
@@ -22,6 +23,10 @@ export interface SearchFormProps {
   readonly initial: LogSearchState;
   /** The services and environments to offer. */
   readonly facets: LogFacets;
+  /** The org the facet values belong to. */
+  readonly orgId: string;
+  /** Pushes a route onto the history. */
+  readonly navigate: (route: ConsoleRoute) => void;
   /** Runs the edited search. */
   readonly onSearch: (search: LogSearchState) => void;
 }
@@ -31,10 +36,17 @@ export interface SearchFormProps {
  * log search, and runs it on submit. On a narrow screen the filters fold
  * behind a Filters button that counts the ones in use.
  *
- * @param props - The starting search, the facet values and the submit handler.
+ * @param props - The starting search, the facet values and their org, the
+ *   navigator and the submit handler.
  * @returns The form.
  */
-export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
+export function SearchForm({
+  initial,
+  facets,
+  orgId,
+  navigate,
+  onSearch,
+}: SearchFormProps) {
   const [text, setText] = useState(initial.text);
   const [severities, setSeverities] = useState<readonly Severity[]>(
     initial.severities
@@ -123,6 +135,8 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
           label="Services"
           noun="service"
           options={facets.services}
+          orgId={orgId}
+          navigate={navigate}
           selected={services}
           onChange={setServices}
         />
@@ -130,6 +144,8 @@ export function SearchForm({ initial, facets, onSearch }: SearchFormProps) {
           label="Environments"
           noun="environment"
           options={facets.environments}
+          orgId={orgId}
+          navigate={navigate}
           selected={environments}
           onChange={setEnvironments}
         />

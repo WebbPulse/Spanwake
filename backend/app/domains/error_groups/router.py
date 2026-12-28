@@ -41,6 +41,7 @@ from app.domains.error_groups.models import (
 from app.domains.error_groups.ports import ErrorGroupStore
 from app.domains.error_groups.store import HOURLY_RETENTION_DAYS
 from app.domains.projects.dependencies import get_org_context
+from app.identity_bearer import REQUIRES_IDENTITY
 
 if TYPE_CHECKING:
     from webbpulse.tenancy import OrgPermission
@@ -57,7 +58,7 @@ DEFAULT_HOURS: Final = 24
 MAX_HOURS: Final = (HOURLY_RETENTION_DAYS - 1) * 24
 """The longest sparkline window, inside the hourly counts' retention."""
 
-router = APIRouter(prefix=PREFIX, tags=["error-groups"])
+router = APIRouter(prefix=PREFIX, tags=["error-groups"], dependencies=[REQUIRES_IDENTITY])
 
 GroupId = Annotated[str, Path(pattern=GROUP_ID_PATTERN)]
 """A group id path parameter."""
