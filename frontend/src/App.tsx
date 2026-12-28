@@ -6,6 +6,10 @@ import { CREATE_ORG_PATH } from './account/paths';
 import type { QueryClient } from './api/client';
 import { QueryClientContext } from './api/hooks';
 import { appConfig } from './config/app';
+import type { ErrorGroupsClient } from './errors/client';
+import { ErrorGroupsClientContext } from './errors/context';
+import { ErrorListPage } from './errors/ErrorListPage';
+import { DEFAULT_ERROR_SEARCH } from './errors/filters';
 import { CatalogClientContext, type CatalogClient } from './logs/catalog';
 import { LogSearchPage } from './logs/LogSearchPage';
 import { DEFAULT_LOG_SEARCH } from './logs/filters';
@@ -29,17 +33,20 @@ export interface AppProps {
   readonly projects: ProjectsClient;
   /** The catalog client that fills the search pickers. */
   readonly catalog: CatalogClient;
+  /** The error groups client. */
+  readonly errors: ErrorGroupsClient;
 }
 
 /**
- * The Spanwake console: log search, the trace list, the trace waterfall and
- * projects, picked by the URL, in the signed-in user's current org. Switching org starts every
- * view over.
+ * The Spanwake console: log search, the trace list, the trace waterfall, errors
+ * and projects, picked by the URL, in the signed-in user's current org.
+ * Switching org starts every view over.
  *
- * @param props - The query client factory and the projects and catalog clients.
+ * @param props - The query client factory and the projects, catalog and error
+ *   groups clients.
  * @returns The page's root element.
  */
-export function App({ queryClientFor, projects, catalog }: AppProps) {
+export function App({ queryClientFor, projects, catalog, errors }: AppProps) {
   const [route, navigate] = useConsoleRoute();
   const openPage = useNavigate();
   const { org } = useOrg();
@@ -84,6 +91,15 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
                   }
                 >
                   Traces
+                </RouteLink>
+                <RouteLink
+                  navigate={navigate}
+                  to={{ view: 'errors', search: DEFAULT_ERROR_SEARCH }}
+                  className={
+                    route.view === 'errors' ? 'sw-nav sw-nav--active' : 'sw-nav'
+                  }
+                >
+                  Errors
                 </RouteLink>
                 <RouteLink
                   navigate={navigate}
@@ -146,6 +162,15 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
                   search={route.search}
                   navigate={navigate}
                 />
+              ) : route.view === 'errors' ? (
+                <ErrorGroupsClientContext value={errors}>
+                  <ErrorListPage
+                    key={org.orgId}
+                    orgId={org.orgId}
+                    search={route.search}
+                    navigate={navigate}
+                  />
+                </ErrorGroupsClientContext>
               ) : (
                 <LogSearchPage
                   key={org.orgId}

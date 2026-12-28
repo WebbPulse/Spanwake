@@ -14,6 +14,7 @@ import { appConfig } from './config/app';
 import type { CatalogClient } from './logs/catalog';
 import { createOrgListClient, PROFILE_PATH } from './orgs/client';
 import { makeCatalogClient, makeCatalogPage } from './test/catalogFixtures';
+import { makeErrorPage, makeErrorsClient } from './test/errorFixtures';
 import { FakeApi, ORG_A } from './test/FakeApi';
 import {
   accepted,
@@ -75,6 +76,9 @@ function renderApp(catalog: CatalogClient = makeCatalogClient()): void {
             queryClientFor={() => client}
             projects={makeProjectsClient()}
             catalog={catalog}
+            errors={makeErrorsClient({
+              listGroups: vi.fn(() => Promise.resolve(makeErrorPage([]))),
+            })}
           />
         </OrgProvider>
       </AuthProvider>
@@ -155,6 +159,20 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Projects' })).toHaveClass(
       'sw-nav--active'
     );
+  });
+
+  it('opens the errors screen from the navigation', async () => {
+    renderApp();
+    fireEvent.click(await screen.findByRole('link', { name: 'Errors' }));
+
+    expect(screen.getByTestId('page-errors')).toBeInTheDocument();
+    expect(window.location.search).toBe('?view=errors');
+    expect(screen.getByRole('link', { name: 'Errors' })).toHaveClass(
+      'sw-nav--active'
+    );
+    expect(
+      await screen.findByText('No unresolved errors.')
+    ).toBeInTheDocument();
   });
 
   it('puts a service picked from the current org’s catalog in the URL', async () => {

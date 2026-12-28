@@ -62,6 +62,7 @@ export function Root({
   queryClientFor,
   projects,
   catalog,
+  errors,
 }: RootProps) {
   return (
     <AuthProvider client={auth}>
@@ -110,6 +111,7 @@ export function Root({
                   queryClientFor={queryClientFor}
                   projects={projects}
                   catalog={catalog}
+                  errors={errors}
                 />
               </OrgProvider>
             }

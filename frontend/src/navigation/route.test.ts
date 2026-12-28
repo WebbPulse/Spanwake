@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ERROR_SEARCH } from '../errors/filters';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
 import { DEFAULT_TRACE_SEARCH } from '../traces/filters';
 import { parseRoute, routeHref, type ConsoleRoute } from './route';
@@ -97,6 +98,16 @@ describe('console routes', () => {
       aroundMs: null,
       from: null,
     });
+  });
+
+  it('round-trips an errors route', () => {
+    const route: ConsoleRoute = {
+      view: 'errors',
+      search: { ...DEFAULT_ERROR_SEARCH, state: null, service: 'checkout' },
+    };
+
+    expect(routeHref(route)).toBe('?view=errors&status=all&service=checkout');
+    expect(parseRoute(routeHref(route))).toEqual(route);
   });
 
   it('round-trips a projects route and drops a malformed org or project', () => {
