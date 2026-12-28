@@ -50,6 +50,21 @@ TOTP_OFF_REASON: Final = (
 SIGN_IN_PATH: Final = "/login"
 """The console's sign-in page."""
 
+CREATE_FIRST_ORG_PATH: Final = "/orgs/first"
+"""Where the console settles for a signed-in user with no org, after it sends them to its root."""
+
+PROTECTED_PATHS: Final = ("/", CREATE_FIRST_ORG_PATH, "/orgs/new")
+"""The console's pages that send a signed-out visitor to sign in.
+
+Log search, traces and projects are all the root path, told apart by the query string.
+"""
+
+GUEST_ONLY_PATHS: Final = (SIGN_IN_PATH, "/register", "/forgot-password")
+"""The console's pages that send a signed-in user away."""
+
+CONSOLE_ROOT: Final = "[data-testid=page-console]"
+"""The element every console page renders inside."""
+
 SIGN_IN_FORM: Final = "form[aria-label='Sign in']"
 """The console's sign-in form."""
 
@@ -277,7 +292,7 @@ def pytest_e2e_cleanup(env: E2EEnvironment, phase: str, created: Sequence[object
 
 
 def pytest_e2e_routes(env: E2EEnvironment) -> list[RouteSpec]:
-    """Declare the console's root, which shows a signed-out visitor the sign-in page.
+    """Declare the pages behind the console's session guard and those only a signed-out visitor sees.
 
     Args:
         env: The environment under test, unused.
@@ -286,13 +301,18 @@ def pytest_e2e_routes(env: E2EEnvironment) -> list[RouteSpec]:
         The console's routes.
     """
     _ = env
-    return [RouteSpec(path="/", access="public", root_locator="[data-testid=page-console]")]
+    return [
+        *(RouteSpec(path=path, access="protected", root_locator=CONSOLE_ROOT) for path in PROTECTED_PATHS),
+        *(RouteSpec(path=path, access="guest-only", root_locator=CONSOLE_ROOT) for path in GUEST_ONLY_PATHS),
+    ]
 
 
 def pytest_e2e_login_form(env: E2EEnvironment) -> LoginForm:
     """Declare how to sign in and out through the console.
 
     The plugin's user belongs to no org, so signing in lands on the page that creates the first.
+    A guest-only page sends that user the same way. The plugin compares landing paths by prefix, so
+    its default of `/` would match every page and prove nothing.
 
     Args:
         env: The environment under test, unused.
@@ -309,6 +329,7 @@ def pytest_e2e_login_form(env: E2EEnvironment) -> LoginForm:
         signed_in_marker=FIRST_ORG_FORM,
         sign_out="button:text-is('Sign out')",
         signed_out_marker=SIGN_IN_FORM,
+        guest_redirect=CREATE_FIRST_ORG_PATH,
     )
 
 
@@ -330,7 +351,7 @@ def pytest_e2e_journeys(env: E2EEnvironment) -> list[Journey]:
             signed_in=False,
             steps=[
                 Goto("/"),
-                ExpectVisible("[data-testid=page-console]"),
+                ExpectVisible(CONSOLE_ROOT),
                 ExpectVisible(SIGN_IN_FORM),
             ],
         ),
