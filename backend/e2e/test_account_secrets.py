@@ -25,6 +25,7 @@ LINK_QUERY: Final = "token=made-up.link%2Ftoken%2B1"
 
 ACCEPTED: Final = ApiStub(user="visitor", identity="accepted")
 REFUSED: Final = ApiStub(user="visitor", identity="refused")
+PENDING: Final = ApiStub(user="visitor", identity="pending")
 UNVERIFIED: Final = ApiStub(user="visitor")
 
 
@@ -129,6 +130,28 @@ def test_a_reset_link_exposes_nothing(page: Page, console_url: str, watch: LeakW
     watch.require_none()
 
 
+@pytest.mark.parametrize("path", ["/verify-email", "/reset-password"])
+def test_an_opened_link_leaves_the_address_and_history(
+    page: Page, console_url: str, watch: LeakWatch, path: str
+) -> None:
+    """Loading a mailed link rewrites its own history entry, before the token has been answered.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+        watch: Watches the page.
+        path: The page the link opens.
+    """
+    PENDING.install(page)
+    page.goto(f"{console_url}/login")
+    page.goto(f"{console_url}{path}?{LINK_QUERY}&from=mail")
+    expect(page.get_by_role("heading").first).to_be_visible()
+    addresses = page.evaluate("() => navigation.entries().map((entry) => entry.url)")
+    if addresses != [f"{console_url}/login", f"{console_url}{path}?from=mail"]:
+        pytest.fail("The history does not hold exactly the page before and the link without its token.")
+    watch.require_none()
+
+
 def test_the_watch_sees_a_planted_leak(page: Page, console_url: str, watch: LeakWatch) -> None:
     """A secret logged, stored, shown, requested and left in the address is reported by place only.
 
@@ -155,6 +178,7 @@ def test_the_watch_sees_a_planted_leak(page: Page, console_url: str, watch: Leak
         "browser storage",
         "the page's text",
         "the page's address",
+        "the browser's history",
         "the URL of GET /planted",
         "the Referer of GET /planted",
     }

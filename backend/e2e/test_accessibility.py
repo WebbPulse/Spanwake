@@ -214,6 +214,7 @@ SCREENS: Final = (
 )
 
 REFUSED: Final = ApiStub(user="visitor", identity="refused")
+UNREACHABLE: Final = ApiStub(user="visitor", identity="unreachable")
 CONFIRMING: Final = ApiStub(user="visitor", identity="pending")
 RESET_LINK: Final = "/reset-password?token=placeholder"
 ACCOUNT_SCREENS: Final = (
@@ -225,6 +226,7 @@ ACCOUNT_SCREENS: Final = (
     Screen("reset-passwords-differ", RESET_LINK, ".sw-error", VISITOR, _choose_different_passwords),
     Screen("reset-link-refused", RESET_LINK, ".sw-error", REFUSED, _choose_password),
     Screen("verify-email-confirming", "/verify-email?token=placeholder", ".sw-loading", CONFIRMING),
+    Screen("verify-email-unreachable", "/verify-email?token=placeholder", ".sw-error button", UNREACHABLE),
 )
 """What the account screens show once something has been submitted or a link opened."""
 

@@ -24,6 +24,9 @@ IDENTITY_PREFIX: Final = "/api/auth/"
 STORAGE_SCRIPT: Final = "() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])"
 """Reads everything the page keeps in the browser that its scripts can read back."""
 
+HISTORY_SCRIPT: Final = "() => JSON.stringify([navigation.entries().map((entry) => entry.url), history.state])"
+"""Reads the address of every history entry the site has in this tab, and the current one's state."""
+
 
 @contextmanager
 def quietly(step: str) -> Iterator[None]:
@@ -49,7 +52,7 @@ class LeakWatch:
 
     A mailed link has to be opened with its token in the address, so the page's own navigation
     requests are not judged on their URL. Everything else is: later requests, `Referer` headers,
-    console output, script-readable storage, the settled address and the text on screen.
+    console output, script-readable storage, the tab's history, the settled address and the text on screen.
     """
 
     def __init__(self, page: Page, *secrets: str) -> None:
@@ -72,8 +75,9 @@ class LeakWatch:
         Returns:
             The places, without repeats, in the order they were seen.
         """
-        with quietly("Reading the page's storage and text"):
+        with quietly("Reading the page's storage, history and text"):
             self._look("browser storage", str(self._page.evaluate(STORAGE_SCRIPT)))
+            self._look("the browser's history", str(self._page.evaluate(HISTORY_SCRIPT)))
             self._look("the page's text", self._page.locator("body").inner_text())
         self._look("the page's address", self._page.url)
         return list(dict.fromkeys(self._found))

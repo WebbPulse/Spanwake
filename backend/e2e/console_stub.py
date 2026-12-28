@@ -56,13 +56,13 @@ class ApiStub:
         user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
             one whose orgs cannot be read and `visitor` for nobody signed in.
         identity: What a visitor's account requests get: `unverified` asks for the address to be
-            verified first, `refused` refuses the credentials or link, `accepted` accepts them and
-            `pending` never answers a link.
+            verified first, `refused` refuses the credentials or link, `accepted` accepts them,
+            `pending` never answers a link and `unreachable` drops its connection.
     """
 
     data: Literal["full", "empty", "failing", "pending"] = "full"
     user: Literal["member", "no-org", "orgs-refused", "visitor"] = "member"
-    identity: Literal["unverified", "refused", "accepted", "pending"] = "unverified"
+    identity: Literal["unverified", "refused", "accepted", "pending", "unreachable"] = "unverified"
 
     def install(self, page: Page) -> None:
         """Answer the page's API requests.
@@ -117,6 +117,8 @@ class ApiStub:
             route.fulfill(json=session)
         elif path in LINK_ANSWERS and self.identity == "accepted":
             route.fulfill(json=LINK_ANSWERS[path])
+        elif path in LINK_ANSWERS and self.identity == "unreachable":
+            route.abort()
         elif path in LINK_ANSWERS and self.identity != "pending":
             route.fulfill(status=400, json=_refusal(400, "LINK_INVALID"))
         elif path not in LINK_ANSWERS:
