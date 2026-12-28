@@ -20,6 +20,8 @@ from app.domains.query.store import OUTSTANDING_BATCH, DynamoScanMeter
 from app.settings import get_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from mypy_boto3_dynamodb.service_resource import Table
 
     from app.domains.query.compiler import CompiledQuery
@@ -168,19 +170,50 @@ async def test_a_query_whose_status_was_read_is_not_settled_again(table: Table) 
     assert await scan_meter().total("org-a", NOW) == 64
 
 
-async def test_settling_races_status_reads_and_itself_without_counting_twice(table: Table) -> None:
-    """Several instances settling a query while a client reads its status count it once in all."""
-    _ = table
-    engine = FakeEngine({"exec-q1": QueryStatus(state="succeeded", bytes_scanned=64)})
+class OvertakenEngine(FakeEngine):
+    """An engine that lets another instance count the query while it is being polled."""
+
+    def __init__(self, outcomes: dict[str, QueryStatus | Exception], overtake: Callable[[], Awaitable[None]]) -> None:
+        """Set the outcomes and the overtaking work.
+
+        Args:
+            outcomes: What polling each execution id answers or raises.
+            overtake: Runs before each poll answers.
+        """
+        super().__init__(outcomes)
+        self._overtake = overtake
+
+    async def poll(self, execution_id: str) -> QueryStatus:
+        """Let the other instance finish first, then answer.
+
+        Args:
+            execution_id: The execution id.
+
+        Returns:
+            Its status.
+        """
+        await self._overtake()
+        return await super().poll(execution_id)
+
+
+@pytest.mark.parametrize("winner", ["status read", "settlement"])
+async def test_a_query_counted_while_it_is_being_settled_is_not_counted_twice(table: Table, winner: str) -> None:
+    """A status read or another settlement that lands mid-settlement leaves one count in all."""
+    finished = QueryStatus(state="succeeded", bytes_scanned=64)
+
+    async def overtake() -> None:
+        """Count the query from another instance."""
+        if winner == "status read":
+            await scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64)
+        else:
+            await settle_scans("org-a", engine=FakeEngine({"exec-q1": finished}), meter=scan_meter())
+
     await expect("q1")
 
-    await asyncio.gather(
-        *(settle_scans("org-a", engine=engine, meter=scan_meter()) for _instance in range(3)),
-        scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64),
-    )
-    await scan_meter().record(tenant_id="org-a", query_id="q1", shape="trace", bytes_scanned=64)
+    await settle_scans("org-a", engine=OvertakenEngine({"exec-q1": finished}, overtake), meter=scan_meter())
 
     assert await scan_meter().total("org-a", NOW) + await scan_meter().total("org-a", LATER) == 64
+    assert pending_keys(table) == set()
 
 
 async def test_a_running_query_waits_for_a_later_settlement(table: Table) -> None:
