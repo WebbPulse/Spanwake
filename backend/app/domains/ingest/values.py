@@ -5,14 +5,18 @@ from __future__ import annotations
 import base64
 import json
 from itertools import islice
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
+from app.domains.error_groups.fingerprint import trim_stacktrace
 from app.domains.ingest.dependencies import MAX_ATTRIBUTE_VALUE_BYTES, MAX_ATTRIBUTES_PER_ITEM
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+
+STACKTRACE_ATTRIBUTE: Final = "exception.stacktrace"
+"""The OTel attribute that holds a stack trace, cut so that the frame that raised survives."""
 
 type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 """A value JSON can represent."""
@@ -94,11 +98,26 @@ def any_value_to_text(value: AnyValue) -> str:
     return json_to_text(any_value_to_json(value))
 
 
+def _attribute_text(key: str, text: str) -> str:
+    """Cut one attribute's text to the value cap.
+
+    Args:
+        key: The attribute's key.
+        text: Its text.
+
+    Returns:
+        The text, unchanged when it already fits.
+    """
+    if key == STACKTRACE_ATTRIBUTE:
+        return trim_stacktrace(text, MAX_ATTRIBUTE_VALUE_BYTES)
+    return truncate_text(text)
+
+
 def flatten_attributes(attributes: Iterable[KeyValue]) -> dict[str, str]:
     """Flatten OTLP key-value attributes into a capped string map; a repeated key keeps its last value.
 
     Only the first `MAX_ATTRIBUTES_PER_ITEM` attributes are read, and each value is cut to
-    `MAX_ATTRIBUTE_VALUE_BYTES`.
+    `MAX_ATTRIBUTE_VALUE_BYTES`, a stack trace so that the frame that raised survives.
 
     Args:
         attributes: The OTLP attributes.
@@ -107,7 +126,7 @@ def flatten_attributes(attributes: Iterable[KeyValue]) -> dict[str, str]:
         Each key and its text value.
     """
     return {
-        attribute.key: truncate_text(any_value_to_text(attribute.value))
+        attribute.key: _attribute_text(attribute.key, any_value_to_text(attribute.value))
         for attribute in islice(attributes, MAX_ATTRIBUTES_PER_ITEM)
     }
 

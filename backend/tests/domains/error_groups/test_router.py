@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -174,6 +175,34 @@ def test_an_invalid_list_parameter_is_refused(client: TestClient, params: dict[s
 def test_a_bad_cursor_is_refused(client: TestClient) -> None:
     """A cursor the list did not issue answers 400."""
     assert client.get(BASE, params={"cursor": "not-a-cursor"}).status_code == 400
+
+
+def test_reading_one_group_shows_frames_tags_and_counts(
+    client: TestClient, group_id: str, group_store: DynamoErrorGroupStore
+) -> None:
+    """The detail adds this org's release and environment counts, and what they leave out."""
+    row = exception_log("KeyError", "'price'", PYTHON_TRACEBACK_V1)
+    unnamed = replace(row, environment="", resource={}, attributes={**row.attributes, "tag.region": "us-west-2"})
+    asyncio.run(group_store.record(aggregate(log_occurrences([unnamed]))))
+    body = client.get(f"{BASE}/{group_id}").json()
+    assert body["event_count"] == 3
+    seen = "2026-12-09T10:30:00.000Z"
+    assert body["release_counts"] == {
+        "values": [{"value": "checkout@2.1.0", "count": 2, "last_seen": seen}],
+        "other": 1,
+    }
+    assert body["environment_counts"] == {
+        "values": [{"value": "production", "count": 2, "last_seen": seen}],
+        "other": 1,
+    }
+    assert body["sample"]["tags"] == {"region": "us-west-2"}
+    assert body["sample"]["frames"][1] == {
+        "module": "app.pricing",
+        "function": "total",
+        "filename": "/srv/releases/20261201-a1b2c3d/app/pricing.py",
+        "lineno": 17,
+        "in_app": True,
+    }
 
 
 def test_reading_one_group(client: TestClient, group_id: str) -> None:

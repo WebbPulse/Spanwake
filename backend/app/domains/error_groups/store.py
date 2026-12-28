@@ -4,8 +4,14 @@ Groups live under their org, `ORG#<org_id>` / `GROUP#<group_id>`, beside the org
 Each group's hourly counts live under the same partition at
 `GROUPHOUR#<group_id>#<YYYY-MM-DDTHH>` and expire after `HOURLY_RETENTION_DAYS`.
 
-One ingest batch costs one update per group it touched and one per group and hour, whatever
-the number of occurrences: `event_count` and the hourly `event_count` are atomic `ADD`s, and
+Each group's occurrences per release and per environment live beside them at
+`GROUPTALLY#<group_id>`, as a map per dimension from the name to its count and when it was last
+seen. Both keep at most `MAX_TALLIED_VALUES` names. Environments keep the first ones, as
+`origins` does, so the counts and the environment filter agree; a new release instead replaces
+the one seen longest ago. The cap can be passed briefly by concurrent batches.
+
+One ingest batch costs one update per group it touched, one for its tallies and one per group
+and hour, whatever the number of occurrences: `event_count` and the hourly `event_count` are atomic `ADD`s, and
 `first_seen` is written only when absent. A resolved group's update is refused by its
 condition and retried as a reopen, so recurrence moves it back to `unresolved`.
 
@@ -13,7 +19,8 @@ Each group carries `origins`, the set of every service and environment it was se
 numbers only groups have, `group_last_seen` and `group_event_count`. Those are the sort keys of
 two sparse indexes partitioned by the org, which hold the filterable attributes, so a list reads
 in order and filters without touching other items of the org. A batch from an origin the group
-already has costs no extra write; a new origin costs one.
+already has costs no extra write; a new origin costs one,
+and a new release or environment costs up to three.
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ import json
 import time
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import astuple
+from dataclasses import asdict, astuple, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Final, cast, get_args
@@ -50,9 +57,12 @@ from app.domains.error_groups.models import (
     GroupFilters,
     GroupSort,
     GroupState,
+    GroupTallies,
     GroupUpdate,
     HourlyCount,
+    SampleFrame,
     SortOrder,
+    Tally,
 )
 
 if TYPE_CHECKING:
@@ -66,6 +76,18 @@ GROUP_PREFIX: Final = "GROUP#"
 
 HOURLY_PREFIX: Final = "GROUPHOUR#"
 """The sort key prefix of a group's hourly count items."""
+
+TALLY_PREFIX: Final = "GROUPTALLY#"
+"""The sort key prefix of a group's release and environment counts item."""
+
+MAX_TALLIED_VALUES: Final = 100
+"""The most releases, and the most environments, a group's counts keep."""
+
+MAX_BATCH_TALLIES: Final = 20
+"""The most releases, and the most environments, one batch counts per group, which bounds the update's size."""
+
+TALLY_ATTEMPTS: Final = 3
+"""How many times a batch makes room for its new names before leaving them uncounted."""
 
 HOURLY_RETENTION_DAYS: Final = 15
 """How long an hourly count is kept, a little over the longest sparkline window."""
@@ -168,6 +190,19 @@ def group_key(org_id: str, group_id: str) -> dict[str, str]:
         The key.
     """
     return {"PK": org_pk(org_id), "SK": f"{GROUP_PREFIX}{group_id}"}
+
+
+def tally_key(org_id: str, group_id: str) -> dict[str, str]:
+    """Build the key of a group's release and environment counts.
+
+    Args:
+        org_id: The org.
+        group_id: The group.
+
+    Returns:
+        The key.
+    """
+    return {"PK": org_pk(org_id), "SK": f"{TALLY_PREFIX}{group_id}"}
 
 
 def origin_token(service: str | None, environment: str | None) -> str:
@@ -362,6 +397,8 @@ def _sample_item(sample: ErrorSample) -> dict[str, object]:
         "message": sample.message,
         "stacktrace": sample.stacktrace,
         "event_id": sample.event_id,
+        "frames": [asdict(frame) for frame in sample.frames],
+        "tags": sample.tags,
     }
 
 
@@ -379,6 +416,103 @@ def _as_int(value: object) -> int:
     return int(value)
 
 
+def _mapping(value: object) -> Mapping[str, object]:
+    """Read a DynamoDB map.
+
+    Args:
+        value: The attribute value.
+
+    Returns:
+        The map, empty when the attribute is not one.
+    """
+    return cast("Mapping[str, object]", value) if isinstance(value, Mapping) else {}
+
+
+def _frames_from(value: object) -> tuple[SampleFrame, ...]:
+    """Decode a sample's frames.
+
+    Args:
+        value: The stored list, or None for a sample that predates them.
+
+    Returns:
+        The frames, innermost first.
+    """
+    entries = map(_mapping, cast("list[object]", value)) if isinstance(value, list) else ()
+    return tuple(
+        SampleFrame(
+            module=str(entry.get("module", "")),
+            function=str(entry.get("function", "")),
+            filename=str(entry.get("filename", "")),
+            lineno=None if entry.get("lineno") is None else _as_int(entry.get("lineno")),
+            in_app=entry.get("in_app") is True,
+        )
+        for entry in entries
+    )
+
+
+def _tallies_from(value: object) -> dict[str, Tally]:
+    """Decode one dimension of a group's counts.
+
+    Args:
+        value: The stored map.
+
+    Returns:
+        Each name and its count, most occurrences first.
+    """
+    tallies = {
+        name: Tally(count=_as_int(entry.get("count")), last_seen_unix_nano=_as_int(entry.get("last_seen")))
+        for name, entry in ((name, _mapping(stored)) for name, stored in _mapping(value).items())
+    }
+    return dict(sorted(tallies.items(), key=lambda entry: (-entry[1].count, entry[0])))
+
+
+def _countable(tallies: Mapping[str, Tally]) -> dict[str, Tally]:
+    """Choose the names of one batch to count, by the rule that decides what can be filtered on.
+
+    Args:
+        tallies: The batch's counts in one dimension.
+
+    Returns:
+        The `MAX_BATCH_TALLIES` most frequent nameable ones.
+    """
+    named = [(name, tally) for name, tally in tallies.items() if _nameable(name)]
+    return dict(sorted(named, key=lambda entry: (-entry[1].count, entry[0]))[:MAX_BATCH_TALLIES])
+
+
+def _tally_item(tally: Tally) -> dict[str, int]:
+    """Encode a count as a DynamoDB map.
+
+    Args:
+        tally: The count.
+
+    Returns:
+        The map.
+    """
+    return {"count": tally.count, "last_seen": tally.last_seen_unix_nano}
+
+
+def _tally_changes(
+    batch: Mapping[str, Tally], stored: Mapping[str, Tally], *, evict: bool
+) -> tuple[list[str], list[str]]:
+    """Decide which new names a dimension gains and which it gives up for them.
+
+    Args:
+        batch: The batch's counts.
+        stored: The counts kept so far.
+        evict: Whether a full dimension drops its least recently seen names, rather than
+            refusing new ones.
+
+    Returns:
+        The names to add and the names to remove.
+    """
+    missing = [name for name in batch if name not in stored]
+    room = max(0, MAX_TALLIED_VALUES - len(stored))
+    if not evict:
+        return missing[:room], []
+    idle = sorted((tally.last_seen_unix_nano, name) for name, tally in stored.items() if name not in batch)
+    return missing, [name for _, name in idle[: max(0, len(missing) - room)]]
+
+
 def _sample_from(value: object) -> ErrorSample:
     """Decode a sample map.
 
@@ -388,7 +522,7 @@ def _sample_from(value: object) -> ErrorSample:
     Returns:
         The sample; missing fields read as empty.
     """
-    item = cast("Mapping[str, object]", value) if isinstance(value, Mapping) else {}
+    item = _mapping(value)
     return ErrorSample(
         timestamp_unix_nano=_as_int(item.get("timestamp_unix_nano")),
         trace_id=str(item.get("trace_id", "")),
@@ -399,6 +533,8 @@ def _sample_from(value: object) -> ErrorSample:
         message=str(item.get("message", "")),
         stacktrace=str(item.get("stacktrace", "")),
         event_id=str(item.get("event_id", "")),
+        frames=_frames_from(item.get("frames")),
+        tags={key: str(tag) for key, tag in _mapping(item.get("tags")).items()},
     )
 
 
@@ -471,6 +607,7 @@ class DynamoErrorGroupStore:
         calls: list[Callable[[], None]] = []
         for update in updates:
             calls.append(lambda update=update: self._record_group(update))
+            calls.append(lambda update=update: self._record_tallies(update))
             calls.extend(
                 lambda update=update, hour=hour, count=count: self._record_hour(update, hour, count)
                 for hour, count in update.hourly.items()
@@ -559,6 +696,109 @@ class DynamoErrorGroupStore:
         except ConditionFailed:
             return
 
+    def _record_tallies(self, update: GroupUpdate) -> None:
+        """Count a batch per release and per environment.
+
+        One update counts every name the group already has. When it is refused because one is
+        new, room is made for the new ones and it is tried again without those that got none.
+
+        Args:
+            update: The update.
+        """
+        batch = {"releases": _countable(update.releases), "environments": _countable(update.environments)}
+        key = tally_key(update.org_id, update.group_id)
+        for _ in range(TALLY_ATTEMPTS):
+            if not any(batch.values()) or self._count_tallies(key, batch):
+                return
+            batch = self._admit_tallies(key, batch)
+        self._count_tallies(key, batch)
+
+    def _count_tallies(self, key: dict[str, str], batch: Mapping[str, Mapping[str, Tally]]) -> bool:
+        """Add a batch to counts that already exist, all or none.
+
+        Args:
+            key: The counts item's key.
+            batch: The batch's counts per dimension.
+
+        Returns:
+            False when any of the names is not there yet.
+        """
+        names = {"#count": "count", "#seen": "last_seen"}
+        values: dict[str, object] = {}
+        clauses: list[str] = []
+        conditions: list[str] = []
+        for dimension, tallies in batch.items():
+            for position, (name, tally) in enumerate(tallies.items()):
+                alias = f"{dimension[0]}{position}"
+                path = f"#{dimension[0]}.#{alias}"
+                names |= {f"#{dimension[0]}": dimension, f"#{alias}": name}
+                values |= {f":{alias}": tally.count, f":{alias}s": tally.last_seen_unix_nano}
+                clauses += [f"{path}.#count = {path}.#count + :{alias}", f"{path}.#seen = :{alias}s"]
+                conditions.append(f"attribute_exists({path})")
+        if not clauses:
+            return True
+        try:
+            self._repo.update(
+                key,
+                update_expression=f"SET {', '.join(clauses)}",
+                expression_values=values,
+                expression_names=names,
+                condition=" AND ".join(conditions),
+            )
+        except ConditionFailed:
+            return False
+        return True
+
+    def _admit_tallies(
+        self, key: dict[str, str], batch: Mapping[str, Mapping[str, Tally]]
+    ) -> dict[str, dict[str, Tally]]:
+        """Start a count at zero for each new name there is room for.
+
+        Args:
+            key: The counts item's key.
+            batch: The batch's counts per dimension.
+
+        Returns:
+            The batch without the names there is no room for.
+        """
+        item = self._repo.update(
+            key,
+            update_expression="SET #r = if_not_exists(#r, :r), #e = if_not_exists(#e, :e)",
+            expression_values={
+                f":{dimension[0]}": {name: _tally_item(replace(tally, count=0)) for name, tally in tallies.items()}
+                for dimension, tallies in batch.items()
+            },
+            expression_names={f"#{dimension[0]}": dimension for dimension in batch},
+            return_values="ALL_NEW",
+        )
+        names: dict[str, str] = {}
+        values: dict[str, object] = {}
+        added: list[str] = []
+        removed: list[str] = []
+        kept: dict[str, dict[str, Tally]] = {}
+        for dimension, tallies in batch.items():
+            stored = _tallies_from((item or {}).get(dimension))
+            new, dropped = _tally_changes(tallies, stored, evict=dimension == "releases")
+            kept[dimension] = {name: tally for name, tally in tallies.items() if name in stored or name in new}
+            for position, name in enumerate([*new, *dropped]):
+                alias = f"{dimension[0]}{position}"
+                path = f"#{dimension[0]}.#{alias}"
+                names |= {f"#{dimension[0]}": dimension, f"#{alias}": name}
+                if name in new:
+                    values[f":{alias}"] = _tally_item(replace(tallies[name], count=0))
+                    added.append(f"{path} = if_not_exists({path}, :{alias})")
+                else:
+                    removed.append(path)
+        if added:
+            remove = f" REMOVE {', '.join(removed)}" if removed else ""
+            self._repo.update(
+                key,
+                update_expression=f"SET {', '.join(added)}{remove}",
+                expression_values=values,
+                expression_names=names,
+            )
+        return kept
+
     def _record_hour(self, update: GroupUpdate, hour: str, count: int) -> None:
         """Add a batch's occurrences in one hour to the group's hourly count.
 
@@ -586,6 +826,21 @@ class DynamoErrorGroupStore:
         """
         item = await asyncio.to_thread(self._repo.get, group_key(org_id, group_id))
         return None if item is None else _group_from(item)
+
+    async def tallies(self, org_id: str, group_id: str) -> GroupTallies:
+        """Read how often one of an org's groups was seen in each release and environment.
+
+        Args:
+            org_id: The org.
+            group_id: The group.
+
+        Returns:
+            The counts, empty when the org has no such group or none were kept.
+        """
+        item = await asyncio.to_thread(self._repo.get, tally_key(org_id, group_id)) or {}
+        return GroupTallies(
+            releases=_tallies_from(item.get("releases")), environments=_tallies_from(item.get("environments"))
+        )
 
     def _read_page(  # noqa: PLR0913
         self,
