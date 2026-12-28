@@ -1,6 +1,6 @@
 import { OrgSwitcher, useOrg } from '@webbpulse/tenancy/react';
 import type { OrgSummary } from '@webbpulse/tenancy';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CREATE_ORG_PATH } from './account/paths';
 import type { QueryClient } from './api/client';
@@ -65,7 +65,7 @@ export function App({ queryClientFor, projects, catalog }: AppProps) {
   const unnamed = named?.by !== 'slug' && route.view !== 'not-found';
   const openedOrg = status === 'open' && !unnamed;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (unnamed && status === 'open') {
       openConsoleRoute(slug, route, { replace: true });
     }
