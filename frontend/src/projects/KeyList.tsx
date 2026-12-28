@@ -4,10 +4,11 @@
  * @packageDocumentation
  */
 
+import type { InfiniteListResult } from '@webbpulse/api-client/react';
 import { useState } from 'react';
-import type { PagedState } from '../api/hooks';
-import { RequestError } from '../ui/RequestError';
-import { Loading } from '../ui/Status';
+import { ListEnd, ListTotal } from '../ui/ListEnd';
+import { useListSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
 import { maskKey, maskedDsn, servesDsn } from './dsn';
 import type { IngestKey, Project } from './schemas';
 import type { ActionState } from './useAction';
@@ -16,10 +17,8 @@ import type { ActionState } from './useAction';
 export interface KeyListProps {
   /** The project whose keys these are. */
   readonly project: Project;
-  /** The listing's state. */
-  readonly keys: PagedState<IngestKey>;
-  /** Loads the next page. */
-  readonly loadMore: () => void;
+  /** The listing. */
+  readonly keys: InfiniteListResult<IngestKey>;
   /** The rotate and revoke action, shared so only one runs at a time. */
   readonly action: ActionState;
   /** Rotates a key. */
@@ -53,115 +52,105 @@ function formatInstant(iso: string): string {
 export function KeyList({
   project,
   keys,
-  loadMore,
   action,
   onRotate,
   onRevoke,
 }: KeyListProps) {
+  const source = useListSource(keys);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  if (keys.status === 'idle' || keys.status === 'loading') {
-    return <Loading label="Loading ingest keys" />;
-  }
-  if (keys.status === 'error') {
-    return <RequestError failure={keys.failure} onRetry={keys.retry} />;
-  }
-  if (keys.items.length === 0) {
-    return (
-      <p className="sw-empty">
-        No ingest keys yet. Mint one to start sending telemetry.
-      </p>
-    );
-  }
   return (
-    <>
-      <ul className="sw-keys" aria-label="Ingest keys">
-        {keys.items.map((key) => {
-          const revoked = key.revokedAt !== '';
-          return (
-            <li key={key.keyId} className="sw-key">
-              <div className="sw-key__head">
-                <strong>{key.name === '' ? 'Unnamed key' : key.name}</strong>
-                <code>{maskKey(key)}</code>
-                {revoked && <span className="sw-tag">Revoked</span>}
-              </div>
-              {servesDsn(key) && (
-                <code className="sw-key__dsn">
-                  <span className="sw-visually-hidden">Masked DSN: </span>
-                  {maskedDsn(project.dsnTemplate, key)}
-                </code>
-              )}
-              <p className="sw-muted">
-                Created {formatInstant(key.createdAt)} · last used{' '}
-                {formatInstant(key.lastUsedAt)}
-                {revoked && ` · revoked ${formatInstant(key.revokedAt)}`}
-              </p>
-              {!revoked && (
-                <div className="sw-key__actions">
-                  <button
-                    type="button"
-                    className="sw-button sw-button--small"
-                    disabled={action.pending}
-                    onClick={() => {
-                      onRotate(key);
-                    }}
-                  >
-                    Rotate
-                  </button>
-                  {confirming === key.keyId ? (
-                    <>
+    <LoadView
+      source={source}
+      label="Loading ingest keys"
+      empty={
+        <p className="sw-empty">
+          No ingest keys yet. Mint one to start sending telemetry.
+        </p>
+      }
+    >
+      {(items) => (
+        <>
+          <ListTotal list={keys} one="key" many="keys" />
+          <ul className="sw-keys" aria-label="Ingest keys">
+            {items.map((key) => {
+              const revoked = key.revokedAt !== '';
+              return (
+                <li key={key.keyId} className="sw-key">
+                  <div className="sw-key__head">
+                    <strong>
+                      {key.name === '' ? 'Unnamed key' : key.name}
+                    </strong>
+                    <code>{maskKey(key)}</code>
+                    {revoked && <span className="sw-tag">Revoked</span>}
+                  </div>
+                  {servesDsn(key) && (
+                    <code className="sw-key__dsn">
+                      <span className="sw-visually-hidden">Masked DSN: </span>
+                      {maskedDsn(project.dsnTemplate, key)}
+                    </code>
+                  )}
+                  <p className="sw-muted">
+                    Created {formatInstant(key.createdAt)} · last used{' '}
+                    {formatInstant(key.lastUsedAt)}
+                    {revoked && ` · revoked ${formatInstant(key.revokedAt)}`}
+                  </p>
+                  {!revoked && (
+                    <div className="sw-key__actions">
                       <button
                         type="button"
-                        className="sw-button sw-button--small sw-button--danger"
+                        className="sw-button sw-button--small"
                         disabled={action.pending}
                         onClick={() => {
-                          setConfirming(null);
-                          onRevoke(key);
+                          onRotate(key);
                         }}
                       >
-                        Confirm revoke
+                        Rotate
                       </button>
-                      <button
-                        type="button"
-                        className="sw-button sw-button--small sw-button--plain"
-                        onClick={() => {
-                          setConfirming(null);
-                        }}
-                      >
-                        Keep
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="sw-button sw-button--small sw-button--plain"
-                      disabled={action.pending}
-                      onClick={() => {
-                        setConfirming(key.keyId);
-                      }}
-                    >
-                      Revoke
-                    </button>
+                      {confirming === key.keyId ? (
+                        <>
+                          <button
+                            type="button"
+                            className="sw-button sw-button--small sw-button--danger"
+                            disabled={action.pending}
+                            onClick={() => {
+                              setConfirming(null);
+                              onRevoke(key);
+                            }}
+                          >
+                            Confirm revoke
+                          </button>
+                          <button
+                            type="button"
+                            className="sw-button sw-button--small sw-button--plain"
+                            onClick={() => {
+                              setConfirming(null);
+                            }}
+                          >
+                            Keep
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="sw-button sw-button--small sw-button--plain"
+                          disabled={action.pending}
+                          onClick={() => {
+                            setConfirming(key.keyId);
+                          }}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
                   )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {keys.moreError !== null && (
-        <RequestError failure={keys.moreError} onRetry={loadMore} />
+                </li>
+              );
+            })}
+          </ul>
+          <ListEnd list={keys} label="more ingest keys" />
+        </>
       )}
-      {keys.hasMore && keys.moreError === null && (
-        <button
-          type="button"
-          className="sw-button sw-button--quiet"
-          disabled={keys.loadingMore}
-          onClick={loadMore}
-        >
-          {keys.loadingMore ? 'Loading more keys' : 'Load more keys'}
-        </button>
-      )}
-    </>
+    </LoadView>
   );
 }

@@ -4,14 +4,16 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useState, type FormEvent } from 'react';
-import { useAsyncResult, usePagedQuery } from '../api/hooks';
+import { useInfiniteList } from '@webbpulse/api-client/react';
+import { useCallback, useState, type FormEvent } from 'react';
+import { useAsyncResult } from '../api/hooks';
+import { useListOptions } from '../api/lists';
 import { formatCount } from '../format';
 import { CopyButton } from '../ui/CopyButton';
-import { RequestError } from '../ui/RequestError';
-import { ErrorNotice, Loading } from '../ui/Status';
+import { asyncSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
+import { ErrorNotice } from '../ui/Status';
 import { useProjectsClient } from './context';
-import { cursorSource } from './cursorSource';
 import { KeyList } from './KeyList';
 import { OneTimeKey } from './OneTimeKey';
 import type { IngestKey, MintedKey, Project } from './schemas';
@@ -39,13 +41,14 @@ export function ProjectDetail({ orgId, projectId }: ProjectDetailProps) {
   );
   const project = useAsyncResult(task);
 
-  if (project.status === 'idle' || project.status === 'loading') {
-    return <Loading label="Loading project" />;
-  }
-  if (project.status === 'error') {
-    return <RequestError failure={project.failure} onRetry={project.retry} />;
-  }
-  return <ProjectKeys orgId={orgId} project={project.value} />;
+  return (
+    <LoadView
+      source={asyncSource(project, (value) => value)}
+      label="Loading project"
+    >
+      {(value) => <ProjectKeys orgId={orgId} project={value} />}
+    </LoadView>
+  );
 }
 
 /** Props for {@link ProjectKeys}. */
@@ -65,19 +68,16 @@ interface ProjectKeysProps {
 function ProjectKeys({ orgId, project }: ProjectKeysProps) {
   const client = useProjectsClient();
   const { projectId } = project;
-  const [version, setVersion] = useState(0);
   const [minted, setMinted] = useState<MintedKey | null>(null);
   const [name, setName] = useState('');
   const action = useAction();
 
-  const source = useMemo(
-    () =>
-      cursorSource<IngestKey>(version, (cursor, signal) =>
-        client.listKeys(orgId, projectId, cursor, signal)
-      ),
-    [client, orgId, projectId, version]
-  );
-  const [keys, loadMore] = usePagedQuery(source);
+  const keys = useInfiniteList({
+    ...useListOptions<IngestKey>(['keys', orgId, projectId], (cursor, signal) =>
+      client.listKeys(orgId, projectId, cursor, signal)
+    ),
+    getKey: (key) => key.keyId,
+  });
 
   /**
    * Shows a new secret once and reloads the listing.
@@ -86,7 +86,7 @@ function ProjectKeys({ orgId, project }: ProjectKeysProps) {
    */
   function reveal(key: MintedKey): void {
     setMinted(key);
-    setVersion((current) => current + 1);
+    keys.refetch();
   }
 
   /**
@@ -123,7 +123,7 @@ function ProjectKeys({ orgId, project }: ProjectKeysProps) {
   function onRevoke(key: IngestKey): void {
     action.run(async (signal) => {
       await client.revokeKey(orgId, projectId, key.keyId, signal);
-      setVersion((current) => current + 1);
+      keys.refetch();
     });
   }
 
@@ -182,7 +182,6 @@ function ProjectKeys({ orgId, project }: ProjectKeysProps) {
         <KeyList
           project={project}
           keys={keys}
-          loadMore={loadMore}
           action={action}
           onRotate={onRotate}
           onRevoke={onRevoke}

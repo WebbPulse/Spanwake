@@ -4,14 +4,19 @@
  * @packageDocumentation
  */
 
-import { useMemo, useState, type FormEvent } from 'react';
-import { usePagedQuery, type PagedState } from '../api/hooks';
+import {
+  useInfiniteList,
+  type InfiniteListResult,
+} from '@webbpulse/api-client/react';
+import { useState, type FormEvent } from 'react';
+import { useListOptions } from '../api/lists';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
-import { RequestError } from '../ui/RequestError';
-import { ErrorNotice, Loading } from '../ui/Status';
+import { ListEnd, ListTotal } from '../ui/ListEnd';
+import { useListSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
+import { ErrorNotice } from '../ui/Status';
 import { useProjectsClient } from './context';
-import { cursorSource } from './cursorSource';
 import { ProjectDetail } from './ProjectDetail';
 import type { Project } from './schemas';
 import { useAction } from './useAction';
@@ -62,18 +67,15 @@ interface OrgProjectsProps {
  */
 function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
   const client = useProjectsClient();
-  const [version, setVersion] = useState(0);
   const [name, setName] = useState('');
   const create = useAction();
 
-  const source = useMemo(
-    () =>
-      cursorSource<Project>(version, (cursor, signal) =>
-        client.listProjects(orgId, cursor, signal)
-      ),
-    [client, orgId, version]
-  );
-  const [projects, loadMore] = usePagedQuery(source);
+  const projects = useInfiniteList({
+    ...useListOptions<Project>(['projects', orgId], (cursor, signal) =>
+      client.listProjects(orgId, cursor, signal)
+    ),
+    getKey: (project) => project.projectId,
+  });
 
   /**
    * Creates a project and opens it.
@@ -89,7 +91,7 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
     create.run(async (signal) => {
       const project = await client.createProject(orgId, trimmed, signal);
       setName('');
-      setVersion((current) => current + 1);
+      projects.refetch();
       navigate({ view: 'projects', projectId: project.projectId });
     });
   }
@@ -101,7 +103,6 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
         <ProjectList
           projectId={projectId}
           projects={projects}
-          loadMore={loadMore}
           navigate={navigate}
         />
         <form className="sw-search" onSubmit={onCreate}>
@@ -141,10 +142,8 @@ function OrgProjects({ orgId, projectId, navigate }: OrgProjectsProps) {
 interface ProjectListProps {
   /** The selected project, or null. */
   readonly projectId: string | null;
-  /** The listing's state. */
-  readonly projects: PagedState<Project>;
-  /** Loads the next page. */
-  readonly loadMore: () => void;
+  /** The listing. */
+  readonly projects: InfiniteListResult<Project>;
   /** Pushes a route onto the history. */
   readonly navigate: (route: ConsoleRoute) => void;
 }
@@ -155,55 +154,37 @@ interface ProjectListProps {
  * @param props - The listing and the selection.
  * @returns The list, or its loading, error or empty state.
  */
-function ProjectList({
-  projectId,
-  projects,
-  loadMore,
-  navigate,
-}: ProjectListProps) {
-  if (projects.status === 'idle' || projects.status === 'loading') {
-    return <Loading label="Loading projects" />;
-  }
-  if (projects.status === 'error') {
-    return <RequestError failure={projects.failure} onRetry={projects.retry} />;
-  }
-  if (projects.items.length === 0) {
-    return <p className="sw-empty">No projects yet. Create the first one.</p>;
-  }
+function ProjectList({ projectId, projects, navigate }: ProjectListProps) {
+  const source = useListSource(projects);
   return (
-    <>
-      <ul className="sw-project-list" aria-label="Projects">
-        {projects.items.map((project) => (
-          <li key={project.projectId}>
-            <RouteLink
-              navigate={navigate}
-              to={{ view: 'projects', projectId: project.projectId }}
-              className={
-                project.projectId === projectId
-                  ? 'sw-project-link sw-project-link--active'
-                  : 'sw-project-link'
-              }
-            >
-              {project.name}
-            </RouteLink>
-          </li>
-        ))}
-      </ul>
-      {projects.moreError !== null && (
-        <RequestError failure={projects.moreError} onRetry={loadMore} />
+    <LoadView
+      source={source}
+      label="Loading projects"
+      empty={<p className="sw-empty">No projects yet. Create the first one.</p>}
+    >
+      {(items) => (
+        <>
+          <ListTotal list={projects} one="project" many="projects" />
+          <ul className="sw-project-list" aria-label="Projects">
+            {items.map((project) => (
+              <li key={project.projectId}>
+                <RouteLink
+                  navigate={navigate}
+                  to={{ view: 'projects', projectId: project.projectId }}
+                  className={
+                    project.projectId === projectId
+                      ? 'sw-project-link sw-project-link--active'
+                      : 'sw-project-link'
+                  }
+                >
+                  {project.name}
+                </RouteLink>
+              </li>
+            ))}
+          </ul>
+          <ListEnd list={projects} label="more projects" />
+        </>
       )}
-      {projects.hasMore && projects.moreError === null && (
-        <button
-          type="button"
-          className="sw-button sw-button--quiet"
-          disabled={projects.loadingMore}
-          onClick={loadMore}
-        >
-          {projects.loadingMore
-            ? 'Loading more projects'
-            : 'Load more projects'}
-        </button>
-      )}
-    </>
+    </LoadView>
   );
 }

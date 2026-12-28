@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Final, Literal
 import httpx
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from playwright.sync_api import Page, Route
 
 type Json = str | int | list[Json] | dict[str, Json] | None
@@ -27,6 +29,8 @@ NEW_ORG_ID: Final = "01JABCDEFGHJKMNPQRSTVWXYZ2"
 FAKE_SESSION: Final = "e30.eyJzdWIiOiJ1c2VyLTEifQ.unsigned"
 TRACE_ID: Final = "a" * 32
 FAILED_SPAN_ID: Final = "2" * 16
+PAGE_ROWS: Final = 100
+PAGES: Final = 3
 MINUTE_NS: Final = 60 * 10**9
 SEVERITIES: Final = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL")
 SHAPES: Final[dict[str, str]] = {
@@ -48,13 +52,17 @@ class ApiStub:
 
     Attributes:
         data: `full` for populated screens, `empty` for screens with nothing to list,
-            `failing` for requests that are refused and `pending` for queries that never finish.
+            `failing` for requests that are refused and `pending` for queries and project
+            listings that never finish.
+        pages: `one` for lists of a single page, `many` for lists of three long pages, `held` for
+            a second page that never arrives and `refused` for a second page that fails.
         user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
             one whose orgs cannot be read and `visitor` for nobody signed in.
         created: The orgs the page created, which the user then owns too.
     """
 
     data: Literal["full", "empty", "failing", "pending"] = "full"
+    pages: Literal["one", "many", "held", "refused"] = "one"
     user: Literal["member", "no-org", "orgs-refused", "visitor"] = "member"
     created: list[Json] = field(default_factory=list)
 
@@ -84,14 +92,56 @@ class ApiStub:
             route.fulfill(status=503, json=_refusal(503, "UNAVAILABLE"))
         elif method == "DELETE":
             route.fulfill(status=204)
+        elif self._holds(method, url, parts):
+            return
+        elif self.pages == "refused" and _page_index(url) > 0:
+            route.fulfill(status=503, json=_refusal(503, "UNAVAILABLE"))
         elif parts[3:4] == ["query"]:
-            route.fulfill(json=self._query(method, parts[4:]))
+            route.fulfill(json=self._query(method, parts[4:], _page_index(url)))
         elif parts[3:4] == ["catalog"]:
             route.fulfill(json=self._catalog(url.params["kind"]))
         elif path == "/v1/orgs":
             self._create_org(route)
         else:
-            route.fulfill(json=self._projects(method, parts[3:]))
+            route.fulfill(json=self._projects(method, parts[3:], _page_index(url)))
+
+    def _holds(self, method: str, url: httpx.URL, parts: list[str]) -> bool:
+        """Say whether a request is left without an answer, so the page goes on waiting.
+
+        Args:
+            method: The HTTP method.
+            url: The request's URL.
+            parts: The segments of its path.
+
+        Returns:
+            Whether to leave it.
+        """
+        if self.pages == "held" and _page_index(url) > 0:
+            return True
+        return self.data == "pending" and method == "GET" and parts[3:4] == ["projects"]
+
+    def _page(self, items: list[Json], long: Callable[[int], Json], index: int, cursor: str) -> dict[str, Json]:
+        """Cut the page a listing asks for.
+
+        Args:
+            items: What a single page holds.
+            long: Builds the item at a position of a long list.
+            index: The page asked for, from zero.
+            cursor: The name of the field that carries the next page's cursor.
+
+        Returns:
+            The items and the cursor.
+        """
+        if self.data != "full":
+            return {"items": [], cursor: None}
+        if self.pages == "one":
+            return {"items": items, cursor: None}
+        start = index * PAGE_ROWS
+        last = index == PAGES - 1
+        return {
+            "items": [long(position) for position in range(start, start + PAGE_ROWS)],
+            cursor: None if last else str(index + 1),
+        }
 
     def _create_org(self, route: Route) -> None:
         """Create the org a request asks for, which the user's profile lists from then on.
@@ -132,12 +182,13 @@ class ApiStub:
         orgs += self.created
         route.fulfill(json={"id": "user-1", "email": "ada@example.test", "display_name": "Ada", "orgs": orgs})
 
-    def _query(self, method: str, parts: list[str]) -> Json:
+    def _query(self, method: str, parts: list[str], index: int) -> Json:
         """Answer a query API request; a query's id is the name of its endpoint.
 
         Args:
             method: The HTTP method.
             parts: The path below the org's `query`.
+            index: The results page asked for, from zero.
 
         Returns:
             The response body.
@@ -146,6 +197,8 @@ class ApiStub:
         shape = SHAPES[name]
         if parts[-1] == "results":
             items = {"logs": _logs, "histograms": _buckets, "traces": _spans, "trace-search": _traces}[name]()
+            if name in LONG_RESULTS:
+                return {"shape": shape} | self._page(items, LONG_RESULTS[name], index, "next_page_token")
             return {"shape": shape, "items": items if self.data == "full" else [], "next_page_token": None}
         accepted: dict[str, Json] = {"query_id": name, "shape": shape, "state": "queued"}
         if method == "POST":
@@ -168,12 +221,13 @@ class ApiStub:
         ]
         return {"items": items if self.data == "full" else [], "next_cursor": None}
 
-    def _projects(self, method: str, parts: list[str]) -> Json:
+    def _projects(self, method: str, parts: list[str], index: int) -> Json:
         """Answer a projects or ingest key request.
 
         Args:
             method: The HTTP method.
             parts: The path below the org.
+            index: The listing page asked for, from zero.
 
         Returns:
             The response body.
@@ -182,12 +236,77 @@ class ApiStub:
         if "api-keys" in parts:
             if method == "POST":
                 return _key("new", revoked=False) | {"secret": "feedface" * 4}
+            long = _long_key
             items: list[Json] = [_key("live", revoked=False), _key("old", revoked=True)]
         else:
+            long = _long_project
             items = [_project("prj_checkout", "checkout-api"), _project("prj_search", "search-api")]
         if listing and method == "GET":
-            return {"items": items if self.data == "full" else [], "next_cursor": None}
+            return self._page(items, long, index, "next_cursor")
         return items[0]
+
+
+def _page_index(url: httpx.URL) -> int:
+    """Read which page of a list a request asks for.
+
+    Args:
+        url: The request's URL.
+
+    Returns:
+        The page's index, zero for the first.
+    """
+    return int(url.params.get("page_token") or url.params.get("cursor") or 0)
+
+
+def _long_log(position: int) -> Json:
+    """Build a record of a long log list.
+
+    Args:
+        position: Its position.
+
+    Returns:
+        The record.
+    """
+    return _log(position, SEVERITIES[position % len(SEVERITIES)])
+
+
+def _long_trace(position: int) -> Json:
+    """Build a trace of a long trace list.
+
+    Args:
+        position: Its position.
+
+    Returns:
+        The trace.
+    """
+    return _trace(f"{position:032x}", "search", "GET /find", 30_000_000, 0)
+
+
+def _long_project(position: int) -> Json:
+    """Build a project of a long project list.
+
+    Args:
+        position: Its position.
+
+    Returns:
+        The project.
+    """
+    return _project(f"prj_{position}", f"service-{position}")
+
+
+def _long_key(position: int) -> Json:
+    """Build a key of a long key list.
+
+    Args:
+        position: Its position.
+
+    Returns:
+        The key.
+    """
+    return _key(f"key-{position}", revoked=False)
+
+
+LONG_RESULTS: Final[dict[str, Callable[[int], Json]]] = {"logs": _long_log, "trace-search": _long_trace}
 
 
 def _log(index: int, severity: str) -> Json:

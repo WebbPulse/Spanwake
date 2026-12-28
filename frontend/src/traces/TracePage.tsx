@@ -17,13 +17,14 @@ import type { LogEntry, SpanEntry } from '../api/schemas';
 import { formatCount, formatDuration } from '../format';
 import { Timestamp } from '../ui/Timestamp';
 import { LogDetail } from '../logs/LogDetail';
-import { DEFAULT_LOG_SEARCH } from '../logs/filters';
+import { DEFAULT_LOG_SEARCH, SEARCH_LIMIT } from '../logs/filters';
 import type { TraceSearchState } from './filters';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { RequestError } from '../ui/RequestError';
-import { AttributeTable, Loading } from '../ui/Status';
+import { asyncSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
+import { AttributeTable } from '../ui/Status';
 import {
   findSpan,
   linkedLogSearch,
@@ -32,6 +33,17 @@ import {
   traceLookupBody,
 } from './linkedLogs';
 import { layoutWaterfall, type WaterfallLayout } from './waterfall';
+
+/** What the search for a trace's logs found. */
+interface TraceLogs {
+  /** The records that carry the trace's id, oldest first. */
+  readonly records: readonly LogEntry[];
+  /** Whether the search returned as many rows as it may, so some may be missing. */
+  readonly capped: boolean;
+}
+
+/** The records to count while the logs load. */
+const NO_LOGS: readonly LogEntry[] = [];
 
 /** Props for {@link TracePage}. */
 export interface TracePageProps {
@@ -84,7 +96,7 @@ export function TracePage({
     [spans]
   );
 
-  const logsTask = useMemo<AsyncTask<readonly LogEntry[]> | null>(() => {
+  const logsTask = useMemo<AsyncTask<TraceLogs> | null>(() => {
     const body = layout === null ? null : linkedLogSearch(layout);
     if (body === null) {
       return null;
@@ -92,12 +104,15 @@ export function TracePage({
     return async (signal) => {
       const accepted = await client.startLogSearch(body, signal);
       await client.waitForQuery(accepted.queryId, signal);
-      const logs = await readAllPages(
+      const found = await readAllPages(
         (token, pageSignal) =>
           client.readLogPage(accepted.queryId, token, 1000, pageSignal),
         signal
       );
-      return logsOfTrace(logs, traceId);
+      return {
+        records: logsOfTrace(found, traceId),
+        capped: found.length >= SEARCH_LIMIT,
+      };
     };
   }, [client, layout, traceId]);
   const logs = useAsyncResult(logsTask);
@@ -142,34 +157,31 @@ export function TracePage({
           </p>
         )}
       </header>
-      {trace.status === 'loading' && <Loading label="Loading trace" />}
-      {trace.status === 'error' && (
-        <RequestError failure={trace.failure} onRetry={trace.retry} />
-      )}
-      {layout !== null && layout.rows.length === 0 && (
-        <p className="sw-empty">
-          No spans were found for this trace in the searched window. Spans can
-          take a few minutes to become searchable.
-        </p>
-      )}
-      {layout !== null && layout.rows.length > 0 && (
-        <TraceBodyView
-          layout={layout}
-          spanId={spanId}
-          logs={logs.status === 'ready' ? logs.value : null}
-          logsError={logs.status === 'error' ? logs : null}
-          onSelect={select}
-        />
-      )}
+      <LoadView
+        source={asyncSource(trace, () => layout)}
+        label="Loading trace"
+        isEmpty={(loaded) => loaded === null || loaded.rows.length === 0}
+        empty={
+          <p className="sw-empty">
+            No spans were found for this trace in the searched window. Spans can
+            take a few minutes to become searchable.
+          </p>
+        }
+      >
+        {(loaded) =>
+          loaded !== null && (
+            <TraceBodyView
+              layout={loaded}
+              spanId={spanId}
+              logs={logs}
+              onSelect={select}
+            />
+          )
+        }
+      </LoadView>
     </section>
   );
 }
-
-/** The state of a read that failed. */
-type RequestFailed = Extract<
-  AsyncState<readonly LogEntry[]>,
-  { readonly status: 'error' }
->;
 
 /** Props for {@link TraceBodyView}. */
 interface TraceBodyViewProps {
@@ -177,10 +189,8 @@ interface TraceBodyViewProps {
   readonly layout: WaterfallLayout;
   /** The selected span, or null. */
   readonly spanId: string | null;
-  /** The trace's logs, or null while they load. */
-  readonly logs: readonly LogEntry[] | null;
-  /** Why the logs failed to load, or null. */
-  readonly logsError: RequestFailed | null;
+  /** The read of the trace's logs. */
+  readonly logs: AsyncState<TraceLogs>;
   /** Selects a span. */
   readonly onSelect: (spanId: string | null) => void;
 }
@@ -191,22 +201,13 @@ interface TraceBodyViewProps {
  * @param props - The layout, selection and logs.
  * @returns The trace body.
  */
-function TraceBodyView({
-  layout,
-  spanId,
-  logs,
-  logsError,
-  onSelect,
-}: TraceBodyViewProps) {
-  const counts = useMemo(() => logCountsBySpan(logs ?? []), [logs]);
+function TraceBodyView({ layout, spanId, logs, onSelect }: TraceBodyViewProps) {
+  const records = logs.status === 'ready' ? logs.value.records : NO_LOGS;
+  const counts = useMemo(() => logCountsBySpan(records), [records]);
   const selected = findSpan(
     layout.rows.map((row) => row.span),
     spanId
   );
-  const spanLogs =
-    selected === null || logs === null
-      ? null
-      : logs.filter((entry) => entry.spanId === selected.spanId);
   return (
     <div className="sw-trace">
       <ol className="sw-waterfall" aria-label="Spans" onKeyDown={moveRowFocus}>
@@ -258,18 +259,32 @@ function TraceBodyView({
         <SpanDetail
           span={selected}
           startUnixNano={layout.startUnixNano}
-          logs={spanLogs}
+          logs={logs}
         />
       )}
       <section className="sw-trace__logs" aria-labelledby="trace-logs-heading">
         <h3 id="trace-logs-heading">Logs in this trace</h3>
-        {logsError !== null && (
-          <RequestError failure={logsError.failure} onRetry={logsError.retry} />
-        )}
-        {logs === null && logsError === null && (
-          <Loading label="Loading trace logs" />
-        )}
-        {logs !== null && <TraceLogList logs={logs} label="Trace logs" />}
+        <LoadView
+          source={asyncSource(logs, (value) => value)}
+          label="Loading trace logs"
+          isEmpty={(value) => value.records.length === 0 && !value.capped}
+          empty={<p className="sw-empty">No logs carry this trace id.</p>}
+        >
+          {({ records, capped }) => (
+            <>
+              {capped && (
+                <p className="sw-muted">
+                  Only the newest {formatCount(SEARCH_LIMIT)} logs from this
+                  trace’s services and time were searched. More of its logs may
+                  exist.
+                </p>
+              )}
+              {records.length > 0 && (
+                <TraceLogList logs={records} label="Trace logs" />
+              )}
+            </>
+          )}
+        </LoadView>
       </section>
     </div>
   );
@@ -281,8 +296,8 @@ interface SpanDetailProps {
   readonly span: SpanEntry;
   /** The trace's start, for the span's offset. */
   readonly startUnixNano: number;
-  /** The span's logs, or null while they load. */
-  readonly logs: readonly LogEntry[] | null;
+  /** The read of the trace's logs. */
+  readonly logs: AsyncState<TraceLogs>;
 }
 
 /**
@@ -355,13 +370,17 @@ function SpanDetail({ span, startUnixNano, logs }: SpanDetailProps) {
       )}
       <section>
         <h4>Span logs</h4>
-        {logs === null ? (
-          <Loading label="Loading span logs" />
-        ) : logs.length === 0 ? (
-          <p className="sw-empty">No logs were recorded on this span.</p>
-        ) : (
-          <TraceLogList logs={logs} label="Span logs" />
-        )}
+        <LoadView
+          source={asyncSource(logs, ({ records }) =>
+            records.filter((entry) => entry.spanId === span.spanId)
+          )}
+          label="Loading span logs"
+          empty={
+            <p className="sw-empty">No logs were recorded on this span.</p>
+          }
+        >
+          {(spanLogs) => <TraceLogList logs={spanLogs} label="Span logs" />}
+        </LoadView>
       </section>
     </aside>
   );
@@ -383,9 +402,6 @@ interface TraceLogListProps {
  */
 function TraceLogList({ logs, label }: TraceLogListProps) {
   const [open, setOpen] = useState<number | null>(null);
-  if (logs.length === 0) {
-    return <p className="sw-empty">No logs carry this trace id.</p>;
-  }
   return (
     <ol className="sw-logs" aria-label={label} onKeyDown={moveRowFocus}>
       {logs.map((entry, index) => (

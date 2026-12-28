@@ -549,7 +549,21 @@ time {
   padding: 0.5rem 0;
 }
 
-.sw-loading__bar {
+.sw-load-reserved {
+  min-height: 4rem;
+}
+
+.sw-list-end {
+  min-height: 1px;
+}
+
+.sw-loading .wp-skeleton-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.wp-skeleton {
   display: block;
   height: 0.8rem;
   border-radius: var(--sw-radius-sm);
@@ -563,12 +577,12 @@ time {
   animation: sw-shimmer 1.2s linear infinite;
 }
 
-.sw-loading__bar:nth-child(2) {
-  width: 80%;
+.wp-skeleton-title {
+  flex: 1;
 }
 
-.sw-loading__bar:nth-child(3) {
-  width: 60%;
+.wp-skeleton-meta {
+  width: 20%;
 }
 
 @keyframes sw-shimmer {
@@ -582,7 +596,7 @@ time {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sw-loading__bar {
+  .wp-skeleton {
     animation: none;
   }
 }

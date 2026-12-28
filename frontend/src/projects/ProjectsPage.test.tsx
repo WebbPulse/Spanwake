@@ -4,8 +4,9 @@ import {
   expectNoPlaceholderWhilePending,
 } from '@webbpulse/vitest-config/pending';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
+import { stubListEnd } from '../test/listEnd';
 import {
   FAKE_SECRET,
   makeKey,
@@ -75,6 +76,10 @@ function renderProject(client: ProjectsClient) {
   return navigate;
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('ProjectsPage', () => {
   it('shows a loading state, never empty text, while projects load', async () => {
     const gate = createPendingGate<CursorPage<Project>>();
@@ -109,6 +114,58 @@ describe('ProjectsPage', () => {
     expect(
       await screen.findByText('No projects yet. Create the first one.')
     ).toBeVisible();
+  });
+
+  it('counts projects as a lower bound until the last page is read', async () => {
+    const reachEnd = stubListEnd();
+    const client = makeProjectsClient({
+      listProjects: vi.fn((_orgId: string, cursor: string | null) =>
+        Promise.resolve(
+          cursor === null
+            ? { items: [makeProject()], nextCursor: 'c2' }
+            : {
+                items: [
+                  makeProject({ projectId: 'prj_2', name: 'search-api' }),
+                ],
+                nextCursor: null,
+              }
+        )
+      ),
+    });
+    render(<ProjectsPage orgId="org_1" projectId={null} navigate={vi.fn()} />, {
+      wrapper: withClient(client),
+    });
+
+    expect(await screen.findByText('1+ projects')).toBeVisible();
+    await reachEnd();
+
+    expect(await screen.findByText('search-api')).toBeVisible();
+    expect(screen.getByText('2 projects')).toBeVisible();
+    expect(screen.queryByTestId('list-end')).not.toBeInTheDocument();
+  });
+
+  it('reads further keys at the end of the list', async () => {
+    const reachEnd = stubListEnd();
+    renderProject(
+      projectClient([], {
+        listKeys: vi.fn((_orgId: string, _project: string, cursor) =>
+          Promise.resolve(
+            cursor === null
+              ? { items: [makeKey({ name: 'first' })], nextCursor: 'c2' }
+              : {
+                  items: [makeKey({ keyId: 'key_2', name: 'second' })],
+                  nextCursor: null,
+                }
+          )
+        ),
+      })
+    );
+
+    expect(await screen.findByText('1+ keys')).toBeVisible();
+    await reachEnd();
+
+    expect(await screen.findByText('second')).toBeVisible();
+    expect(screen.getByText('2 keys')).toBeVisible();
   });
 
   it('creates a project and opens it', async () => {
