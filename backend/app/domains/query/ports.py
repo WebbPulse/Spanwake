@@ -166,7 +166,7 @@ class ScanMeter(Protocol):
     """Records the bytes each query scanned, per tenant."""
 
     async def record(self, *, tenant_id: str, query_id: str, shape: QueryShape, bytes_scanned: int) -> None:
-        """Record a finished query's scan; recording the same query again replaces its value.
+        """Record a finished query's scan; recording the same query again counts nothing more.
 
         Args:
             tenant_id: The owning tenant.

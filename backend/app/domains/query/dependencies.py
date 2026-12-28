@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING
 from app.db import repository
 from app.domains.query.athena import AthenaQueryEngine, athena_client
 from app.domains.query.compiler import PartitionWindow
-from app.domains.query.memory import InMemoryScanMeter, UnconfiguredQueryEngine
-from app.domains.query.store import DynamoPageCursors, DynamoQueryRegistry
+from app.domains.query.memory import UnconfiguredQueryEngine
+from app.domains.query.store import DynamoPageCursors, DynamoQueryRegistry, DynamoScanMeter
 from app.settings import get_settings
 
 if TYPE_CHECKING:
@@ -59,9 +59,9 @@ def get_scan_meter() -> ScanMeter:
     """Return the process-wide scan meter.
 
     Returns:
-        An in-memory meter, until a DynamoDB counter backs it.
+        The meter over the main table, shared by every instance of the function.
     """
-    return InMemoryScanMeter()
+    return DynamoScanMeter(repository(get_settings()))
 
 
 def get_partition_window() -> PartitionWindow:
