@@ -6,6 +6,7 @@
 
 import { useAuthClient } from '@webbpulse/auth/react';
 import type { ReactNode, SyntheticEvent } from 'react';
+import { ConsoleFooter } from '../shell/ConsoleFooter';
 import { Logo } from '../ui/Logo';
 import { ErrorNotice } from '../ui/Status';
 import type { Submission } from './useSubmission';
@@ -35,6 +36,7 @@ export function AccountShell({ actions, children }: AccountShellProps) {
         )}
       </header>
       <main className="sw-main">{children}</main>
+      <ConsoleFooter />
     </div>
   );
 }

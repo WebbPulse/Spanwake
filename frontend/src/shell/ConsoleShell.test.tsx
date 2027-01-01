@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { AuthProvider } from '@webbpulse/auth/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -64,6 +64,16 @@ describe('ConsoleShell', () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAccessibleName('Dark theme');
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  });
+
+  it('shows the contact address under a view', () => {
+    render(shell(null));
+
+    expect(
+      within(screen.getByRole('contentinfo')).getByRole('link', {
+        name: 'support@spanwake.dev',
+      })
+    ).toHaveAttribute('href', 'mailto:support@spanwake.dev');
   });
 
   it('keeps the navigation when a view crashes, and recovers on another view', () => {

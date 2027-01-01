@@ -1,6 +1,6 @@
 /**
- * The frame around every console view: the top bar, the side navigation and
- * the view itself.
+ * The frame around every console view: the top bar, the side navigation, the
+ * view itself and the footer.
  *
  * @packageDocumentation
  */
@@ -15,7 +15,6 @@ import {
   type ReactNode,
 } from 'react';
 import { SignOutButton } from '../account/AccountScreen';
-import { appConfig } from '../config/app';
 import { OrgSlugContext } from '../navigation/orgSlug';
 import { RouteLink } from '../navigation/RouteLink';
 import { consoleHref, type ConsoleRoute } from '../navigation/route';
@@ -23,6 +22,7 @@ import { themeStore } from '../theme/themeStore';
 import { Logo } from '../ui/Logo';
 import { ErrorNotice, Loading } from '../ui/Status';
 import type { ConsoleArea } from './areas';
+import { ConsoleFooter } from './ConsoleFooter';
 
 /** Props for {@link ConsoleShell}. */
 export interface ConsoleShellProps {
@@ -134,11 +134,7 @@ export function ConsoleShell({
           </LeanRouteErrorBoundary>
         </main>
       </div>
-      {import.meta.env.DEV && (
-        <footer className="sw-footer" data-testid="console-api">
-          API: {appConfig.apiBaseUrl}
-        </footer>
-      )}
+      <ConsoleFooter />
     </div>
   );
 }

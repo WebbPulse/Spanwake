@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from webbpulse.e2e import E2EEnvironment
 
 PHONE: Final = {"width": 390, "height": 844}
+DESKTOP: Final = {"width": 1280, "height": 800}
+CONTACT: Final = "support@spanwake.dev"
 TRACE: Final = f"/o/acme?view=trace&trace={TRACE_ID}"
 TRACES: Final = "/o/acme?view=traces"
 PROJECTS: Final = "/o/acme?view=projects"
@@ -225,6 +227,24 @@ def test_screen_has_no_blocking_violation(
     violations = blocking_violations(page)
     if violations:
         pytest.fail("\n".join(violations))
+
+
+@pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
+def test_a_visitor_can_reach_the_contact_address(page: Page, console_url: str, size: dict[str, int]) -> None:
+    """Find the contact address in the signed-out footer with no mouse, fully inside the screen's width.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+        size: The viewport.
+    """
+    page.set_viewport_size({"width": size["width"], "height": size["height"]})
+    VISITOR.install(page)
+    page.goto(f"{console_url}/login")
+    contact = page.get_by_role("contentinfo").get_by_role("link", name=CONTACT)
+    tab_to(page, contact)
+    expect(contact).to_have_attribute("href", f"mailto:{CONTACT}")
+    expect(contact).to_be_in_viewport(ratio=1)
 
 
 def test_sign_in_works_by_keyboard(page: Page, console_url: str) -> None:
