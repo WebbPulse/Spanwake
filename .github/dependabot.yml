@@ -27,7 +27,7 @@ updates:
       time: "09:00"
       timezone: "America/Los_Angeles"
     cooldown:
-      default-days: 5
+      default-days: 7
       semver-major-days: 14
     open-pull-requests-limit: 10
     groups:
@@ -46,7 +46,7 @@ updates:
       time: "09:00"
       timezone: "America/Los_Angeles"
     cooldown:
-      default-days: 5
+      default-days: 7
       semver-major-days: 14
     open-pull-requests-limit: 10
     groups:
@@ -62,7 +62,7 @@ updates:
       interval: "weekly"
       day: "monday"
     cooldown:
-      default-days: 5
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       minor-patch:
@@ -77,7 +77,7 @@ updates:
       interval: "weekly"
       day: "monday"
     cooldown:
-      default-days: 5
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       minor-patch:
@@ -92,7 +92,7 @@ updates:
       interval: "weekly"
       day: "monday"
     cooldown:
-      default-days: 5
+      default-days: 7
     open-pull-requests-limit: 5
     allow:
       - dependency-name: "hashicorp/*"
