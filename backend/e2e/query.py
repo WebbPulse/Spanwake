@@ -1,4 +1,4 @@
-"""A log search through the deployed query routes, repeated until ingested telemetry is searchable.
+"""Searches through the deployed query routes, repeated until ingested telemetry is searchable.
 
 Firehose holds a batch before writing it, so an early search may truthfully find nothing. Only an
 empty page is tried again: a refused request or a failed execution ends the journey at once.
@@ -7,6 +7,7 @@ empty page is tried again: a refused request or a failed execution ends the jour
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
@@ -14,7 +15,14 @@ from typing import TYPE_CHECKING, Final
 from pydantic import ValidationError
 
 from app.domains.query.ports import TERMINAL_STATES
-from app.domains.query.router import LogEntry, LogSearchResults, QueryAccepted, QueryStatusResponse
+from app.domains.query.router import (
+    LogEntry,
+    LogSearchResults,
+    QueryAccepted,
+    QueryStatusResponse,
+    SpanEntry,
+    TraceResults,
+)
 from e2e.tenant import SERVICE_NAME, TenantError
 
 if TYPE_CHECKING:
@@ -39,6 +47,19 @@ POLL_SECONDS: Final = 2.0
 
 SEARCH_MARGIN: Final = timedelta(minutes=5)
 """How far the searched range reaches either side of the record."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Timing:
+    """How a search waits and tells the time.
+
+    Attributes:
+        sleep: Waits.
+        clock: Reads a monotonic clock, in seconds.
+    """
+
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
 
 
 def find_log(
@@ -70,55 +91,115 @@ def find_log(
         "filter": {"projects": [tenant.project_id], "services": [SERVICE_NAME], "text": message},
         "limit": 10,
     }
-    deadline = clock() + SEARCHABLE_SECONDS
-    searches = 0
-    while True:
-        items = _search(tenant, body, sleep=sleep, clock=clock)
-        searches += 1
-        if len(items) == 1:
-            return items[0]
-        if items:
-            msg = f"The search matched {len(items)} records instead of one."
-            raise TenantError(msg)
-        if clock() + SEARCH_GAP_SECONDS > deadline:
-            msg = f"{searches} searches succeeded but none found the record within {SEARCHABLE_SECONDS:.0f} seconds."
-            raise TenantError(msg)
-        sleep(SEARCH_GAP_SECONDS)
+    search = _Search(
+        tenant=tenant, route="logs", results=LogSearchResults, body=body, timing=Timing(sleep=sleep, clock=clock)
+    )
+    return search.find(1).items[0]
 
 
-def _search(
-    tenant: Tenant, body: dict[str, object], *, sleep: Callable[[float], None], clock: Callable[[], float]
-) -> list[LogEntry]:
-    """Run one log search to its end and read its first page.
+def find_spans(
+    tenant: Tenant,
+    trace_id: str,
+    *,
+    at: datetime,
+    wanted: int,
+    timing: Timing | None = None,
+) -> list[SpanEntry]:
+    """Look up one ingested trace until all of its spans are found.
 
     Args:
         tenant: The run's tenant.
-        body: The search.
-        sleep: Waits.
-        clock: Reads a monotonic clock, in seconds.
+        trace_id: The trace.
+        at: When its spans started.
+        wanted: How many spans it has.
+        timing: How to wait, or None for real time.
 
     Returns:
-        The records found.
+        The spans.
 
     Raises:
-        TenantError: When a request fails, or the search does not succeed in time.
+        TenantError: When a request or an execution fails, the trace has more spans than wanted, or
+            it still has fewer after `SEARCHABLE_SECONDS`.
     """
-    prefix = f"/v1/orgs/{tenant.org_id}/query"
-    accepted = _parse(QueryAccepted, tenant.call("POST", f"{prefix}/logs", accepted=HTTPStatus.ACCEPTED, body=body))
-    path = f"{prefix}/{accepted.query_id}"
-    deadline = clock() + EXECUTION_SECONDS
-    while True:
-        current = _parse(QueryStatusResponse, tenant.call("GET", path, accepted=HTTPStatus.OK))
-        if current.state in TERMINAL_STATES:
-            break
-        if clock() > deadline:
-            msg = f"The search was still {current.state} after {EXECUTION_SECONDS:.0f} seconds."
+    body: dict[str, object] = {
+        "trace_id": trace_id,
+        "time_range": {"start": (at - SEARCH_MARGIN).isoformat(), "end": (at + SEARCH_MARGIN).isoformat()},
+        "projects": [tenant.project_id],
+    }
+    search = _Search(tenant=tenant, route="traces", results=TraceResults, body=body, timing=timing or Timing())
+    return search.find(wanted).items
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Search[R: (LogSearchResults, TraceResults)]:
+    """One search that can be run again until ingested telemetry is searchable.
+
+    Attributes:
+        tenant: The run's tenant.
+        route: The query route that starts it.
+        results: The shape of its results.
+        body: What it searches for.
+        timing: How it waits.
+    """
+
+    tenant: Tenant
+    route: str
+    results: type[R]
+    body: dict[str, object]
+    timing: Timing
+
+    def find(self, wanted: int) -> R:
+        """Repeat the search until it finds as many records as were sent.
+
+        Args:
+            wanted: How many records were sent.
+
+        Returns:
+            The page holding exactly those records.
+
+        Raises:
+            TenantError: When a request or an execution fails, or the count is never right.
+        """
+        deadline = self.timing.clock() + SEARCHABLE_SECONDS
+        searches = 0
+        while True:
+            page = self._run()
+            searches += 1
+            if len(page.items) == wanted:
+                return page
+            if len(page.items) > wanted:
+                msg = f"The search matched {len(page.items)} records instead of {wanted}."
+                raise TenantError(msg)
+            if self.timing.clock() + SEARCH_GAP_SECONDS > deadline:
+                msg = f"{searches} searches succeeded but none found {wanted} within {SEARCHABLE_SECONDS:.0f} seconds."
+                raise TenantError(msg)
+            self.timing.sleep(SEARCH_GAP_SECONDS)
+
+    def _run(self) -> R:
+        """Run the search once to its end and read its first page.
+
+        Returns:
+            The page.
+
+        Raises:
+            TenantError: When a request fails, or the search does not succeed in time.
+        """
+        prefix = f"/v1/orgs/{self.tenant.org_id}/query"
+        started = self.tenant.call("POST", f"{prefix}/{self.route}", accepted=HTTPStatus.ACCEPTED, body=self.body)
+        path = f"{prefix}/{_parse(QueryAccepted, started).query_id}"
+        deadline = self.timing.clock() + EXECUTION_SECONDS
+        while True:
+            current = _parse(QueryStatusResponse, self.tenant.call("GET", path, accepted=HTTPStatus.OK))
+            if current.state in TERMINAL_STATES:
+                break
+            if self.timing.clock() > deadline:
+                msg = f"The search was still {current.state} after {EXECUTION_SECONDS:.0f} seconds."
+                raise TenantError(msg)
+            self.timing.sleep(POLL_SECONDS)
+        if current.state != "succeeded":
+            msg = f"The search {current.state}: {current.error}"
             raise TenantError(msg)
-        sleep(POLL_SECONDS)
-    if current.state != "succeeded":
-        msg = f"The search {current.state}: {current.error}"
-        raise TenantError(msg)
-    return _parse(LogSearchResults, tenant.call("GET", f"{path}/results", accepted=HTTPStatus.OK)).items
+        return _parse(self.results, self.tenant.call("GET", f"{path}/results", accepted=HTTPStatus.OK))
 
 
 def _parse[M: BaseModel](model: type[M], content: bytes) -> M:
