@@ -2150,7 +2150,7 @@ dev = [
     { name = "duckdb", specifier = ">=2.0.1" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "hypothesis", specifier = ">=6.170.36" },
-    { name = "moto", extras = ["dynamodb"], specifier = ">=5.2.4" },
+    { name = "moto", extras = ["dynamodb"], specifier = ">=5.2.7" },
     { name = "mypy-boto3-dynamodb", specifier = ">=1.40.0" },
     { name = "pip-audit", specifier = ">=2.9.0" },
     { name = "pydantic", specifier = ">=2.14.4" },

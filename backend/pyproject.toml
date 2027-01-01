@@ -35,7 +35,7 @@ e2e = [
 dev = [
   { include-group = "compaction" },
   "webbpulse[testing,stripe]==0.246.0",
-  "moto[dynamodb]>=5.2.4",
+  "moto[dynamodb]>=5.2.7",
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
   "pytest-xdist>=3.8.0",
