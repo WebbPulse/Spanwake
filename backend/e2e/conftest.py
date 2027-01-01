@@ -20,7 +20,6 @@ from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_ten
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
-    from pathlib import Path
 
     from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
@@ -109,27 +108,6 @@ def cors_request_headers() -> tuple[str, ...]:
         The lower-case header names.
     """
     return ("authorization", "content-type", "x-request-id", "x-retry-attempt")
-
-
-@pytest.fixture(scope="session")
-def browser_artifacts_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Keep browser traces and screenshots out of the artifact the shared workflow uploads.
-
-    Traces may hold the staging gate's signed cookies, and this repository is public, so its
-    artifacts are too (SEC-88). This replaces the plugin's fixture in every environment and ignores
-    `E2E_BROWSER_ARTIFACTS_DIR`, so the upload step finds nothing.
-
-    Remove it only once the shared workflow scans artifacts before uploading them (PLAT-1014) and
-    Spanwake calls that step.
-    The pull request that removes it goes to SEC for review (OBS-177).
-
-    Args:
-        tmp_path_factory: Makes directories under the system's temporary directory.
-
-    Returns:
-        A temporary directory outside the working directory.
-    """
-    return tmp_path_factory.mktemp("browser-artifacts")
 
 
 def pytest_configure(config: pytest.Config) -> None:
