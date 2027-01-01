@@ -35,10 +35,12 @@ from webbpulse.e2e.ephemeral import (
 from webbpulse.e2e.identity import login
 
 from app.domains.compaction.planning import CompactionPolicy
+from app.domains.ingest.otlp import PROTOBUF_MEDIA_TYPE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
+    from google.protobuf.message import Message
     from webbpulse.e2e.client import E2EClient
     from webbpulse.e2e.identity import IdentitySession
 
@@ -64,6 +66,9 @@ BATCHES_PER_HOUR: Final = CompactionPolicy().min_small_files + 2
 
 MAX_BATCHES: Final = 2 * BATCHES_PER_HOUR - 1
 """Enough batches to fill one UTC hour even when the run crosses into the next."""
+
+INGEST_TIMEOUT_SECONDS: Final = 30.0
+"""How long one binary batch may take to be answered."""
 
 SERVICE_NAME: Final = "spanwake-e2e"
 """The service every e2e log record names."""
@@ -162,6 +167,43 @@ class Tenant:
         """
         with guarded("POST /v1/logs"):
             return self.ingest.post("/v1/logs", json=body)
+
+    def send_traces(self, body: dict[str, object]) -> httpx.Response:
+        """Post one OTLP trace batch with the ingest key.
+
+        Args:
+            body: The batch.
+
+        Returns:
+            The answer.
+        """
+        with guarded("POST /v1/traces"):
+            return self.ingest.post("/v1/traces", json=body)
+
+    def send_protobuf(self, path: str, message: Message) -> httpx.Response:
+        """Post one OTLP batch in the binary encoding with the ingest key.
+
+        `E2EClient` sends only JSON and form bodies, so this opens a client of its own.
+
+        Args:
+            path: The signal's ingest path.
+            message: The export request.
+
+        Returns:
+            The answer.
+        """
+        headers = {
+            **self.ingest.gate_headers,
+            "authorization": f"Bearer {self.ingest.token}",
+            "content-type": PROTOBUF_MEDIA_TYPE,
+        }
+        with (
+            guarded(f"POST {path}"),
+            httpx.Client(
+                base_url=self.ingest.base_url, transport=self.ingest.transport, timeout=INGEST_TIMEOUT_SECONDS
+            ) as client,
+        ):
+            return client.post(path, content=message.SerializeToString(), headers=headers)
 
     def call(self, method: str, path: str, *, accepted: HTTPStatus, body: dict[str, object] | None = None) -> bytes:
         """Make one request as the org's owner and insist on its status.
@@ -394,6 +436,33 @@ def logs_body(messages: Sequence[str], *, at: datetime) -> dict[str, object]:
     ]
     resource = {"attributes": [{"key": "service.name", "value": {"stringValue": SERVICE_NAME}}]}
     return {"resourceLogs": [{"resource": resource, "scopeLogs": [{"logRecords": records}]}]}
+
+
+def spans_body(trace_id: str, spans: Mapping[str, str], *, at: datetime) -> dict[str, object]:
+    """Build an OTLP trace batch of one-second server spans.
+
+    Args:
+        trace_id: The trace they belong to, in hex.
+        spans: Each span's name, by its id in hex.
+        at: When they started.
+
+    Returns:
+        The request body.
+    """
+    start = int(at.timestamp()) * 1_000_000_000
+    records = [
+        {
+            "traceId": trace_id,
+            "spanId": span_id,
+            "name": name,
+            "kind": 2,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(start + 1_000_000_000),
+        }
+        for span_id, name in spans.items()
+    ]
+    resource = {"attributes": [{"key": "service.name", "value": {"stringValue": SERVICE_NAME}}]}
+    return {"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": records}]}]}
 
 
 def fill_one_hour(

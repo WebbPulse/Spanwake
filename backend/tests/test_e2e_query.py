@@ -11,8 +11,9 @@ import httpx
 import pytest
 from webbpulse.e2e.client import E2EClient
 
-from e2e.query import EXECUTION_SECONDS, SEARCHABLE_SECONDS, find_log
-from e2e.tenant import SERVICE_NAME, Tenant, TenantError
+from app.domains.ingest.otlp import decode_traces
+from e2e.query import EXECUTION_SECONDS, SEARCHABLE_SECONDS, Timing, find_log, find_spans
+from e2e.tenant import SERVICE_NAME, Tenant, TenantError, spans_body
 
 AT = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
 QUERY_ID = "a" * 32
@@ -27,6 +28,19 @@ RECORD = {
     "attributes": {},
     "resource": {},
 }
+SPAN = {
+    "timestamp_unix_nano": 1,
+    "duration_ns": 1,
+    "service": SERVICE_NAME,
+    "environment": "",
+    "trace_id": "c" * 32,
+    "span_id": "d" * 16,
+    "parent_span_id": "",
+    "name": "needle",
+    "status": "unset",
+    "attributes": {},
+    "resource": {},
+}
 
 
 @dataclass
@@ -38,6 +52,7 @@ class FakeQueryApi:
     start_status: int = 202
     started: list[dict[str, Any]] = field(default_factory=list)
     seconds: float = 0.0
+    shape: str = "log_search"
 
     def tenant(self) -> Tenant:
         """Return a tenant whose client reaches only this API."""
@@ -49,17 +64,18 @@ class FakeQueryApi:
     def answer(self, request: httpx.Request) -> httpx.Response:
         """Serve one request, repeating the last state and page once the others are used."""
         path = request.url.path
-        if (request.method, path) == ("POST", "/v1/orgs/org/query/logs"):
+        if path in {"/v1/orgs/org/query/logs", "/v1/orgs/org/query/traces"}:
+            self.shape = "trace" if path.endswith("traces") else "log_search"
             self.started.append(json.loads(request.content))
-            answer = {"query_id": QUERY_ID, "shape": "log_search", "state": "queued"}
+            answer = {"query_id": QUERY_ID, "shape": self.shape, "state": "queued"}
             return httpx.Response(self.start_status, json=answer)
         if path == f"/v1/orgs/org/query/{QUERY_ID}":
             state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-            answer = {"query_id": QUERY_ID, "shape": "log_search", "state": state, "bytes_scanned": 1, "error": "why"}
+            answer = {"query_id": QUERY_ID, "shape": self.shape, "state": state, "bytes_scanned": 1, "error": "why"}
             return httpx.Response(200, json=answer)
         if path == f"/v1/orgs/org/query/{QUERY_ID}/results":
             page = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
-            return httpx.Response(200, json={"shape": "log_search", "items": page})
+            return httpx.Response(200, json={"shape": self.shape, "items": page})
         return httpx.Response(404, json={"detail": path})
 
     def sleep(self, seconds: float) -> None:
@@ -119,3 +135,42 @@ def test_another_shape_or_a_second_match_fails() -> None:
         FakeQueryApi(pages=[[short]]).find()
     with pytest.raises(TenantError, match="matched 2 records"):
         FakeQueryApi(pages=[[RECORD, RECORD]]).find()
+
+
+def test_a_trace_is_looked_up_until_every_span_is_delivered() -> None:
+    """Spans sent in separate batches may land apart, so a partial trace is looked up again."""
+    other = {**SPAN, "span_id": "e" * 16}
+    api = FakeQueryApi(pages=[[], [SPAN], [SPAN, other]])
+    timing = Timing(sleep=api.sleep, clock=lambda: api.seconds)
+    found = find_spans(api.tenant(), "c" * 32, at=AT, wanted=2, timing=timing)
+    assert [span.span_id for span in found] == ["d" * 16, "e" * 16]
+    assert len(api.started) == 3
+    assert (api.started[0]["trace_id"], api.started[0]["projects"]) == ("c" * 32, ["project"])
+
+
+def test_a_binary_batch_carries_the_key_the_gate_and_its_media_type() -> None:
+    """The binary sender authenticates as the JSON one does, and its body decodes to what was sent."""
+    received: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        received.append(request)
+        return httpx.Response(200)
+
+    ingest = E2EClient(
+        base_url="https://api.test",
+        gate_headers={"x-gate": "open"},
+        token="key",  # noqa: S106
+        transport=httpx.MockTransport(answer),
+        per_minute=0,
+    )
+    tenant = Tenant(email="e", org_id="org", project_id="project", key_id="key", api=ingest, ingest=ingest)
+    batch = decode_traces(json.dumps(spans_body("c" * 32, {"d" * 16: "needle"}, at=AT)).encode(), "json")
+
+    assert tenant.send_protobuf("/v1/traces", batch).status_code == 200
+
+    request = received[0]
+    assert request.url == "https://api.test/v1/traces"
+    assert request.headers["authorization"] == "Bearer key"
+    assert request.headers["x-gate"] == "open"
+    assert request.headers["content-type"] == "application/x-protobuf"
+    assert decode_traces(request.content, "protobuf") == batch
