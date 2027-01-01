@@ -175,6 +175,22 @@ describe('App', () => {
     expect(window.location.search).toContain('view=traces');
   });
 
+  it('follows a link clicked as soon as the navigation shows', async () => {
+    const observer = new MutationObserver(() => {
+      const link = screen.queryByRole('link', { name: 'Traces' });
+      if (link !== null) {
+        observer.disconnect();
+        link.click();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    renderApp();
+
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/o/acme');
+    expect(window.location.search).toContain('view=traces');
+  });
+
   it('keeps the trace list’s filters on the way to a span and back', async () => {
     const list = '?view=traces&service=checkout&errors=1&sort=slowest';
     window.history.replaceState(null, '', `/${list}`);
