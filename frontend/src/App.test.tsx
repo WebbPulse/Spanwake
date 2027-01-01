@@ -122,6 +122,51 @@ describe('App', () => {
     );
   });
 
+  it.each(['/nowhere', '/?view=nowhere'])(
+    'says %s does not exist and links back to the logs',
+    async (url) => {
+      window.history.replaceState(null, '', url);
+      renderApp();
+
+      expect(await screen.findByTestId('page-not-found')).toBeInTheDocument();
+      expect(screen.queryByTestId('page-logs')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('link', { name: 'Go to logs' }));
+      expect(await screen.findByTestId('page-logs')).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/');
+    }
+  );
+
+  it('marks only the area on screen as current', async () => {
+    window.history.replaceState(null, '', `/?view=trace&trace=${TRACE}`);
+    renderApp();
+
+    expect(await screen.findByRole('link', { name: 'Traces' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    expect(screen.getByRole('link', { name: 'Logs' })).not.toHaveAttribute(
+      'aria-current'
+    );
+  });
+
+  it('folds the navigation away on Escape and after going to a page', async () => {
+    renderApp();
+    const toggle = await screen.findByRole('button', { name: 'Menu' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(screen.getByRole('link', { name: 'Traces' }), {
+      key: 'Escape',
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('link', { name: 'Traces' }));
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('opens the trace list from the navigation', async () => {
     renderApp();
     fireEvent.click(await screen.findByRole('link', { name: 'Traces' }));

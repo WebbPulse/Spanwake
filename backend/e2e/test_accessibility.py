@@ -106,6 +106,16 @@ def _mint_and_revoke(page: Page) -> None:
     page.get_by_role("button", name="Revoke", exact=True).click()
 
 
+def _open_phone_navigation(page: Page) -> None:
+    """Unfold the navigation at phone width.
+
+    Args:
+        page: The page.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    page.get_by_role("button", name="Menu").click()
+
+
 @dataclass(frozen=True)
 class Screen:
     """One state of one console route.
@@ -140,6 +150,8 @@ SCREENS: Final = (
     Screen("new-org", "/orgs/new", ".sw-account__form"),
     Screen("orgs-unavailable", "/", ".sw-error", ApiStub(user="orgs-refused")),
     Screen("org-not-found", "/?view=projects&org=01JABCDEFGHJKMNPQRSTVWXYZ2", "[data-testid=page-org-not-found]"),
+    Screen("not-found", "/nowhere", "[data-testid=page-not-found]"),
+    Screen("phone-navigation", "/", ".sw-sidenav--open", arrange=_open_phone_navigation),
     Screen("logs", "/", ".sw-log__detail", arrange=_open_log),
     Screen("logs-phone-filters", "/", ".sw-search__filters--open", arrange=_open_filters),
     Screen("logs-empty", "/", ".sw-scene, .sw-empty", EMPTY),
@@ -215,6 +227,53 @@ def test_sign_in_works_by_keyboard(page: Page, console_url: str) -> None:
     tab_to(page, resend.get_by_role("button"))
     with page.expect_request(re.compile("/api/auth/verify-email$")):
         page.keyboard.press("Enter")
+
+
+@pytest.mark.parametrize(("system", "choice"), [("dark", "light"), ("light", "dark")])
+def test_chosen_theme_beats_the_system_and_survives_a_reload(
+    page: Page, console_url: str, system: Literal["dark", "light"], choice: str
+) -> None:
+    """Pick the theme the system does not ask for, with no mouse, and find it again after a reload.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+        system: The colour scheme the browser asks for.
+        choice: The theme to pick.
+    """
+    page.emulate_media(color_scheme=system)
+    ApiStub().install(page)
+    page.goto(f"{console_url}/")
+    root = page.locator("html")
+    topbar = page.locator(".sw-topbar")
+    expect(root).to_have_attribute("data-theme", system)
+    before = topbar.evaluate("bar => getComputedStyle(bar).backgroundColor")
+    tab_to(page, page.get_by_role("button", name=re.compile(r"^System theme")))
+    page.keyboard.press("Enter")
+    expect(root).to_have_attribute("data-theme", choice)
+    page.reload()
+    expect(root).to_have_attribute("data-theme", choice)
+    expect(topbar).not_to_have_css("background-color", before)
+
+
+def test_phone_navigation_works_by_keyboard(page: Page, console_url: str) -> None:
+    """Unfold the navigation at phone width, go to the traces and see it fold away, with no mouse.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    ApiStub().install(page)
+    page.goto(f"{console_url}/")
+    traces = page.get_by_role("link", name="Traces")
+    expect(traces).to_be_hidden()
+    tab_to(page, page.get_by_role("button", name="Menu"))
+    page.keyboard.press("Enter")
+    tab_to(page, traces)
+    page.keyboard.press("Enter")
+    page.get_by_test_id("page-traces").wait_for()
+    expect(traces).to_be_hidden()
 
 
 def test_log_search_works_by_keyboard(page: Page, console_url: str) -> None:

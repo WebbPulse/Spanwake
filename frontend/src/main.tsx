@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import { appConfig } from './config/app';
 import { connectConsole } from './connect';
 import { Root } from './Root';
+import { startTheme } from './theme/themeStore';
 import './theme.css';
 import './styles.css';
 import './account/account.css';
@@ -14,6 +15,8 @@ const root = document.getElementById('root');
 if (root === null) {
   throw new Error('The #root element is missing from index.html.');
 }
+
+startTheme();
 
 const { apiBaseUrl: baseUrl } = appConfig;
 const auth = createAuthClient({ baseUrl });

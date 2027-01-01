@@ -30,9 +30,6 @@ const CHECKED_PREFIXES: readonly string[] = ['--sw-sev-', '--sw-chart-'];
 /** The surfaces those tokens are drawn on. */
 const SURFACES: readonly string[] = ['--sw-bg', '--sw-panel'];
 
-/** The marker that opens theme.css's light-scheme overrides. */
-const LIGHT_MARKER = 'prefers-color-scheme: light';
-
 /**
  * Reads the custom properties declared in a block of CSS.
  *
@@ -51,20 +48,35 @@ function readProperties(css: string): ReadonlyMap<string, string> {
 }
 
 /**
+ * Picks the value a declaration takes in one scheme.
+ *
+ * @param value - The declared value.
+ * @param scheme - The scheme.
+ * @returns The matching half of a `light-dark()` value, or the value itself.
+ */
+function valueIn(value: string, scheme: ColourScheme): string {
+  const [, light, dark] =
+    /^light-dark\(\s*([^,]+?)\s*,\s*(.+?)\s*\)$/.exec(value) ?? [];
+  if (light === undefined || dark === undefined) {
+    return value;
+  }
+  return scheme === 'light' ? light : dark;
+}
+
+/**
  * Reads the custom properties each scheme ends up with.
  *
- * @param css - The text of theme.css.
- * @returns The dark scheme's properties and the light scheme's, which are the
- *   dark ones with the light overrides applied.
+ * @param css - The text of theme.css, which gives a token that differs by
+ *   scheme a `light-dark()` value.
+ * @returns The properties of the dark scheme and of the light scheme.
  */
 export function readSchemes(
   css: string
 ): Readonly<Record<ColourScheme, ReadonlyMap<string, string>>> {
-  const split = css.indexOf(LIGHT_MARKER);
-  const dark = readProperties(split === -1 ? css : css.slice(0, split));
-  const overrides =
-    split === -1 ? new Map<string, string>() : readProperties(css.slice(split));
-  return { dark, light: new Map([...dark, ...overrides]) };
+  const declared = [...readProperties(css)];
+  const read = (scheme: ColourScheme): ReadonlyMap<string, string> =>
+    new Map(declared.map(([name, value]) => [name, valueIn(value, scheme)]));
+  return { dark: read('dark'), light: read('light') };
 }
 
 /**
