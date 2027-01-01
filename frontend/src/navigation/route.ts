@@ -5,7 +5,7 @@
  * @packageDocumentation
  */
 
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import {
   parseLogSearch,
   writeLogSearch,
@@ -47,7 +47,6 @@ export type ConsoleRoute =
     }
   | {
       readonly view: 'projects';
-      readonly orgId: string | null;
       readonly projectId: string | null;
     }
   | { readonly view: 'not-found' };
@@ -62,12 +61,7 @@ export type ConsoleRoute =
 export function parseRoute(search: string): ConsoleRoute {
   const params = new URLSearchParams(search);
   if (params.get('view') === 'projects') {
-    const orgId = idParam(params, 'org');
-    return {
-      view: 'projects',
-      orgId,
-      projectId: orgId === null ? null : idParam(params, 'project'),
-    };
+    return { view: 'projects', projectId: idParam(params, 'project') };
   }
   if (params.get('view') === 'traces') {
     return { view: 'traces', search: parseTraceSearch(params) };
@@ -95,18 +89,49 @@ export function parseRoute(search: string): ConsoleRoute {
   return { view: 'logs', search: parseLogSearch(params) };
 }
 
-/** The path every console view sits on. */
+/** The path that opens the console in the user's current org. */
 const CONSOLE_PATH = '/';
 
+/** The path of an org's console. */
+const ORG_PATH_PATTERN = /^\/o\/([^/]+)\/?$/;
+
+/** An org named by a URL: its slug, or its id in a link from before slugs. */
+export type OrgReference =
+  | { readonly by: 'slug'; readonly slug: string }
+  | { readonly by: 'id'; readonly orgId: string };
+
+/** What a console URL addresses. */
+export interface ConsoleLocation {
+  /** The org the URL names, or null for the user's current one. */
+  readonly org: OrgReference | null;
+  /** The view in that org. */
+  readonly route: ConsoleRoute;
+}
+
 /**
- * Reads the console route at a location.
+ * Reads the org and the console route at a location.
  *
  * @param pathname - The location's path.
  * @param search - The location's query string.
- * @returns The route, or not found for a path the console does not serve.
+ * @returns The org and the route, or not found for a path the console does not
+ *   serve.
  */
-export function parseLocation(pathname: string, search: string): ConsoleRoute {
-  return pathname === CONSOLE_PATH ? parseRoute(search) : { view: 'not-found' };
+export function parseLocation(
+  pathname: string,
+  search: string
+): ConsoleLocation {
+  const slug = ORG_PATH_PATTERN.exec(pathname)?.[1];
+  if (slug !== undefined) {
+    return { org: { by: 'slug', slug }, route: parseRoute(search) };
+  }
+  if (pathname !== CONSOLE_PATH) {
+    return { org: null, route: { view: 'not-found' } };
+  }
+  const orgId = idParam(new URLSearchParams(search), 'org');
+  return {
+    org: orgId === null ? null : { by: 'id', orgId },
+    route: parseRoute(search),
+  };
 }
 
 /**
@@ -119,11 +144,8 @@ export function routeHref(route: ConsoleRoute): string {
   const params = new URLSearchParams();
   if (route.view === 'projects') {
     params.set('view', 'projects');
-    if (route.orgId !== null) {
-      params.set('org', route.orgId);
-      if (route.projectId !== null) {
-        params.set('project', route.projectId);
-      }
+    if (route.projectId !== null) {
+      params.set('project', route.projectId);
     }
   } else if (route.view === 'traces') {
     params.set('view', 'traces');
@@ -152,14 +174,20 @@ export function routeHref(route: ConsoleRoute): string {
 }
 
 /**
- * Writes a route as an absolute path, so a link works from any page.
+ * Writes a route in an org as an absolute path, so a link works from any page.
  *
+ * @param orgSlug - The org's slug, or null for the user's current org.
  * @param route - The route.
  * @returns The path and query string.
  */
-export function consoleHref(route: ConsoleRoute): string {
+export function consoleHref(
+  orgSlug: string | null,
+  route: ConsoleRoute
+): string {
+  const path =
+    orgSlug === null ? CONSOLE_PATH : `/o/${encodeURIComponent(orgSlug)}`;
   const query = routeHref(route);
-  return query === '?' ? CONSOLE_PATH : `${CONSOLE_PATH}${query}`;
+  return query === '?' ? path : `${path}${query}`;
 }
 
 /**
@@ -194,23 +222,33 @@ function currentSearch(): string {
 }
 
 /**
- * Tracks the console route in the browser URL.
+ * Goes to a route in an org.
  *
- * @returns The current route and a function that pushes a new one.
+ * @param orgSlug - The org's slug.
+ * @param route - The route.
+ * @param options - Whether to replace the current history entry.
  */
-export function useConsoleRoute(): readonly [
-  ConsoleRoute,
-  (route: ConsoleRoute) => void,
-] {
+export function openConsoleRoute(
+  orgSlug: string,
+  route: ConsoleRoute,
+  { replace = false }: { readonly replace?: boolean } = {}
+): void {
+  const href = consoleHref(orgSlug, route);
+  if (replace) {
+    window.history.replaceState(null, '', href);
+  } else {
+    window.history.pushState(null, '', href);
+  }
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+/**
+ * Tracks the console location in the browser URL.
+ *
+ * @returns The org the URL names and the current route.
+ */
+export function useConsoleLocation(): ConsoleLocation {
   const pathname = useSyncExternalStore(subscribe, currentPathname);
   const search = useSyncExternalStore(subscribe, currentSearch);
-  const navigate = useCallback((route: ConsoleRoute) => {
-    window.history.pushState(null, '', consoleHref(route));
-    window.dispatchEvent(new PopStateEvent('popstate'));
-  }, []);
-  const route = useMemo(
-    () => parseLocation(pathname, search),
-    [pathname, search]
-  );
-  return [route, navigate];
+  return useMemo(() => parseLocation(pathname, search), [pathname, search]);
 }

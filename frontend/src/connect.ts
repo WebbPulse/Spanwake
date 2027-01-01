@@ -40,15 +40,16 @@ export function connectConsole({
     getAccessToken: () => auth.waitForToken(),
   };
   const request = createApiRequester(connection);
+  const orgList = createOrgListClient({
+    baseUrl,
+    auth,
+    probePath: '/health',
+    fetch: fetchImpl,
+  });
   return {
     auth,
-    orgList: createOrgListClient({
-      baseUrl,
-      auth,
-      probePath: '/health',
-      fetch: fetchImpl,
-    }),
-    createOrg: createOrgCreator(request),
+    orgList,
+    createOrg: createOrgCreator(request, orgList),
     identityOrigin: identityOriginFrom(baseUrl),
     queryClientFor: (orgId) => createQueryClient(orgId, connection),
     projects: createProjectsClient(request),

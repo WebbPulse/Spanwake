@@ -21,8 +21,6 @@ export interface FacetPickerProps {
   readonly options: FacetOptions;
   /** The service the values are narrowed to, or null for the whole org. */
   readonly within?: string | null;
-  /** The org the values belong to. */
-  readonly orgId: string;
   /** Pushes a route onto the history. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** The values picked. */
@@ -117,7 +115,6 @@ export function FacetPicker({
   noun,
   options,
   within = null,
-  orgId,
   navigate,
   selected,
   onChange,
@@ -192,7 +189,7 @@ export function FacetPicker({
               {' '}
               <RouteLink
                 navigate={navigate}
-                to={{ view: 'projects', orgId, projectId: null }}
+                to={{ view: 'projects', projectId: null }}
               >
                 {hint.projectsLink}
               </RouteLink>

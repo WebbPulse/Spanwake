@@ -7,9 +7,16 @@
 
 import { LeanRouteErrorBoundary } from '@webbpulse/app-shell/react-router/lean';
 import { ThemeToggle } from '@webbpulse/ui';
-import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  use,
+  useId,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { SignOutButton } from '../account/AccountScreen';
 import { appConfig } from '../config/app';
+import { OrgSlugContext } from '../navigation/orgSlug';
 import { RouteLink } from '../navigation/RouteLink';
 import { consoleHref, type ConsoleRoute } from '../navigation/route';
 import { themeStore } from '../theme/themeStore';
@@ -45,6 +52,7 @@ export function ConsoleShell({
   actions,
   children,
 }: ConsoleShellProps) {
+  const orgSlug = use(OrgSlugContext);
   const navId = useId();
   const [open, setOpen] = useState(false);
 
@@ -107,7 +115,7 @@ export function ConsoleShell({
         </nav>
         <main className="sw-main">
           <LeanRouteErrorBoundary
-            resetKey={consoleHref(route)}
+            resetKey={consoleHref(orgSlug, route)}
             fallback={({ retry, reloading }) =>
               reloading ? (
                 <Loading label="Loading the latest version" />

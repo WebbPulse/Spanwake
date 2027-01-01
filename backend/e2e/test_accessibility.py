@@ -14,7 +14,7 @@ import pytest
 from playwright.sync_api import expect
 
 from e2e.accessibility import blocking_violations, press, require_visible_focus, tab_to
-from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, TRACE_ID, ApiStub
+from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, OTHER_ORG_ID, TRACE_ID, ApiStub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -23,9 +23,9 @@ if TYPE_CHECKING:
     from webbpulse.e2e import E2EEnvironment
 
 PHONE: Final = {"width": 390, "height": 844}
-TRACE: Final = f"/?view=trace&trace={TRACE_ID}"
-TRACES: Final = "/?view=traces"
-PROJECTS: Final = f"/?view=projects&org={ORG_ID}"
+TRACE: Final = f"/o/acme?view=trace&trace={TRACE_ID}"
+TRACES: Final = "/o/acme?view=traces"
+PROJECTS: Final = "/o/acme?view=projects"
 PROJECT: Final = f"{PROJECTS}&project=prj_checkout"
 
 
@@ -149,7 +149,7 @@ SCREENS: Final = (
     Screen("first-org", "/", ".sw-error", ApiStub(user="no-org"), _submit_bad_org),
     Screen("new-org", "/orgs/new", ".sw-account__form"),
     Screen("orgs-unavailable", "/", ".sw-error", ApiStub(user="orgs-refused")),
-    Screen("org-not-found", "/?view=projects&org=01JABCDEFGHJKMNPQRSTVWXYZ2", "[data-testid=page-org-not-found]"),
+    Screen("org-not-found", "/o/initech", "[data-testid=page-org-not-found]"),
     Screen("not-found", "/nowhere", "[data-testid=page-not-found]"),
     Screen("phone-navigation", "/", ".sw-sidenav--open", arrange=_open_phone_navigation),
     Screen("logs", "/", ".sw-log__detail", arrange=_open_log),
@@ -274,6 +274,44 @@ def test_phone_navigation_works_by_keyboard(page: Page, console_url: str) -> Non
     page.keyboard.press("Enter")
     page.get_by_test_id("page-traces").wait_for()
     expect(traces).to_be_hidden()
+
+
+def test_switching_org_by_keyboard_moves_the_url_and_searches_again(page: Page, console_url: str) -> None:
+    """Pick another org at phone width with no mouse, then go back to the first one.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    ApiStub().install(page)
+    page.goto(console_url + TRACES)
+    page.locator(".sw-trace-row").first.wait_for()
+    switcher = page.get_by_role("combobox", name="Org")
+    tab_to(page, switcher)
+    with page.expect_request(re.compile(f"/v1/orgs/{OTHER_ORG_ID}/query/trace-search$")):
+        page.keyboard.type("G")
+    expect(page).to_have_url(re.compile(r"/o/globex\?view=traces$"))
+    with page.expect_request(re.compile(f"/v1/orgs/{ORG_ID}/query/trace-search$")):
+        page.go_back()
+    expect(page).to_have_url(re.compile(r"/o/acme\?view=traces$"))
+    expect(switcher).to_have_value(ORG_ID)
+
+
+def test_a_first_org_is_created_by_keyboard(page: Page, console_url: str) -> None:
+    """Create a first org with no mouse and land in it at its own URL.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    ApiStub(user="no-org").install(page)
+    page.goto(f"{console_url}/")
+    tab_to(page, page.get_by_label("Name", exact=True))
+    page.keyboard.type("Initech")
+    page.keyboard.press("Enter")
+    page.get_by_test_id("page-projects").wait_for()
+    expect(page).to_have_url(re.compile(r"/o/initech\?view=projects$"))
 
 
 def test_log_search_works_by_keyboard(page: Page, console_url: str) -> None:

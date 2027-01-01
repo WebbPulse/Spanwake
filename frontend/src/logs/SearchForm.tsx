@@ -23,8 +23,6 @@ export interface SearchFormProps {
   readonly initial: LogSearchState;
   /** The services and environments to offer. */
   readonly facets: LogFacets;
-  /** The org the facet values belong to. */
-  readonly orgId: string;
   /** Pushes a route onto the history. */
   readonly navigate: (route: ConsoleRoute) => void;
   /** Runs the edited search. */
@@ -43,7 +41,6 @@ export interface SearchFormProps {
 export function SearchForm({
   initial,
   facets,
-  orgId,
   navigate,
   onSearch,
 }: SearchFormProps) {
@@ -135,7 +132,6 @@ export function SearchForm({
           label="Services"
           noun="service"
           options={facets.services}
-          orgId={orgId}
           navigate={navigate}
           selected={services}
           onChange={setServices}
@@ -144,7 +140,6 @@ export function SearchForm({
           label="Environments"
           noun="environment"
           options={facets.environments}
-          orgId={orgId}
           navigate={navigate}
           selected={environments}
           onChange={setEnvironments}

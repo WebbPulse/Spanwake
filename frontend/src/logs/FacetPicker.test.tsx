@@ -26,7 +26,6 @@ function renderPicker(options: FacetOptions, selected: readonly string[] = []) {
       label="Services"
       noun="service"
       options={options}
-      orgId="org_1"
       navigate={navigate}
       selected={selected}
       onChange={onChange}
@@ -111,7 +110,6 @@ describe('FacetPicker', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Set up a project' }));
     expect(navigate).toHaveBeenCalledWith({
       view: 'projects',
-      orgId: 'org_1',
       projectId: null,
     });
   });

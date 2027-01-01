@@ -129,7 +129,6 @@ export function TraceSearchForm({
           label="Services"
           noun="service"
           options={facets.services}
-          orgId={orgId}
           navigate={navigate}
           selected={draft.services}
           onChange={(services) => {
@@ -140,7 +139,6 @@ export function TraceSearchForm({
           label="Environments"
           noun="environment"
           options={facets.environments}
-          orgId={orgId}
           navigate={navigate}
           selected={draft.environments}
           onChange={(environments) => {
@@ -152,7 +150,6 @@ export function TraceSearchForm({
           noun="operation"
           options={operations}
           within={within}
-          orgId={orgId}
           navigate={navigate}
           selected={draft.operations}
           onChange={(next) => {
