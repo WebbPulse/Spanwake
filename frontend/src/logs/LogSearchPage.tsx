@@ -5,26 +5,22 @@
  * @packageDocumentation
  */
 
+import { useInfiniteList } from '@webbpulse/api-client/react';
 import { useMemo, useState } from 'react';
 import { readAllPages } from '../api/client';
-import {
-  useAsyncResult,
-  usePagedQuery,
-  useQueryClient,
-  type AsyncTask,
-  type PagedSource,
-} from '../api/hooks';
+import { useAsyncResult, useQueryClient, type AsyncTask } from '../api/hooks';
+import { useListOptions } from '../api/lists';
 import type { HistogramBucket, LogEntry } from '../api/schemas';
 import { formatCount } from '../format';
 import { Timestamp } from '../ui/Timestamp';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { RequestError } from '../ui/RequestError';
-import { Loading } from '../ui/Status';
+import { ListEnd } from '../ui/ListEnd';
+import { asyncSource, useListSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
 import {
   histogramBucket,
   resolveTimeRange,
-  SEARCH_LIMIT,
   toHistogramBody,
   toLogSearchBody,
   widenSearch,
@@ -34,11 +30,9 @@ import { EmptySearch } from './EmptySearch';
 import { Histogram } from './Histogram';
 import { LogDetail } from './LogDetail';
 import { useLogFacets } from './catalog';
+import { logPages } from './logPages';
 import { SearchForm } from './SearchForm';
 import { layoutHistogram } from './volume';
-
-/** The rows read per results page. */
-const LOG_PAGE_SIZE = 100;
 
 /** Props for {@link LogSearchPage}. */
 export interface LogSearchPageProps {
@@ -101,25 +95,20 @@ export function LogSearchPage({
     [client, search, range]
   );
 
-  const logSource = useMemo<PagedSource<LogEntry>>(
-    () => ({
-      async start(signal) {
-        const accepted = await client.startLogSearch(
-          toLogSearchBody(search, range),
-          signal
-        );
-        await client.waitForQuery(accepted.queryId, signal);
-        return accepted.queryId;
-      },
-      readPage: (queryId, token, signal) =>
-        client.readLogPage(queryId, token, LOG_PAGE_SIZE, signal),
-    }),
+  const readLogs = useMemo(
+    () => logPages(client, toLogSearchBody(search, range)),
     [client, search, range]
   );
 
   const histogram = useAsyncResult(histogramTask);
   const facets = useLogFacets(orgId);
-  const [logs, loadMore] = usePagedQuery(logSource);
+  const logs = useInfiniteList(
+    useListOptions(
+      ['logs', orgId, JSON.stringify(search), range.start, range.end],
+      readLogs
+    )
+  );
+  const logSource = useListSource(logs);
 
   return (
     <section
@@ -158,64 +147,51 @@ export function LogSearchPage({
         data-testid="log-volume"
         aria-live="polite"
       >
-        {histogram.status === 'loading' && (
-          <Loading label="Loading log volume" />
-        )}
-        {histogram.status === 'error' && (
-          <RequestError failure={histogram.failure} onRetry={histogram.retry} />
-        )}
-        {histogram.status === 'ready' && (
-          <VolumeSummary
-            buckets={histogram.value}
-            search={search}
-            range={range}
-            shown={logs.status === 'ready' ? logs.items.length : null}
-            onBrush={(startMs, endMs) => {
-              navigate({
-                view: 'logs',
-                search: {
-                  ...search,
-                  since: new Date(startMs).toISOString(),
-                  until: new Date(endMs).toISOString(),
-                },
-              });
-            }}
-          />
-        )}
-      </div>
-      {logs.status === 'loading' && <Loading label="Loading logs" />}
-      {logs.status === 'error' && (
-        <RequestError failure={logs.failure} onRetry={logs.retry} />
-      )}
-      {logs.status === 'ready' && (
-        <>
-          {logs.items.length === 0 ? (
-            <EmptySearch
-              message="No logs match this search."
-              suggestion={widenSearch(search)}
-              onSearch={(next) => {
-                navigate({ view: 'logs', search: next });
+        <LoadView
+          source={asyncSource(histogram, (buckets) => buckets)}
+          label="Loading log volume"
+          isEmpty={() => false}
+        >
+          {(buckets) => (
+            <VolumeSummary
+              buckets={buckets}
+              search={search}
+              range={range}
+              shown={logs.items === null ? null : logs.loadedCount}
+              onBrush={(startMs, endMs) => {
+                navigate({
+                  view: 'logs',
+                  search: {
+                    ...search,
+                    since: new Date(startMs).toISOString(),
+                    until: new Date(endMs).toISOString(),
+                  },
+                });
               }}
             />
-          ) : (
-            <LogResults items={logs.items} navigate={navigate} />
           )}
-          {logs.moreError !== null && (
-            <RequestError failure={logs.moreError} onRetry={loadMore} />
-          )}
-          {logs.hasMore && logs.moreError === null && (
-            <button
-              type="button"
-              className="sw-button sw-button--quiet"
-              disabled={logs.loadingMore}
-              aria-busy={logs.loadingMore}
-              onClick={loadMore}
-            >
-              {logs.loadingMore ? 'Loading more…' : 'Load more'}
-            </button>
-          )}
-        </>
-      )}
+        </LoadView>
+      </div>
+      <LoadView
+        source={logSource}
+        label="Loading logs"
+        empty={
+          <EmptySearch
+            message="No logs match this search."
+            suggestion={widenSearch(search)}
+            onSearch={(next) => {
+              navigate({ view: 'logs', search: next });
+            }}
+          />
+        }
+      >
+        {(items) => (
+          <>
+            <LogResults items={items} navigate={navigate} />
+            <ListEnd list={logs} label="more logs" />
+          </>
+        )}
+      </LoadView>
     </section>
   );
 }
@@ -256,13 +232,6 @@ function VolumeSummary({
         <strong>{formatCount(total)}</strong> matching{' '}
         {total === 1 ? 'log' : 'logs'}
         {shown !== null && total > 0 && <> · showing {formatCount(shown)}</>}
-        {total > SEARCH_LIMIT && (
-          <>
-            {' '}
-            · the newest {formatCount(SEARCH_LIMIT)} can be listed; narrow the
-            search to see more
-          </>
-        )}
       </p>
       <Histogram bars={bars} total={total} range={range} onBrush={onBrush} />
     </>

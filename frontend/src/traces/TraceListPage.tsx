@@ -6,14 +6,13 @@
  */
 
 import { formatCount as formatListCount } from '@webbpulse/api-client';
-import { useListEndTrigger } from '@webbpulse/api-client/react';
-import { useMemo } from 'react';
 import {
-  usePagedQuery,
-  useQueryClient,
-  type PagedSource,
-  type PagedState,
-} from '../api/hooks';
+  useInfiniteList,
+  type InfiniteListResult,
+} from '@webbpulse/api-client/react';
+import { useMemo } from 'react';
+import { useQueryClient } from '../api/hooks';
+import { queryPages, useListOptions } from '../api/lists';
 import type { TraceSummary } from '../api/schemas';
 import { formatCount, formatDuration, nanosToMillis } from '../format';
 import { useLogFacets } from '../logs/catalog';
@@ -21,8 +20,9 @@ import { EmptySearch } from '../logs/EmptySearch';
 import { resolveTimeRange } from '../logs/filters';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
-import { RequestError } from '../ui/RequestError';
-import { Loading } from '../ui/Status';
+import { ListEnd } from '../ui/ListEnd';
+import { useListSource } from '../ui/loadSource';
+import { LoadView } from '../ui/LoadView';
 import { Timestamp } from '../ui/Timestamp';
 import {
   toTraceSearchBody,
@@ -31,9 +31,6 @@ import {
   type TraceSearchState,
 } from './filters';
 import { TraceSearchForm } from './TraceSearchForm';
-
-/** The rows read per results page. */
-const TRACE_PAGE_SIZE = 100;
 
 /** Props for {@link TraceListPage}. */
 export interface TraceListPageProps {
@@ -72,22 +69,24 @@ export function TraceListPage({
     () => resolveTimeRange({ ...search, since: null }, now()),
     [search, now]
   );
-  const source = useMemo<PagedSource<TraceSummary>>(
-    () => ({
-      async start(signal) {
-        const accepted = await client.startTraceSearch(
-          toTraceSearchBody(search, range),
-          signal
-        );
-        await client.waitForQuery(accepted.queryId, signal);
-        return accepted.queryId;
-      },
-      readPage: (queryId, token, signal) =>
-        client.readTraceSearchPage(queryId, token, TRACE_PAGE_SIZE, signal),
-    }),
+  const readTraces = useMemo(
+    () =>
+      queryPages(
+        client,
+        (signal) =>
+          client.startTraceSearch(toTraceSearchBody(search, range), signal),
+        client.readTraceSearchPage
+      ),
     [client, search, range]
   );
-  const [traces, loadMore] = usePagedQuery(source);
+  const traces = useInfiniteList({
+    ...useListOptions(
+      ['traces', orgId, JSON.stringify(search), range.start, range.end],
+      readTraces
+    ),
+    getKey: (trace) => trace.traceId,
+  });
+  const source = useListSource(traces);
 
   return (
     <section
@@ -115,12 +114,10 @@ export function TraceListPage({
           });
         }}
       />
-      {traces.status === 'loading' && <Loading label="Loading traces" />}
-      {traces.status === 'error' && (
-        <RequestError failure={traces.failure} onRetry={traces.retry} />
-      )}
-      {traces.status === 'ready' &&
-        (traces.items.length === 0 ? (
+      <LoadView
+        source={source}
+        label="Loading traces"
+        empty={
           <EmptySearch
             message="No traces match this search."
             suggestion={widenTraceSearch(search)}
@@ -128,29 +125,29 @@ export function TraceListPage({
               navigate({ view: 'traces', search: next });
             }}
           />
-        ) : (
+        }
+      >
+        {(items) => (
           <TraceResults
+            items={items}
             traces={traces}
             search={search}
-            loadMore={loadMore}
             navigate={navigate}
           />
-        ))}
+        )}
+      </LoadView>
     </section>
   );
 }
 
 /** Props for {@link TraceResults}. */
 interface TraceResultsProps {
-  /** The pages read so far. */
-  readonly traces: Extract<
-    PagedState<TraceSummary>,
-    { readonly status: 'ready' }
-  >;
+  /** The traces read so far. */
+  readonly items: readonly TraceSummary[];
+  /** The list they come from. */
+  readonly traces: InfiniteListResult<TraceSummary>;
   /** The search they match. */
   readonly search: TraceSearchState;
-  /** Reads the next page. */
-  readonly loadMore: () => void;
   /** Pushes a route. */
   readonly navigate: (route: ConsoleRoute) => void;
 }
@@ -160,23 +157,12 @@ interface TraceResultsProps {
  * comes into view. Bars scale to the slowest trace listed. The count is a
  * lower bound while the API holds more traces than were read.
  *
- * @param props - The pages, their search, the page loader and the navigator.
+ * @param props - The traces, their list, their search and the navigator.
  * @returns The count and the list.
  */
-function TraceResults({
-  traces,
-  search,
-  loadMore,
-  navigate,
-}: TraceResultsProps) {
-  const { items, hasMore, loadingMore, moreError } = traces;
-  const canLoadMore = hasMore && moreError === null;
-  const end = useListEndTrigger({
-    hasMore: canLoadMore,
-    loading: loadingMore,
-    onLoadMore: loadMore,
-  });
-  const capped = !hasMore && items.length >= TRACE_SEARCH_LIMIT;
+function TraceResults({ items, traces, search, navigate }: TraceResultsProps) {
+  const { hasMore, loadedCount } = traces;
+  const capped = !hasMore && loadedCount >= TRACE_SEARCH_LIMIT;
   const slowestNs = items.reduce(
     (slowest, trace) => Math.max(slowest, trace.durationNs),
     0
@@ -185,14 +171,9 @@ function TraceResults({
     <>
       <p className="sw-total" data-testid="trace-total">
         <strong>
-          {formatListCount({
-            total: null,
-            totalIsLowerBound: false,
-            loadedCount: items.length,
-            hasMore: hasMore || capped,
-          })}
+          {formatListCount({ ...traces, hasMore: hasMore || capped })}
         </strong>{' '}
-        matching {items.length === 1 && !hasMore ? 'trace' : 'traces'}
+        matching {loadedCount === 1 && !hasMore ? 'trace' : 'traces'}
         {capped && (
           <>
             {' '}
@@ -217,21 +198,7 @@ function TraceResults({
           </li>
         ))}
       </ol>
-      {moreError !== null && (
-        <RequestError failure={moreError} onRetry={loadMore} />
-      )}
-      {canLoadMore && (
-        <button
-          ref={end.ref}
-          type="button"
-          className="sw-button sw-button--quiet"
-          disabled={loadingMore}
-          aria-busy={loadingMore}
-          onClick={loadMore}
-        >
-          {loadingMore ? 'Loading more…' : 'Load more'}
-        </button>
-      )}
+      <ListEnd list={traces} label="more traces" />
     </>
   );
 }

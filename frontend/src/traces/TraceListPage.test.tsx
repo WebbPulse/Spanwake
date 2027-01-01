@@ -1,5 +1,4 @@
 import {
-  act,
   fireEvent,
   render,
   screen,
@@ -17,6 +16,7 @@ import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, TraceSummary } from '../api/schemas';
 import { CatalogClientContext, type CatalogClient } from '../logs/catalog';
 import { routeHref, type ConsoleRoute } from '../navigation/route';
+import { stubListEnd } from '../test/listEnd';
 import { makeCatalogClient, makeCatalogPage } from '../test/catalogFixtures';
 import {
   accepted,
@@ -291,27 +291,7 @@ describe('TraceListPage results', () => {
   });
 
   it('reads the next page when the end of the list comes into view', async () => {
-    const reached: (() => void)[] = [];
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        /**
-         * Keeps a way to report the observed element as in view.
-         *
-         * @param callback - The observer's callback.
-         */
-        constructor(
-          callback: (entries: { isIntersecting: boolean }[]) => void
-        ) {
-          reached.push(() => {
-            callback([{ isIntersecting: true }]);
-          });
-        }
-        observe = vi.fn();
-        unobserve = vi.fn();
-        disconnect = vi.fn();
-      }
-    );
+    const reachEnd = stubListEnd();
     const client = searchClient(
       [makeTraceSummary()],
       [makeTraceSummary({ traceId: 'b'.repeat(32), durationNs: 4e6 })]
@@ -322,9 +302,7 @@ describe('TraceListPage results', () => {
       '1+ matching traces'
     );
     expect(client.readTraceSearchPage).toHaveBeenCalledTimes(1);
-    act(() => {
-      reached.at(-1)?.();
-    });
+    await reachEnd();
 
     expect(await screen.findByText('2')).toBeInTheDocument();
     expect(screen.getByTestId('trace-total')).toHaveTextContent(

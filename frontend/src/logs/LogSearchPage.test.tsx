@@ -4,11 +4,12 @@ import {
   expectNoPlaceholderWhilePending,
 } from '@webbpulse/vitest-config/pending';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, NetworkError, type QueryClient } from '../api/client';
 import { QueryClientContext } from '../api/hooks';
 import type { QueryAccepted, ResultsPage, LogEntry } from '../api/schemas';
 import { accepted, BASE_NANO, makeClient, makeLog } from '../test/fixtures';
+import { stubListEnd } from '../test/listEnd';
 import { makeCatalogClient, makeCatalogPage } from '../test/catalogFixtures';
 import { CatalogClientContext } from './catalog';
 import { DEFAULT_LOG_SEARCH } from './filters';
@@ -96,6 +97,10 @@ function searchClient(): QueryClient {
   });
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('LogSearchPage', () => {
   it('shows loading states, not empty text, while the queries run', async () => {
     const histogram = createPendingGate<QueryAccepted>();
@@ -128,7 +133,8 @@ describe('LogSearchPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('queries the URL search, shows the real total and pages in more results', async () => {
+  it('queries the URL search, shows the real total and reads on at the end of the list', async () => {
+    const reachEnd = stubListEnd();
     const client = searchClient();
     const search = {
       ...DEFAULT_LOG_SEARCH,
@@ -173,7 +179,8 @@ describe('LogSearchPage', () => {
     const list = screen.getByRole('list', { name: 'Log results' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(screen.queryByText('session started')).not.toBeInTheDocument();
+    await reachEnd();
 
     expect(
       await within(list).findByText('session started')
@@ -184,9 +191,7 @@ describe('LogSearchPage', () => {
       100,
       expect.any(AbortSignal)
     );
-    expect(
-      screen.queryByRole('button', { name: 'Load more' })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('list-end')).not.toBeInTheDocument();
     expect(screen.getByTestId('log-total')).toHaveTextContent('showing 3');
   });
 
@@ -354,7 +359,6 @@ describe('LogSearchPage', () => {
       { wrapper: withClient({ ...client, readLogPage }) }
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
 
     expect(await screen.findByText('session started')).toBeVisible();

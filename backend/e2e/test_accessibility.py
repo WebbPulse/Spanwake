@@ -14,7 +14,7 @@ import pytest
 from playwright.sync_api import expect
 
 from e2e.accessibility import blocking_violations, press, require_visible_focus, tab_to
-from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, OTHER_ORG_ID, TRACE_ID, ApiStub
+from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, OTHER_ORG_ID, PAGE_ROWS, PAGES, TRACE_ID, ApiStub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -26,6 +26,7 @@ PHONE: Final = {"width": 390, "height": 844}
 TRACE: Final = f"/o/acme?view=trace&trace={TRACE_ID}"
 TRACES: Final = "/o/acme?view=traces"
 PROJECTS: Final = "/o/acme?view=projects"
+LIST_ROWS: Final = ".sw-log__row, .sw-trace-row, .sw-project-link"
 PROJECT: Final = f"{PROJECTS}&project=prj_checkout"
 
 
@@ -116,6 +117,15 @@ def _open_phone_navigation(page: Page) -> None:
     page.get_by_role("button", name="Menu").click()
 
 
+def _scroll_to_end(page: Page) -> None:
+    """Bring the end of a list's first page into view.
+
+    Args:
+        page: The page.
+    """
+    page.locator(LIST_ROWS).last.scroll_into_view_if_needed()
+
+
 @dataclass(frozen=True)
 class Screen:
     """One state of one console route.
@@ -137,6 +147,7 @@ class Screen:
 
 EMPTY: Final = ApiStub("empty")
 FAILING: Final = ApiStub("failing")
+HELD: Final = ApiStub(pages="held")
 VISITOR: Final = ApiStub(user="visitor")
 SCREENS: Final = (
     Screen("sign-in", "/login?notice=verified", "form[aria-label='Sign in']", VISITOR),
@@ -156,19 +167,26 @@ SCREENS: Final = (
     Screen("logs-phone-filters", "/", ".sw-search__filters--open", arrange=_open_filters),
     Screen("logs-empty", "/", ".sw-scene, .sw-empty", EMPTY),
     Screen("logs-loading", "/", ".sw-loading", ApiStub("pending")),
+    Screen("logs-next-page", "/", ".sw-list-end .sw-loading", HELD, _scroll_to_end),
+    Screen("logs-next-page-error", "/", ".sw-error", ApiStub(pages="refused"), _scroll_to_end),
     Screen("logs-error", "/", ".sw-error", FAILING),
     Screen("traces", TRACES, ".sw-trace-row"),
     Screen("traces-phone-filters", TRACES, ".sw-search__filters--open", arrange=_open_trace_filters),
     Screen("traces-empty", TRACES, ".sw-scene", EMPTY),
     Screen("traces-loading", TRACES, ".sw-loading", ApiStub("pending")),
+    Screen("traces-next-page", TRACES, ".sw-list-end .sw-loading", HELD, _scroll_to_end),
     Screen("traces-error", TRACES, ".sw-error", FAILING),
     Screen("trace", TRACE, ".sw-trace__logs .sw-log__row"),
     Screen("trace-failed-span", f"{TRACE}&span={FAILED_SPAN_ID}", "[data-testid=span-detail] .sw-log__row"),
+    Screen("trace-loading", TRACE, ".sw-loading", ApiStub("pending")),
     Screen("trace-empty", TRACE, ".sw-empty", EMPTY),
     Screen("trace-error", TRACE, ".sw-error", FAILING),
     Screen("projects", PROJECTS, ".sw-project-list"),
+    Screen("projects-loading", PROJECTS, ".sw-loading", ApiStub("pending")),
+    Screen("projects-next-page", PROJECTS, ".sw-list-end .sw-loading", HELD, _scroll_to_end),
     Screen("projects-empty", PROJECTS, ".sw-projects__list .sw-empty", EMPTY),
     Screen("projects-error", PROJECTS, ".sw-error", FAILING),
+    Screen("project-loading", PROJECT, "[aria-label='Loading project']", ApiStub("pending")),
     Screen("project-new-key", PROJECT, ".sw-button--danger", arrange=_mint_and_revoke),
 )
 
@@ -412,6 +430,43 @@ def test_waterfall_and_error_detail_work_by_keyboard(page: Page, console_url: st
     tab_to(page, detail.locator(".sw-log__row").first)
     press(page, "Enter")
     expect(detail.locator(".sw-log__detail")).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    ("path", "counts"),
+    [
+        ("/", (r"showing 100$", r"showing 300$")),
+        (TRACES, (r"^100\+ matching traces", r"^300 matching traces")),
+        (PROJECTS, (r"^100\+ projects$", r"^300 projects$")),
+    ],
+    ids=["logs", "traces", "projects"],
+)
+def test_a_list_reads_on_as_it_scrolls_until_its_end(
+    page: Page, console_url: str, path: str, counts: tuple[str, str]
+) -> None:
+    """Hold a list at its first page, then scroll it through all three to its end.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+        path: The list's route.
+        counts: The count shown with one page read, and the one at the end.
+    """
+    first_page, every_page = counts
+    content = page.locator("main")
+    rows = page.locator(LIST_ROWS)
+    HELD.install(page)
+    page.goto(console_url + path)
+    expect(content.get_by_text(re.compile(first_page)).first).to_be_visible()
+    expect(rows).to_have_count(PAGE_ROWS)
+    page.unroute_all(behavior="ignoreErrors")
+    ApiStub(pages="many").install(page)
+    page.reload()
+    for pages_read in range(1, PAGES + 1):
+        rows.nth(pages_read * PAGE_ROWS - 1).scroll_into_view_if_needed()
+    expect(rows).to_have_count(PAGES * PAGE_ROWS)
+    expect(page.locator(".sw-list-end")).to_have_count(0)
+    expect(content.get_by_text(re.compile(every_page)).first).to_be_visible()
 
 
 def test_project_keys_work_by_keyboard(page: Page, console_url: str) -> None:

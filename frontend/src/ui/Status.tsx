@@ -4,7 +4,7 @@
  * @packageDocumentation
  */
 
-import { LoadError } from '@webbpulse/ui';
+import { LoadError, SkeletonRows } from '@webbpulse/ui';
 import type { Attributes } from '../api/schemas';
 
 /** Props for {@link Loading}. */
@@ -14,24 +14,13 @@ export interface LoadingProps {
 }
 
 /**
- * Shows that data is on its way.
+ * Shows that data is on its way as placeholder rows.
  *
  * @param props - The label.
  * @returns A busy status element.
  */
 export function Loading({ label }: LoadingProps) {
-  return (
-    <div
-      className="sw-loading"
-      role="status"
-      aria-busy="true"
-      aria-label={label}
-    >
-      <span className="sw-loading__bar" />
-      <span className="sw-loading__bar" />
-      <span className="sw-loading__bar" />
-    </div>
-  );
+  return <SkeletonRows className="sw-loading" label={label} />;
 }
 
 /** Props for {@link ErrorNotice}. */

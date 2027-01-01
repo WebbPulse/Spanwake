@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 
+import type { ListPage } from '../api/lists';
 import {
   array,
   nullable,
@@ -73,12 +74,7 @@ export interface MintedKey extends IngestKey {
  *
  * @template T - The item type.
  */
-export interface CursorPage<T> {
-  /** The page's items. */
-  readonly items: readonly T[];
-  /** The cursor for the next page, or null at the end. */
-  readonly nextCursor: string | null;
-}
+export type CursorPage<T> = ListPage<T>;
 
 /** Decodes a project. */
 export const projectDecoder: Decoder<Project> = object((field) => ({

@@ -246,6 +246,37 @@ describe('TracePage', () => {
     expect(screen.getByRole('button', { name: /INSERT orders/ })).toHaveFocus();
   });
 
+  it('says when the search for its logs reached the API’s limit', async () => {
+    const client = traceClient();
+    render(
+      <TracePage
+        traceId={TRACE}
+        spanId={null}
+        aroundMs={null}
+        from={null}
+        navigate={vi.fn()}
+      />,
+      {
+        wrapper: withClient({
+          ...client,
+          readLogPage: vi.fn(() =>
+            Promise.resolve({
+              items: Array.from({ length: 1000 }, () =>
+                makeLog({ traceId: 'c'.repeat(32) })
+              ),
+              nextPageToken: null,
+            })
+          ),
+        }),
+      }
+    );
+
+    expect(await screen.findByText(/Only the newest 1,000 logs/)).toBeVisible();
+    expect(
+      screen.queryByText('No logs carry this trace id.')
+    ).not.toBeInTheDocument();
+  });
+
   it('says so when the trace has no spans in the window', async () => {
     const client = makeClient({
       startTrace: vi.fn(() => Promise.resolve(accepted('t1'))),

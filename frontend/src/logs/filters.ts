@@ -52,7 +52,7 @@ const BUCKET_WIDTHS: readonly BucketWidth[] = [
 /** The most bars a custom range is drawn with. */
 const MAX_CUSTOM_BARS = 120;
 
-/** The rows a log search returns across every page. */
+/** The most rows one log query returns across every page. */
 export const SEARCH_LIMIT = 1000;
 
 /** The most values the API accepts in one filter list. */
