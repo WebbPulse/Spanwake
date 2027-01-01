@@ -172,6 +172,12 @@ resource "aws_iam_role_policy" "github_actions_compaction_deploy" {
         ]
         Resource = [local.compaction_function_arn, "${local.compaction_function_arn}:*"]
       },
+      {
+        Sid      = "ReadArtifacts"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = ["${local.lambda_artifact_bucket_arn}/lambda/spanwake-compaction/*"]
+      },
     ]
   })
 }
