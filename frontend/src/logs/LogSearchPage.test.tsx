@@ -214,6 +214,7 @@ describe('LogSearchPage', () => {
       traceId: TRACE,
       spanId: 'b'.repeat(16),
       aroundMs: BASE_NANO / 1e6,
+      from: null,
     });
   });
 

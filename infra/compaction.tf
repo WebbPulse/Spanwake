@@ -172,11 +172,17 @@ resource "aws_iam_role_policy" "github_actions_compaction_deploy" {
         ]
         Resource = [local.compaction_function_arn, "${local.compaction_function_arn}:*"]
       },
+      {
+        Sid      = "ReadArtifacts"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = ["${local.lambda_artifact_bucket_arn}/lambda/spanwake-compaction/*"]
+      },
     ]
   })
 }
 
 output "compaction_function_name" {
-  description = "The compaction function, which the backend deploy publishes the API zip to and moves its live alias."
+  description = "The compaction function, which the backend deploy publishes the spanwake-compaction zip to and moves its live alias."
   value       = module.compaction.function_name
 }

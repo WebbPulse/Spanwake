@@ -1,9 +1,14 @@
-"""The DynamoDB query registry and Athena page cursors, on the single main table.
+"""The DynamoDB query registry, Athena page cursors and scan meter, on the single main table.
 
 A started query is `QUERY#<query_id>` / `QUERY`, holding its owner, so any Lambda instance can
 answer for a query another one started. A results page's successor is
 `QUERY_CURSOR#<execution_id>` / `<token>`, holding the engine's own token, which never reaches
 the client. Both expire with the query's stored results.
+
+Everything the meter keeps for an org is in its own partition, `QUERY_SCAN#<org_id>`: one
+`PENDING#<query_id>` item per started query whose scan is not counted yet, one `QUERY#<query_id>`
+marker per counted query, and one `TOTAL#<YYYY-MM>` item per UTC month holding `bytes_scanned` and
+`queries`. Totals never expire.
 """
 
 from __future__ import annotations
@@ -13,12 +18,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
+from boto3.dynamodb.conditions import Attr, Key
 from pydantic import TypeAdapter
-from webbpulse.dynamodb import ttl_at
+from webbpulse.dynamodb import TransactionCanceled, retry_transaction, ttl_at
 
 from app.db import TTL_ATTRIBUTE
 from app.domains.query.compiler import QueryShape
-from app.domains.query.ports import QueryRecord
+from app.domains.query.ports import OutstandingScan, QueryRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -28,8 +34,23 @@ if TYPE_CHECKING:
 KEPT_FOR: Final = timedelta(days=1)
 """How long a query can be polled and paged: as long as the workgroup's results are kept."""
 
+SCAN_MARKER_KEPT_FOR: Final = timedelta(days=60)
+"""How long a counted query is remembered: past the 45 days Athena can still report on it."""
+
+PENDING_KEPT_FOR: Final = timedelta(days=45)
+"""How long an uncounted query is expected: as long as Athena can report on it."""
+
+OUTSTANDING_AFTER: Final = timedelta(minutes=1)
+"""How long a query is left to its own client before its scan is listed as outstanding."""
+
+OUTSTANDING_BATCH: Final = 10
+"""The most uncounted queries read at once."""
+
 _SHAPE: Final[TypeAdapter[QueryShape]] = TypeAdapter(QueryShape)
 """Reads a stored query shape."""
+
+_PENDING_PREFIX: Final = "PENDING#"
+"""The sort key prefix of an org's uncounted queries."""
 
 
 def _utcnow() -> datetime:
@@ -137,3 +158,169 @@ class DynamoPageCursors:
         key = {"PK": f"QUERY_CURSOR#{execution_id}", "SK": token}
         item = await asyncio.to_thread(self._repo.get, key, consistent=True)
         return None if item is None else str(item["engine_token"])
+
+
+class DynamoScanMeter:
+    """Adds each query's scanned bytes to its org's monthly total once, in DynamoDB."""
+
+    def __init__(self, repo: Repository, *, clock: Callable[[], datetime] = _utcnow) -> None:
+        """Bind the table.
+
+        Args:
+            repo: The repository over the main table.
+            clock: The current UTC time; tests pass their own.
+        """
+        self._repo = repo
+        self._clock = clock
+
+    async def expect(self, record: QueryRecord) -> None:
+        """Note a started query in its org's partition until its scan is counted.
+
+        Args:
+            record: The query and its owner.
+        """
+        now = self._clock()
+        item = {
+            **_scan_pending_key(record.tenant_id, record.query_id),
+            "execution_id": record.execution_id,
+            "shape": record.shape,
+            "started_at": now.isoformat(),
+            TTL_ATTRIBUTE: ttl_at(now + PENDING_KEPT_FOR),
+        }
+        await asyncio.to_thread(self._repo.put, item)
+
+    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+        """List a batch of an org's uncounted queries, reading only that org's partition.
+
+        Args:
+            tenant_id: The org.
+
+        Returns:
+            The queries of the batch that started at least `OUTSTANDING_AFTER` ago.
+        """
+        condition = Key("PK").eq(_scan_partition(tenant_id)) & Key("SK").begins_with(_PENDING_PREFIX)
+        page = await asyncio.to_thread(self._repo.query, condition, limit=OUTSTANDING_BATCH)
+        latest = self._clock() - OUTSTANDING_AFTER
+        scans = (
+            OutstandingScan(
+                query_id=str(item["SK"]).removeprefix(_PENDING_PREFIX),
+                execution_id=str(item["execution_id"]),
+                shape=_SHAPE.validate_python(item["shape"]),
+                started_at=datetime.fromisoformat(str(item["started_at"])),
+            )
+            for item in page.items
+        )
+        return tuple(scan for scan in scans if scan.started_at <= latest)
+
+    async def forget(self, *, tenant_id: str, query_id: str) -> None:
+        """Drop an uncounted query the engine can no longer report on.
+
+        Args:
+            tenant_id: The owning org.
+            query_id: The public query id.
+        """
+        await asyncio.to_thread(self._repo.delete, _scan_pending_key(tenant_id, query_id))
+
+    async def record(
+        self,
+        *,
+        tenant_id: str,
+        query_id: str,
+        shape: QueryShape,
+        bytes_scanned: int,
+        started_at: datetime | None = None,
+    ) -> None:
+        """Count a finished query's scan, unless it is already counted.
+
+        The marker and the total are written, and the pending item removed, in one transaction, so
+        a query is never marked without being counted or counted twice, whichever instances read
+        its status or settle it. The marker
+        is read first only to spare repeated reads a transaction; its condition is what decides.
+
+        Args:
+            tenant_id: The owning tenant.
+            query_id: The public query id, one per engine execution.
+            shape: The query shape.
+            bytes_scanned: The bytes scanned.
+            started_at: When the query started, to count a late scan in the month it ran; the
+                current month when None.
+
+        Raises:
+            TransactionCanceled: When contention outlasts the retries; nothing is counted, and
+                the next read of the query's status tries again.
+        """
+        marker = {"PK": _scan_partition(tenant_id), "SK": f"QUERY#{query_id}"}
+        if await asyncio.to_thread(self._repo.get, marker) is not None:
+            return
+        now = self._clock()
+        item = {
+            **marker,
+            "shape": shape,
+            "bytes_scanned": bytes_scanned,
+            TTL_ATTRIBUTE: ttl_at(now + SCAN_MARKER_KEPT_FOR),
+        }
+        actions = [
+            self._repo.put_action(item, condition=Attr("PK").not_exists()),
+            self._repo.update_action(
+                _scan_total_key(tenant_id, started_at or now),
+                update_expression="ADD bytes_scanned :bytes, queries :one",
+                expression_values={":bytes": bytes_scanned, ":one": 1},
+            ),
+            self._repo.delete_action(_scan_pending_key(tenant_id, query_id)),
+        ]
+        try:
+            await asyncio.to_thread(retry_transaction, lambda: self._repo.transact_write(actions))
+        except TransactionCanceled as error:
+            if not error.conditional_check_failed:
+                raise
+
+    async def total(self, tenant_id: str, month: datetime) -> int:
+        """Read one tenant's scanned bytes for a month.
+
+        Args:
+            tenant_id: The tenant.
+            month: Any UTC moment in the month.
+
+        Returns:
+            The bytes scanned by the queries counted in that month.
+        """
+        item = await asyncio.to_thread(self._repo.get, _scan_total_key(tenant_id, month), consistent=True)
+        return 0 if item is None else int(item["bytes_scanned"])
+
+
+def _scan_partition(tenant_id: str) -> str:
+    """Build the partition key an org's scans are kept under.
+
+    Args:
+        tenant_id: The org.
+
+    Returns:
+        The partition key.
+    """
+    return f"QUERY_SCAN#{tenant_id}"
+
+
+def _scan_pending_key(tenant_id: str, query_id: str) -> dict[str, str]:
+    """Build the key an org's uncounted query is kept under.
+
+    Args:
+        tenant_id: The org.
+        query_id: The public query id.
+
+    Returns:
+        The primary key.
+    """
+    return {"PK": _scan_partition(tenant_id), "SK": f"{_PENDING_PREFIX}{query_id}"}
+
+
+def _scan_total_key(tenant_id: str, month: datetime) -> dict[str, str]:
+    """Build the key of an org's total for a month.
+
+    Args:
+        tenant_id: The org.
+        month: Any UTC moment in the month.
+
+    Returns:
+        The primary key.
+    """
+    return {"PK": _scan_partition(tenant_id), "SK": f"TOTAL#{month:%Y-%m}"}

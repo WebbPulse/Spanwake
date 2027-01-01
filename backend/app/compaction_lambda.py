@@ -1,4 +1,4 @@
-"""The compaction function's entrypoint, the zip's `app.compaction_lambda.handler`.
+"""The compaction function's entrypoint, the `spanwake-compaction` zip's `app.compaction_lambda.handler`.
 
 EventBridge Scheduler invokes it every hour with a JSON input, and it rewrites the closed
 partitions of the telemetry bucket named by `TELEMETRY_BUCKET_NAME`. No tenant deletion

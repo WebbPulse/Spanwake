@@ -16,6 +16,7 @@ from app.domains.projects.dependencies import (
     get_api_key_store,
     get_org_closure,
     get_org_context,
+    get_org_deletion,
     get_org_directory,
     get_org_names,
     get_project_store,
@@ -42,6 +43,7 @@ INGEST_HOST: Final = "ingest.staging.spanwake.dev"
 _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_api_key_store,
     get_org_closure,
+    get_org_deletion,
     get_org_directory,
     get_org_names,
     get_project_store,

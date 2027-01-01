@@ -19,11 +19,12 @@ from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, TRACE_ID, ApiStub
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from playwright.sync_api import Page
+    from playwright.sync_api import Page, Request
     from webbpulse.e2e import E2EEnvironment
 
 PHONE: Final = {"width": 390, "height": 844}
 TRACE: Final = f"/?view=trace&trace={TRACE_ID}"
+TRACES: Final = "/?view=traces"
 PROJECTS: Final = f"/?view=projects&org={ORG_ID}"
 PROJECT: Final = f"{PROJECTS}&project=prj_checkout"
 
@@ -55,6 +56,21 @@ def _open_filters(page: Page) -> None:
     page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
     page.get_by_role("button", name="Filters").click()
     page.get_by_text("ERROR", exact=True).first.click()
+
+
+def _open_trace_filters(page: Page) -> None:
+    """Show the phone layout's trace filters, with a duration range the form refuses.
+
+    Args:
+        page: The page.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    page.get_by_role("button", name="Filters").click()
+    page.get_by_text("Errors only", exact=True).click()
+    page.get_by_label("Min duration (ms)").fill("20")
+    page.get_by_label("Max duration (ms)").fill("10")
+    page.get_by_role("button", name="Search", exact=True).click()
+    page.get_by_role("alert").wait_for()
 
 
 def _sign_in_unverified(page: Page) -> None:
@@ -129,6 +145,11 @@ SCREENS: Final = (
     Screen("logs-empty", "/", ".sw-scene, .sw-empty", EMPTY),
     Screen("logs-loading", "/", ".sw-loading", ApiStub("pending")),
     Screen("logs-error", "/", ".sw-error", FAILING),
+    Screen("traces", TRACES, ".sw-trace-row"),
+    Screen("traces-phone-filters", TRACES, ".sw-search__filters--open", arrange=_open_trace_filters),
+    Screen("traces-empty", TRACES, ".sw-scene", EMPTY),
+    Screen("traces-loading", TRACES, ".sw-loading", ApiStub("pending")),
+    Screen("traces-error", TRACES, ".sw-error", FAILING),
     Screen("trace", TRACE, ".sw-trace__logs .sw-log__row"),
     Screen("trace-failed-span", f"{TRACE}&span={FAILED_SPAN_ID}", "[data-testid=span-detail] .sw-log__row"),
     Screen("trace-empty", TRACE, ".sw-empty", EMPTY),
@@ -225,6 +246,53 @@ def test_log_search_works_by_keyboard(page: Page, console_url: str) -> None:
     tab_to(page, page.get_by_role("link", name="Open trace"))
     page.keyboard.press("Enter")
     page.get_by_test_id("page-trace").wait_for()
+
+
+def _searches_failed_checkouts(request: Request) -> bool:
+    """Tell whether a request searches for checkout's failed traces.
+
+    Args:
+        request: A request the page made.
+
+    Returns:
+        Whether it is a trace search with both filters set.
+    """
+    sent = request.post_data or ""
+    return request.url.endswith("/query/trace-search") and '"services":["checkout"]' in sent and '"error":true' in sent
+
+
+def test_trace_list_opens_a_waterfall_and_returns_by_keyboard(page: Page, console_url: str) -> None:
+    """Filter the trace list, open a trace, select a span and go back to the same list with no mouse.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    ApiStub().install(page)
+    page.goto(f"{console_url}{TRACES}&service=checkout")
+    rows = page.locator(".sw-trace-row")
+    rows.first.wait_for()
+    tab_to(page, page.get_by_role("checkbox", name="Errors only"))
+    press(page, "Space")
+    tab_to(page, page.get_by_role("button", name="Search", exact=True))
+    with page.expect_request(_searches_failed_checkouts):
+        page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile("errors=1"))
+    filtered = page.url
+    tab_to(page, rows.first)
+    press(page, "ArrowDown")
+    expect(rows.nth(1)).to_be_focused()
+    page.keyboard.press("Enter")
+    page.get_by_test_id("page-trace").wait_for()
+    expect(page).to_have_url(re.compile(f"trace={TRACE_ID}"))
+    spans = page.locator(".sw-span")
+    tab_to(page, spans.first)
+    page.keyboard.press("Enter")
+    page.get_by_test_id("span-detail").wait_for()
+    page.get_by_role("link", name="← Traces").focus()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(filtered)
+    expect(rows).to_have_count(2)
 
 
 def test_waterfall_and_error_detail_work_by_keyboard(page: Page, console_url: str) -> None:

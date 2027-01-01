@@ -97,6 +97,20 @@ def test_a_resent_log_batch_is_accepted_again_and_metered_once(tenant: Tenant) -
     expect(f"The resent batch raised usage from {counted} to {after} bytes.", holds=after == counted)
 
 
+def test_the_bytes_split_by_signal_add_up_to_the_metered_total(tenant: Tenant) -> None:
+    """Every byte a new org is charged for is explained by a signal."""
+    before = tenant.ingested_bytes()
+    expect_accepted(tenant.send_logs(logs_body(["a record to split by signal"], at=datetime.now(UTC))))
+    usage_above(tenant, before)
+    total, split = tenant.split_bytes()
+    for _ in range(READS):
+        if split == total:
+            break
+        time.sleep(READ_SECONDS)
+        total, split = tenant.split_bytes()
+    expect(f"{total} bytes were metered and {split} split by signal.", holds=split == total > before)
+
+
 def test_spaced_batches_give_compaction_a_partition_to_rewrite(tenant: Tenant, announce: Callable[[str], None]) -> None:
     """Enough separate files land in one org, signal and hour for the next compaction run."""
     before = tenant.ingested_bytes()

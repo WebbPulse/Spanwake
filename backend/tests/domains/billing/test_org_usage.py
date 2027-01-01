@@ -10,9 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 from webbpulse.billing.metering import DynamoUsageCounter, UsageBatch
 
-from app.db import usage_repository
+from app.db import repository, usage_repository
 from app.domains.billing.meters import INGEST_METER, SPANWAKE_METERS
 from app.domains.billing.org_usage import get_now, get_usage_source
+from app.domains.billing.signal_usage import DynamoSignalUsage, SignalCount, UsageSignal
 from app.domains.billing.usage import IngestUsageSource
 from app.domains.projects.dependencies import (
     ORG_DIRECTORY_TABLE_SPEC,
@@ -157,7 +158,67 @@ def test_usage_matches_the_metered_bytes_day_by_day(usage_client: TestClient, co
     assert [day["ingested_bytes"] for day in current["days"]] == [10, 0, 0, 0, 0, 0, 0, 0, 1_100]
     assert current["days"][-1]["date"] == "2026-12-09"
     assert len(previous["days"]) == 30
-    assert previous["days"][-1] == {"date": "2026-11-30", "ingested_bytes": 1}
+    assert (previous["days"][-1]["date"], previous["days"][-1]["ingested_bytes"]) == ("2026-11-30", 1)
+
+
+def _split(org_id: OrgId, counts: dict[UsageSignal, SignalCount], *, at: datetime) -> None:
+    """Count one stored batch by signal.
+
+    Args:
+        org_id: The org.
+        counts: The batch's count by signal.
+        at: When it was counted.
+    """
+    asyncio.run(DynamoSignalUsage(repository(get_settings())).record(org_id, counts, at=at))
+
+
+def test_each_day_and_month_splits_the_orgs_own_bytes_and_events(
+    usage_client: TestClient, counter: DynamoUsageCounter
+) -> None:
+    """Batches add up by signal within their day and month, and another org's never appear."""
+    org_id, other = _org(OWNER, "acme"), _org(OTHER_OWNER, "globex")
+    first = datetime(2026, 12, 1, tzinfo=UTC)
+    _count(counter, org_id, 10, at=first)
+    _split(org_id, {"spans": SignalCount(ingested_bytes=10, events=1)}, at=first)
+    _count(counter, org_id, 100, at=NOW)
+    _split(org_id, {"logs": SignalCount(ingested_bytes=30, events=2)}, at=NOW)
+    _split(
+        org_id,
+        {"logs": SignalCount(ingested_bytes=20, events=1), "errors": SignalCount(ingested_bytes=50, events=4)},
+        at=NOW,
+    )
+    _split(other, {"logs": SignalCount(ingested_bytes=9_000, events=900)}, at=NOW)
+
+    body = usage_client.get(f"/v1/orgs/{org_id}/usage", headers=signed_in(OWNER)).json()
+
+    nothing = {"ingested_bytes": 0, "events": 0}
+    logs, errors = {"ingested_bytes": 50, "events": 3}, {"ingested_bytes": 50, "events": 4}
+    spans = {"ingested_bytes": 10, "events": 1}
+    current = body["current"]
+    assert current["days"][0]["signals"] == {"logs": nothing, "spans": spans, "errors": nothing}
+    assert current["days"][1]["signals"] == {"logs": nothing, "spans": nothing, "errors": nothing}
+    assert current["days"][-1]["signals"] == {"logs": logs, "spans": nothing, "errors": errors}
+    assert current["signals"] == {"logs": logs, "spans": spans, "errors": errors}
+
+
+def test_bytes_ingested_before_the_split_was_counted_have_no_split(
+    usage_client: TestClient, counter: DynamoUsageCounter
+) -> None:
+    """A day and a month with billed bytes and no counts by signal report null, not zero."""
+    org_id = _org(OWNER, "acme")
+    yesterday = NOW - timedelta(days=1)
+    _count(counter, org_id, 5, at=datetime(2026, 11, 30, 23, tzinfo=UTC))
+    _count(counter, org_id, 70, at=yesterday)
+    _count(counter, org_id, 30, at=NOW)
+    _split(org_id, {"logs": SignalCount(ingested_bytes=30, events=1)}, at=NOW)
+
+    body = usage_client.get(f"/v1/orgs/{org_id}/usage", headers=signed_in(OWNER)).json()
+
+    current, previous = body["current"], body["previous"]
+    assert (previous["signals"], previous["days"][-1]["signals"]) == (None, None)
+    assert current["days"][-2]["signals"] is None
+    assert current["days"][-1]["signals"]["logs"] == {"ingested_bytes": 30, "events": 1}
+    assert (current["ingested_bytes"], current["signals"]["logs"]["ingested_bytes"]) == (100, 30)
 
 
 def test_an_org_that_ingested_nothing_reads_zero_under_the_plans_limits(usage_client: TestClient) -> None:
@@ -219,6 +280,10 @@ def test_a_caller_outside_the_org_cannot_read_its_usage(usage_client: TestClient
     assert not any("ingested_bytes" in response.text for response in responses)
 
 
-def test_an_unverified_request_is_refused(usage_client: TestClient) -> None:
-    """Without verified claims there is no caller."""
-    assert usage_client.get(f"/v1/orgs/{_org(OWNER, 'acme')}/usage").status_code == 401
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer forged"}], ids=["no-credential", "forged-bearer"])
+def test_an_unverified_request_is_refused(usage_client: TestClient, headers: dict[str, str]) -> None:
+    """Without verified claims there is no caller, whatever bearer token is presented."""
+    response = usage_client.get(f"/v1/orgs/{_org(OWNER, 'acme')}/usage", headers=headers)
+
+    assert response.status_code == 401
+    assert "ingested_bytes" not in response.text

@@ -67,6 +67,13 @@ PROTECTED_REQUESTS: Final = (
     ("GET", f"{ORG}/saved-searches/some-search"),
     ("PATCH", f"{ORG}/saved-searches/some-search"),
     ("DELETE", f"{ORG}/saved-searches/some-search"),
+    ("GET", f"{ORG}/alert-rules"),
+    ("POST", f"{ORG}/alert-rules"),
+    ("GET", f"{ORG}/alert-rules/some-rule"),
+    ("PATCH", f"{ORG}/alert-rules/some-rule"),
+    ("DELETE", f"{ORG}/alert-rules/some-rule"),
+    ("PUT", f"{ORG}/alert-rules/some-rule/mute"),
+    ("GET", f"{ORG}/alert-rules/some-rule/firings"),
 )
 """One request per route the identity authorizer guards, retired paths included, except the public price list."""
 

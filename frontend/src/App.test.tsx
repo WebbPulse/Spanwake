@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { OrgProvider } from '@webbpulse/tenancy/react';
@@ -9,7 +15,12 @@ import type { CatalogClient } from './logs/catalog';
 import { createOrgListClient, PROFILE_PATH } from './orgs/client';
 import { makeCatalogClient, makeCatalogPage } from './test/catalogFixtures';
 import { FakeApi, ORG_A } from './test/FakeApi';
-import { accepted, makeClient, makeSpan } from './test/fixtures';
+import {
+  accepted,
+  makeClient,
+  makeSpan,
+  makeTraceSummary,
+} from './test/fixtures';
 import { makeProjectsClient } from './test/projectFixtures';
 
 const TRACE = 'a'.repeat(32);
@@ -23,6 +34,13 @@ function pendingClient() {
   return makeClient({
     startHistogram: vi.fn(() => new Promise<never>(() => undefined)),
     startLogSearch: vi.fn(() => new Promise<never>(() => undefined)),
+    startTraceSearch: vi.fn(() => Promise.resolve(accepted('s1'))),
+    readTraceSearchPage: vi.fn(() =>
+      Promise.resolve({
+        items: [makeTraceSummary({ traceId: TRACE })],
+        nextPageToken: null,
+      })
+    ),
     startTrace: vi.fn(() => Promise.resolve(accepted('t1'))),
     readTracePage: vi.fn(() =>
       Promise.resolve({
@@ -102,6 +120,29 @@ describe('App', () => {
     expect(await screen.findByTestId('trace-summary')).toHaveTextContent(
       '1 span'
     );
+  });
+
+  it('opens the trace list from the navigation', async () => {
+    renderApp();
+    fireEvent.click(await screen.findByRole('link', { name: 'Traces' }));
+
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(window.location.search).toContain('view=traces');
+  });
+
+  it('keeps the trace list’s filters on the way to a span and back', async () => {
+    const list = '?view=traces&service=checkout&errors=1&sort=slowest';
+    window.history.replaceState(null, '', `/${list}`);
+
+    renderApp();
+    fireEvent.click(await screen.findByRole('button', { name: /GET \/cart/ }));
+    const spans = await screen.findByRole('list', { name: 'Spans' });
+    fireEvent.click(within(spans).getByRole('button'));
+    await screen.findByTestId('span-detail');
+    fireEvent.click(screen.getByRole('link', { name: '← Traces' }));
+
+    expect(await screen.findByTestId('page-traces')).toBeInTheDocument();
+    expect(window.location.search).toBe(list);
   });
 
   it('opens the projects screen the URL names', async () => {

@@ -54,6 +54,13 @@ locals {
     "GET /v1/orgs/{org_id}/saved-searches/{search_id}"                      = { integration = "api" }
     "PATCH /v1/orgs/{org_id}/saved-searches/{search_id}"                    = { integration = "api" }
     "DELETE /v1/orgs/{org_id}/saved-searches/{search_id}"                   = { integration = "api" }
+    "GET /v1/orgs/{org_id}/alert-rules"                                     = { integration = "api" }
+    "POST /v1/orgs/{org_id}/alert-rules"                                    = { integration = "api" }
+    "GET /v1/orgs/{org_id}/alert-rules/{rule_id}"                           = { integration = "api" }
+    "PATCH /v1/orgs/{org_id}/alert-rules/{rule_id}"                         = { integration = "api" }
+    "DELETE /v1/orgs/{org_id}/alert-rules/{rule_id}"                        = { integration = "api" }
+    "PUT /v1/orgs/{org_id}/alert-rules/{rule_id}/mute"                      = { integration = "api" }
+    "GET /v1/orgs/{org_id}/alert-rules/{rule_id}/firings"                   = { integration = "api" }
 
     "POST /v1/logs"      = local.ingest_route
     "POST /v1/traces"    = local.ingest_route
@@ -128,6 +135,7 @@ module "api" {
       "X-Request-ID",
       "X-Retry-Attempt",
     ]
+    expose_headers    = ["Retry-After", "X-Request-ID"]
     allow_credentials = true
     max_age           = 86400
   }

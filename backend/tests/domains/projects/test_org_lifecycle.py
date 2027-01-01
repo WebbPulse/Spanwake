@@ -37,6 +37,22 @@ ADMIN: Final = "user-admin"
 STRANGER: Final = "user-stranger"
 """A signed-in user in no org."""
 
+REFUSED_CHARACTERS: Final = tuple(
+    chr(code)
+    for code in (
+        *range(0x20),
+        *range(0x7F, 0xA0),
+        0x061C,
+        0x200E,
+        0x200F,
+        0x2028,
+        0x2029,
+        *range(0x202A, 0x202F),
+        *range(0x2066, 0x206A),
+    )
+)
+"""Every control character, bidi control and line or paragraph separator an org name refuses."""
+
 MISSING_ORG: Final = "01JF00000000000000000000ZZ"
 """A well-formed org id the directory does not hold."""
 
@@ -382,9 +398,9 @@ def test_a_malformed_rename_is_refused(client: TestClient, body: dict[str, str])
     assert client.patch(f"/v1/orgs/{org_id}", json=body, headers=signed_in(ALICE)).status_code == 422
 
 
-@pytest.mark.parametrize("character", ["\x00", "\n", "\x1b", "\x7f", "\x85", "\x9f"])
-def test_a_name_with_a_control_character_is_refused(client: TestClient, character: str) -> None:
-    """Neither creating nor renaming an org accepts a control character inside its name."""
+@pytest.mark.parametrize("character", REFUSED_CHARACTERS, ids=lambda character: f"U+{ord(character):04X}")
+def test_a_name_with_a_refused_character_is_refused(client: TestClient, character: str) -> None:
+    """Neither creating nor renaming an org accepts a control, bidi control or separator inside its name."""
     org_id = _create_org(client, ALICE, "acme")
     name = f"Ac{character}me"
 
@@ -392,15 +408,25 @@ def test_a_name_with_a_control_character_is_refused(client: TestClient, characte
     renamed = client.patch(f"/v1/orgs/{org_id}", json={"name": name}, headers=signed_in(ALICE))
 
     assert (created.status_code, renamed.status_code) == (422, 422)
+    for response in (created, renamed):
+        body = response.json()
+        assert body["error_code"] == "VALIDATION_ERROR"
+        assert [detail["field"] for detail in body["details"]] == ["name"]
 
 
-def test_a_name_in_any_script_is_accepted(client: TestClient) -> None:
-    """Accents, other scripts and joined emoji are not control characters."""
+@pytest.mark.parametrize(
+    "name",
+    ["Café 東京", "شركة النور", "חברת אור", "Acme شركة 42", "Acme 🚀", "Acme \U0001f469\u200d\U0001f4bb"],
+    ids=["accents-and-cjk", "arabic", "hebrew", "mixed-direction", "emoji", "joined-emoji"],
+)
+def test_a_name_in_any_script_is_accepted(client: TestClient, name: str) -> None:
+    """Creating and renaming an org accept accents, right-to-left scripts and joined emoji unchanged."""
     org_id = _create_org(client, ALICE, "acme")
-    name = "Café 東京 👩‍💻"
 
+    created = client.post("/v1/orgs", json={"name": name, "slug": "other"}, headers=signed_in(ALICE))
     renamed = client.patch(f"/v1/orgs/{org_id}", json={"name": name}, headers=signed_in(ALICE))
 
+    assert (created.status_code, created.json()["name"]) == (201, name)
     assert (renamed.status_code, renamed.json()["name"]) == (200, name)
 
 

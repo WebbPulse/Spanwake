@@ -121,7 +121,7 @@ function toSeverity(value: string): Severity | undefined {
  * @param value - The candidate, or null.
  * @returns The preset, or the default when it is not one.
  */
-function toRange(value: string | null): RangePreset {
+export function toRange(value: string | null): RangePreset {
   return (
     RANGE_PRESETS.find((preset) => preset === value) ?? DEFAULT_LOG_SEARCH.range
   );
@@ -133,7 +133,7 @@ function toRange(value: string | null): RangePreset {
  * @param value - The candidate, or null.
  * @returns The normalised instant, or null.
  */
-function toInstant(value: string | null): string | null {
+export function toInstant(value: string | null): string | null {
   if (value === null || value === '') {
     return null;
   }
@@ -211,15 +211,18 @@ export function writeLogSearch(
   }
 }
 
+/** The part of a search that says when to look. */
+export type SearchWindow = Pick<LogSearchState, 'range' | 'since' | 'until'>;
+
 /**
  * Resolves a search's time range against a clock.
  *
- * @param state - The search.
+ * @param state - The search's window.
  * @param now - The current time, used when the search has no `until`.
  * @returns The absolute range.
  */
 export function resolveTimeRange(
-  state: LogSearchState,
+  state: SearchWindow,
   now: Date
 ): TimeRangeBody {
   const end = state.until === null ? now.getTime() : Date.parse(state.until);
@@ -303,12 +306,16 @@ export function histogramBucket(
   );
 }
 
-/** A broader search to offer when one matches nothing. */
-export interface SearchSuggestion {
+/**
+ * A broader search to offer when one matches nothing.
+ *
+ * @template T - The search state.
+ */
+export interface SearchSuggestion<T> {
   /** What the button says. */
   readonly label: string;
   /** The broader search. */
-  readonly search: LogSearchState;
+  readonly search: T;
 }
 
 /**
@@ -318,7 +325,9 @@ export interface SearchSuggestion {
  * @param state - The search that matched nothing.
  * @returns The broader search, or null when it is already the widest.
  */
-export function widenSearch(state: LogSearchState): SearchSuggestion | null {
+export function widenSearch(
+  state: LogSearchState
+): SearchSuggestion<LogSearchState> | null {
   const filtered =
     state.text !== '' ||
     state.severities.length > 0 ||

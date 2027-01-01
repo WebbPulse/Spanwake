@@ -209,11 +209,24 @@ class Tenant:
         Raises:
             TenantError: When the usage route does not answer 200.
         """
+        return self.split_bytes()[0]
+
+    def split_bytes(self) -> tuple[int, int]:
+        """Read what the org has ingested this month, and how much of it is split by signal.
+
+        Returns:
+            The metered bytes and the sum of every signal's bytes, zero when there is no split.
+
+        Raises:
+            TenantError: When the usage route does not answer 200.
+        """
         path = f"/v1/orgs/{self.org_id}/usage"
         with guarded(f"GET {path}"):
             response = self.api.get(path)
             _require(response, f"GET {path}", HTTPStatus.OK)
-            return int(response.json()["current"]["ingested_bytes"])
+            month = response.json()["current"]
+            signals = (month.get("signals") or {}).values()
+            return int(month["ingested_bytes"]), sum(int(signal["ingested_bytes"]) for signal in signals)
 
 
 @contextmanager

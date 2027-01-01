@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.domains.error_groups.grouping import aggregate, hour_bucket, log_occurrences
+from app.domains.error_groups.models import GroupFilters
 from tests.domains.error_groups.conftest import (
     NANOS,
     ORG_ID,
@@ -134,11 +135,17 @@ def test_listing_filters_by_state_and_project(group_store: DynamoErrorGroupStore
     _ingest(group_store, _key_error())
     group_id = _only_group(group_store).group_id
     asyncio.run(group_store.set_state(ORG_ID, group_id, "resolved"))
-    assert [group.group_id for group in asyncio.run(group_store.list(ORG_ID, state="resolved", limit=50)).items] == [
-        group_id
-    ]
-    assert asyncio.run(group_store.list(ORG_ID, state="unresolved", limit=50)).items == []
-    assert asyncio.run(group_store.list(ORG_ID, project_id="01JF0000000000000000000P99", limit=50)).items == []
+    assert [
+        group.group_id
+        for group in asyncio.run(group_store.list(ORG_ID, filters=GroupFilters(state="resolved"), limit=50)).items
+    ] == [group_id]
+    assert asyncio.run(group_store.list(ORG_ID, filters=GroupFilters(state="unresolved"), limit=50)).items == []
+    assert (
+        asyncio.run(
+            group_store.list(ORG_ID, filters=GroupFilters(project_id="01JF0000000000000000000P99"), limit=50)
+        ).items
+        == []
+    )
 
 
 def test_set_state_on_an_unknown_group_creates_nothing(group_store: DynamoErrorGroupStore) -> None:

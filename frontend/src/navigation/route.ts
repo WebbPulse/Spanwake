@@ -11,6 +11,11 @@ import {
   writeLogSearch,
   type LogSearchState,
 } from '../logs/filters';
+import {
+  parseTraceSearch,
+  writeTraceSearch,
+  type TraceSearchState,
+} from '../traces/filters';
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
@@ -31,11 +36,14 @@ function idParam(params: URLSearchParams, name: string): string | null {
 /** One place in the console. */
 export type ConsoleRoute =
   | { readonly view: 'logs'; readonly search: LogSearchState }
+  | { readonly view: 'traces'; readonly search: TraceSearchState }
   | {
       readonly view: 'trace';
       readonly traceId: string;
       readonly spanId: string | null;
       readonly aroundMs: number | null;
+      /** The trace search the trace was opened from, or null. */
+      readonly from: TraceSearchState | null;
     }
   | {
       readonly view: 'projects';
@@ -59,10 +67,14 @@ export function parseRoute(search: string): ConsoleRoute {
       projectId: orgId === null ? null : idParam(params, 'project'),
     };
   }
+  if (params.get('view') === 'traces') {
+    return { view: 'traces', search: parseTraceSearch(params) };
+  }
   const traceId = (params.get('trace') ?? '').toLowerCase();
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
     const spanId = (params.get('span') ?? '').toLowerCase();
     const around = Number(params.get('at'));
+    const from = params.get('from');
     return {
       view: 'trace',
       traceId,
@@ -71,6 +83,7 @@ export function parseRoute(search: string): ConsoleRoute {
         params.has('at') && Number.isFinite(around) && around > 0
           ? around
           : null,
+      from: from === null ? null : parseTraceSearch(new URLSearchParams(from)),
     };
   }
   return { view: 'logs', search: parseLogSearch(params) };
@@ -92,6 +105,9 @@ export function routeHref(route: ConsoleRoute): string {
         params.set('project', route.projectId);
       }
     }
+  } else if (route.view === 'traces') {
+    params.set('view', 'traces');
+    writeTraceSearch(route.search, params);
   } else if (route.view === 'trace') {
     params.set('view', 'trace');
     params.set('trace', route.traceId);
@@ -100,6 +116,11 @@ export function routeHref(route: ConsoleRoute): string {
     }
     if (route.aroundMs !== null) {
       params.set('at', String(Math.round(route.aroundMs)));
+    }
+    if (route.from !== null) {
+      const from = new URLSearchParams();
+      writeTraceSearch(route.from, from);
+      params.set('from', from.toString());
     }
   } else {
     writeLogSearch(route.search, params);

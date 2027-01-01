@@ -2075,7 +2075,6 @@ dependencies = [
     { name = "anthropic" },
     { name = "boto3" },
     { name = "brotli" },
-    { name = "duckdb" },
     { name = "fastapi" },
     { name = "googleapis-common-protos" },
     { name = "opentelemetry-proto" },
@@ -2087,14 +2086,25 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+compaction = [
+    { name = "boto3" },
+    { name = "duckdb" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "webbpulse" },
+]
 dev = [
     { name = "bandit" },
+    { name = "boto3" },
     { name = "boto3-stubs", extra = ["firehose", "s3"] },
+    { name = "duckdb" },
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "moto", extra = ["dynamodb"] },
     { name = "mypy-boto3-dynamodb" },
     { name = "pip-audit" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -2115,7 +2125,6 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.19.0" },
     { name = "boto3", specifier = ">=1.44.19" },
     { name = "brotli", specifier = ">=1.2.0" },
-    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "fastapi", specifier = ">=0.165.1" },
     { name = "googleapis-common-protos", specifier = ">=1.76.0" },
     { name = "opentelemetry-proto", specifier = ">=1.45.2" },
@@ -2127,19 +2136,31 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+compaction = [
+    { name = "boto3", specifier = ">=1.44.19" },
+    { name = "duckdb", specifier = ">=2.0.1" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+    { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "webbpulse", specifier = "==0.246.0", index = "https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/" },
+]
 dev = [
     { name = "bandit", specifier = ">=1.9.2" },
+    { name = "boto3", specifier = ">=1.44.19" },
     { name = "boto3-stubs", extras = ["firehose", "s3"], specifier = ">=1.44.0" },
+    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "hypothesis", specifier = ">=6.170.36" },
     { name = "moto", extras = ["dynamodb"], specifier = ">=5.2.4" },
     { name = "mypy-boto3-dynamodb", specifier = ">=1.40.0" },
     { name = "pip-audit", specifier = ">=2.9.0" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+    { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pyright", specifier = ">=1.1.408" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff", specifier = ">=0.17.6" },
+    { name = "webbpulse", specifier = "==0.246.0", index = "https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/" },
     { name = "webbpulse", extras = ["testing", "stripe"], specifier = "==0.246.0", index = "https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/" },
 ]
 e2e = [

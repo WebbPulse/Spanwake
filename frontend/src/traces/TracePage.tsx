@@ -18,6 +18,7 @@ import { formatCount, formatDuration } from '../format';
 import { Timestamp } from '../ui/Timestamp';
 import { LogDetail } from '../logs/LogDetail';
 import { DEFAULT_LOG_SEARCH } from '../logs/filters';
+import type { TraceSearchState } from './filters';
 import { RouteLink } from '../navigation/RouteLink';
 import type { ConsoleRoute } from '../navigation/route';
 import { moveRowFocus } from '../ui/keyboard';
@@ -40,6 +41,8 @@ export interface TracePageProps {
   readonly spanId: string | null;
   /** An instant inside the trace, in Unix ms, or null for the default lookback. */
   readonly aroundMs: number | null;
+  /** The trace search to go back to, or null to go back to the logs. */
+  readonly from: TraceSearchState | null;
   /** Pushes a new route. */
   readonly navigate: (route: ConsoleRoute) => void;
 }
@@ -47,13 +50,14 @@ export interface TracePageProps {
 /**
  * Shows one trace as a waterfall with its logs.
  *
- * @param props - The trace, selection and navigator.
+ * @param props - The trace, selection, the search it came from and navigator.
  * @returns The page.
  */
 export function TracePage({
   traceId,
   spanId,
   aroundMs,
+  from,
   navigate,
 }: TracePageProps) {
   const client = useQueryClient();
@@ -104,7 +108,7 @@ export function TracePage({
    * @param next - The span id, or null to clear the selection.
    */
   function select(next: string | null): void {
-    navigate({ view: 'trace', traceId, spanId: next, aroundMs });
+    navigate({ view: 'trace', traceId, spanId: next, aroundMs, from });
   }
 
   return (
@@ -116,9 +120,13 @@ export function TracePage({
       <header className="sw-page__header">
         <RouteLink
           navigate={navigate}
-          to={{ view: 'logs', search: DEFAULT_LOG_SEARCH }}
+          to={
+            from === null
+              ? { view: 'logs', search: DEFAULT_LOG_SEARCH }
+              : { view: 'traces', search: from }
+          }
         >
-          ← Logs
+          {from === null ? '← Logs' : '← Traces'}
         </RouteLink>
         <h2 id="trace-heading">
           Trace <code>{traceId}</code>

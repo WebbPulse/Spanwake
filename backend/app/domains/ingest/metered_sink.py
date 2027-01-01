@@ -13,10 +13,16 @@ billed, to the project's scoped ingest counter, which only the daily project quo
 to the retention add-on meter of the tier the rows are stored on. When the wrapped sink then
 fails for any reason, the claim is released and the count stays, and the counter ignores the
 retry's within that UTC hour.
+
+Once the batch is stored, its bytes and events are also counted by signal, for the usage route to
+explain the total. That count is not billed, so it fails open: it gets `SIGNAL_COUNT_SECONDS`, and
+one that fails or runs over is logged and dropped rather than refusing data already stored.
 """
 
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime
 from hashlib import blake2b
 from typing import TYPE_CHECKING, Final
 
@@ -27,28 +33,34 @@ from webbpulse.logging import get_logger
 from webbpulse.tenancy import parse_org_id
 
 from app.domains.billing.meters import INGEST_METER, retention_meter
+from app.domains.billing.signal_usage import SignalCount
+from app.domains.error_groups.grouping import ERROR_SEVERITY
 from app.domains.ingest.firehose import PartitionFields, encode_line, log_line, span_line
 from app.domains.ingest.ports import SinkUnavailableError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from webbpulse.billing.metering import BatchSink
     from webbpulse.tenancy import OrgId
 
+    from app.domains.billing.signal_usage import SignalCounter, UsageSignal
     from app.domains.ingest.batch_claims import BatchClaims
     from app.domains.ingest.firehose import FirehoseLine
     from app.domains.ingest.ports import ClientOutcome, RecordSink
     from app.domains.ingest.rows import LogRow, RetentionDays, SpanRow
 
-type CountedRow = tuple[str, str, RetentionDays, FirehoseLine]
-"""One accepted row's tenant, project, retention tier and stored line."""
+type CountedRow = tuple[str, str, RetentionDays, UsageSignal, FirehoseLine]
+"""One accepted row's tenant, project, retention tier, usage signal and stored line."""
 
 type SizedRow = tuple[str, str, RetentionDays, int]
 """One row's tenant, project, retention tier and stored size in bytes."""
 
 BATCH_DIGEST_BYTES: Final = 12
 """The size of a batch id's digest: every id is kept on the hour's counter item, so it stays short."""
+
+SIGNAL_COUNT_SECONDS: Final = 1.0
+"""The longest a stored batch waits for its count by signal, well inside the API function's 15 second timeout."""
 
 _STORE_ERRORS: Final = (BotoCoreError, ClientError, DynamoError)
 """What a claim or counter write raises when DynamoDB does not take it."""
@@ -67,6 +79,19 @@ def stored_bytes(lines: Iterable[FirehoseLine]) -> int:
         The total encoded size in bytes.
     """
     return sum(len(_encode(line)) for line in lines)
+
+
+def log_signal(row: LogRow) -> UsageSignal:
+    """Decide what a log row counts as, by the same rule that puts it in an error group.
+
+    Args:
+        row: The row.
+
+    Returns:
+        `errors` when its severity is `ERROR` or above or it names an exception, otherwise `logs`.
+    """
+    is_error = row.severity_number >= ERROR_SEVERITY or bool(row.attributes.get("exception.type"))
+    return "errors" if is_error else "logs"
 
 
 def _encode(line: FirehoseLine) -> bytes:
@@ -92,17 +117,19 @@ def _encode(line: FirehoseLine) -> bytes:
 class MeteredRecordSink:
     """Wraps a record sink, storing each batch once and adding its size to the usage counters."""
 
-    def __init__(self, sink: RecordSink, counter: BatchSink, claims: BatchClaims) -> None:
+    def __init__(self, sink: RecordSink, counter: BatchSink, claims: BatchClaims, signals: SignalCounter) -> None:
         """Wrap a sink.
 
         Args:
             sink: The sink rows are written to.
             counter: Where each write's usage batches are counted.
             claims: Which batches are already stored.
+            signals: Where stored batches are counted by signal.
         """
         self._sink = sink
         self._counter = counter
         self._claims = claims
+        self._signals = signals
 
     async def write_logs(self, rows: Sequence[LogRow]) -> None:
         """Count and write log rows, unless the same batch is already stored.
@@ -114,7 +141,7 @@ class MeteredRecordSink:
             SinkUnavailableError: When the rows could not be counted or stored.
         """
         await self._write_once(
-            ((row.tenant_id, row.project_id, row.retention_days, log_line(row)) for row in rows),
+            ((row.tenant_id, row.project_id, row.retention_days, log_signal(row), log_line(row)) for row in rows),
             lambda: self._sink.write_logs(rows),
         )
 
@@ -128,7 +155,7 @@ class MeteredRecordSink:
             SinkUnavailableError: When the rows could not be counted or stored.
         """
         await self._write_once(
-            ((row.tenant_id, row.project_id, row.retention_days, span_line(row)) for row in rows),
+            ((row.tenant_id, row.project_id, row.retention_days, "spans", span_line(row)) for row in rows),
             lambda: self._sink.write_spans(rows),
         )
 
@@ -144,7 +171,7 @@ class MeteredRecordSink:
         """Claim, count and store a batch, or drop it when it is already stored.
 
         Args:
-            rows: Each row's tenant, project, retention tier and stored line.
+            rows: Each row's tenant, project, retention tier, usage signal and stored line.
             store: Hands the batch to the wrapped sink.
 
         Raises:
@@ -153,9 +180,13 @@ class MeteredRecordSink:
         """
         digest = blake2b(digest_size=BATCH_DIGEST_BYTES)
         sizes: list[SizedRow] = []
-        for tenant_id, project_id, retention_days, line in rows:
+        by_signal: dict[UsageSignal, SignalCount] = {}
+        for tenant_id, project_id, retention_days, signal, line in rows:
             encoded = _encode(line)
             digest.update(encoded)
+            if encoded:
+                row_count = SignalCount(ingested_bytes=len(encoded), events=1)
+                by_signal[signal] = by_signal.get(signal, SignalCount()) + row_count
             sizes.append((tenant_id, project_id, retention_days, len(encoded)))
         if not sizes:
             return
@@ -172,16 +203,44 @@ class MeteredRecordSink:
         if claim == "in_progress":
             message = "The same ingest batch is still being stored"
             raise SinkUnavailableError(message)
+        counted_at = datetime.now(UTC)
         try:
             await self._count(batch_id, sizes)
             await store()
         except Exception:
             await self._release(org_id, batch_id)
             raise
+        await asyncio.gather(
+            self._mark_stored(org_id, batch_id), self._count_signals(org_id, by_signal, counted_at=counted_at)
+        )
+
+    async def _mark_stored(self, org_id: OrgId, batch_id: str) -> None:
+        """Mark a claimed batch as stored, leaving its claim to lapse when that fails.
+
+        Args:
+            org_id: The org that sent the batch.
+            batch_id: The batch's id.
+        """
         try:
             await self._claims.mark_stored(org_id, batch_id)
         except _STORE_ERRORS:
             logger.warning("Could not mark an ingest batch as stored", exc_info=True)
+
+    async def _count_signals(
+        self, org_id: OrgId, counts: Mapping[UsageSignal, SignalCount], *, counted_at: datetime
+    ) -> None:
+        """Count a stored batch by signal, dropping the count when it fails or takes too long.
+
+        Args:
+            org_id: The org that sent the batch.
+            counts: The batch's count by signal.
+            counted_at: When the batch was counted for billing, so both land on the same day.
+        """
+        try:
+            async with asyncio.timeout(SIGNAL_COUNT_SECONDS):
+                await self._signals.record(org_id, counts, at=counted_at)
+        except (*_STORE_ERRORS, TimeoutError):
+            logger.warning("Could not count an ingest batch by signal", exc_info=True)
 
     async def _release(self, org_id: OrgId, batch_id: str) -> None:
         """Release a claim, leaving it to lapse when that fails.
