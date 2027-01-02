@@ -194,10 +194,11 @@ jobs:
           "IDENTITY_COOKIE_SECURE": "false",
           "IDENTITY_OAUTH_PROVIDERS": "[]",
           "IDENTITY_PASSKEYS_ENABLED": "false",
-          "IDENTITY_TOTP_ENABLED": "false"
+          "IDENTITY_TOTP_ENABLED": "false",
+          "IDENTITY_EPHEMERAL_USERS_ENABLED": "true"
         }
       backend-start-command: >-
-        uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8000
+        uv run --no-sync uvicorn e2e.local_app:app --host 127.0.0.1 --port 8000
       api-base-url: http://127.0.0.1:8000
       health-path: /health
       table-bootstrap-command: uv run --no-sync python scripts/create_local_tables.py

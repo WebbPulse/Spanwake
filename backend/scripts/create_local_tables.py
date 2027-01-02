@@ -1,7 +1,7 @@
 """Create the tables the API needs in DynamoDB Local.
 
 The main and usage tables get their TTL attribute; the shared `api-keys`, `org-directory` and
-`org-members` tables are created from their specs.
+`org-members` tables are created from their specs, and the sign-in tables by the identity package.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from botocore.exceptions import ClientError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from webbpulse.identity import create_identity_tables
 from webbpulse.identity.api_keys import API_KEY_TABLE
 
 from app.db import TTL_ATTRIBUTE, TableDefinition, table_definition, usage_table_definition
@@ -103,9 +104,27 @@ def create_spec_table(spec: TableSpec, prefix: str, endpoint_url: str, region: s
     return name
 
 
+def create_sign_in_tables(prefix: str, endpoint_url: str, region: str) -> list[str]:
+    """Create the tables behind `/api/auth` that are missing.
+
+    Args:
+        prefix: The table prefix.
+        endpoint_url: The DynamoDB Local endpoint.
+        region: The region the client signs for.
+
+    Returns:
+        The physical names of the tables created.
+    """
+    client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
+    names = create_identity_tables(client, prefix)
+    sys.stdout.writelines(f"ready {name}\n" for name in names)
+    return names
+
+
 if __name__ == "__main__":
     arguments = parse_args()
     create_table(table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
     create_table(usage_table_definition(arguments.prefix), arguments.endpoint_url, arguments.region)
     for spec in (API_KEY_TABLE, ORG_DIRECTORY_TABLE_SPEC, ORG_MEMBERS_TABLE_SPEC):
         create_spec_table(spec, arguments.prefix, arguments.endpoint_url, arguments.region)
+    create_sign_in_tables(arguments.prefix, arguments.endpoint_url, arguments.region)

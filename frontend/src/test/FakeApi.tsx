@@ -6,9 +6,10 @@
  * @packageDocumentation
  */
 
-import { createAuthClient, type AuthClient } from '@webbpulse/auth';
+import type { AuthClient } from '@webbpulse/auth';
 import { render } from '@testing-library/react';
 import { BrowserRouter } from 'react-router-dom';
+import { createConsoleAuth } from '../account/session';
 import { isRecord } from '../api/decode';
 import { connectConsole } from '../connect';
 import { Root } from '../Root';
@@ -90,6 +91,12 @@ export class FakeApi {
   signedIn: boolean;
   /** Whether the account's address has been verified. */
   verified = true;
+  /** The account the browser's session belongs to, or null to name none. */
+  account: string | null = 'user-1';
+  /** Whether signing up signs the new account in straight away. */
+  signUpSignsIn = false;
+  /** How many times the console asked to be loaded afresh. */
+  reloads = 0;
   /** Whether reading the user's orgs is refused. */
   orgsRefused = false;
   /** Every request, in order. */
@@ -110,10 +117,13 @@ export class FakeApi {
   }: { signedIn?: boolean; orgs?: FakeOrg[] } = {}) {
     this.signedIn = signedIn;
     this.orgs = orgs;
-    this.auth = createAuthClient({
+    this.auth = createConsoleAuth({
       baseUrl: BASE_URL,
       disableProactiveRefresh: true,
       clientOptions: { fetch: this.fetch, retries: 0 },
+      reload: () => {
+        this.reloads += 1;
+      },
     });
   }
 
@@ -136,7 +146,10 @@ export class FakeApi {
     this.issued += 1;
     this.signedIn = true;
     const claims = btoa(
-      JSON.stringify({ sub: 'user-1', jti: String(this.issued) })
+      JSON.stringify({
+        ...(this.account === null ? {} : { sub: this.account }),
+        jti: String(this.issued),
+      })
     ).replace(/=+$/, '');
     return json(200, {
       access_token: `fake.${claims}.unsigned`,
@@ -170,7 +183,9 @@ export class FakeApi {
           ? this.issue()
           : refusal(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify first.');
       case '/api/auth/register':
-        return refusal(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify first.');
+        return this.signUpSignsIn
+          ? this.issue()
+          : refusal(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify first.');
       case '/api/auth/verify-email':
         return json(200, { sent: true });
       case '/api/auth/verify-email/confirm':

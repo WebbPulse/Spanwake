@@ -8,9 +8,11 @@ import { ApiError } from '@webbpulse/api-client';
 import { useAuth } from '@webbpulse/auth/react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { ErrorNotice } from '../ui/Status';
 import { AccountField, AccountForm, AccountScreen } from './AccountScreen';
 import { FORGOT_PASSWORD_PATH, readSignInNotice, SIGN_UP_PATH } from './paths';
 import { ResendVerificationForm } from './ResendVerificationForm';
+import { ACCOUNT_UNKNOWN, isAccountUnknown } from './session';
 import { needsVerification, useSubmission } from './useSubmission';
 
 /** Shown for refused credentials, never saying which one was wrong. */
@@ -32,13 +34,15 @@ export const VERIFY_FIRST =
  * @returns The page.
  */
 export function SignInPage() {
-  const { login } = useAuth();
+  const { login, error: sessionError } = useAuth();
   const [searchParams] = useSearchParams();
   const submission = useSubmission();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [unverified, setUnverified] = useState(false);
   const notice = readSignInNotice(searchParams);
+  const refusedOnLoad =
+    submission.problem === null && isAccountUnknown(sessionError);
 
   /** Signs in with the entered credentials. */
   function onSubmit(): void {
@@ -62,6 +66,7 @@ export function SignInPage() {
 
   return (
     <AccountScreen title="Sign in">
+      {refusedOnLoad && <ErrorNotice message={ACCOUNT_UNKNOWN} />}
       {notice !== null && <p role="status">{notice}</p>}
       <AccountForm
         label="Sign in"

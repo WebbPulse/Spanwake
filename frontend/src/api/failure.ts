@@ -5,6 +5,7 @@
  * @packageDocumentation
  */
 
+import { AccountChangedError } from '@webbpulse/api-client';
 import {
   ApiError,
   NetworkError,
@@ -131,6 +132,13 @@ export function classifyFailure(error: unknown): ApiFailure {
       kind: 'unauthorized',
       expired: false,
       message: 'You are not signed in.',
+    };
+  }
+  if (error instanceof AccountChangedError) {
+    return {
+      kind: 'unauthorized',
+      expired: true,
+      message: 'The signed-in account changed. Reload the page to continue.',
     };
   }
   if (error instanceof QueryFailedError) {

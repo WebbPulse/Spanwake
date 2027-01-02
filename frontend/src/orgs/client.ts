@@ -13,6 +13,9 @@ import { isRecord } from '../api/decode';
 /** The route that answers the signed-in user's profile and orgs. */
 export const PROFILE_PATH = '/v1/me';
 
+/** The `localStorage` key that remembers the last org. */
+export const ORG_STORAGE_KEY = 'spanwake.org';
+
 /** The route that creates an org. */
 const ORGS_PATH = '/v1/orgs';
 

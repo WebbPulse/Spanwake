@@ -38,6 +38,7 @@ export function connectConsole({
     baseUrl,
     fetch: fetchImpl,
     getAccessToken: () => auth.waitForToken(),
+    getAccountId: () => auth.getAccountId(),
   };
   const request = createApiRequester(connection);
   return {

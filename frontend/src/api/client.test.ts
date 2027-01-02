@@ -41,6 +41,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example/',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
       sleep,
     });
@@ -103,6 +104,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
     const body = {
@@ -158,6 +160,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
 
@@ -173,6 +176,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve(null),
+      getAccountId: () => null,
       fetch: fetchImpl,
     });
 
@@ -191,6 +195,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
 
@@ -221,6 +226,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
 
@@ -236,6 +242,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
 
@@ -279,6 +286,7 @@ describe('createQueryClient', () => {
     const client = createQueryClient('org/1', {
       baseUrl: 'https://api.example',
       getAccessToken: () => Promise.resolve('tok'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     });
 

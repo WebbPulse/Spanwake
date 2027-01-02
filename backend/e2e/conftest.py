@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import os
 from typing import TYPE_CHECKING, Final
+from uuid import uuid4
 
 import pytest
 from _pytest.capture import CaptureManager
 from webbpulse.e2e import ExpectVisible, Goto, Journey, LoginForm, RouteSpec
 
+from e2e.sign_in import choose_identity, create_user, delete_user
 from e2e.staging import StagingIdentity
 from e2e.tenant import TenantError, derive_account, mask_in_runner_log, open_tenant, remove_run, revoke_key
 
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from boto3.session import Session
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
+    from webbpulse.e2e.ephemeral import EphemeralUser
 
     from e2e.tenant import Tenant
 
@@ -46,6 +49,9 @@ TOTP_OFF_REASON: Final = (
     "Spanwake switches TOTP off (IDENTITY_TOTP_ENABLED in infra/identity.tf), so its enrolment route is not served. "
     "The shared case has no way to be told that (PLAT-1010)."
 )
+
+PRODUCTION: Final = "production"
+"""The environment whose run is read-only and has no throwaway users."""
 
 SIGN_IN_PATH: Final = "/login"
 """The console's sign-in page."""
@@ -252,6 +258,44 @@ def tenant(
             remove_run(housekeeping, account, mint_admin=identity.mint_admin, mask=mask)
         except TenantError as error:
             _warn(request, str(error))
+
+
+@pytest.fixture
+def sign_in_user(
+    request: pytest.FixtureRequest,
+    e2e_env: E2EEnvironment,
+    anon: E2EClient,
+    mask: Callable[[str], None],
+) -> Iterator[EphemeralUser]:
+    """Create one case's throwaway user and delete it afterwards.
+
+    Production has no throwaway users, so its cases skip. Anywhere else a user that cannot be
+    created fails the case; there is no other user to fall back to. A failure to delete it is a
+    warning, because the API sweeps every throwaway user a few hours later.
+
+    Args:
+        request: The fixture request.
+        e2e_env: The environment under test.
+        anon: A client carrying no identity.
+        mask: Hides each credential in the log.
+
+    Yields:
+        The user.
+    """
+    if e2e_env.environment == PRODUCTION:
+        pytest.skip("Production has no throwaway users to sign in as.")
+    identity = choose_identity(
+        environment=e2e_env.environment,
+        read_only=e2e_env.read_only,
+        api_base_url=e2e_env.api_base_url,
+        staging=lambda: _identity(e2e_env, request.getfixturevalue("boto3_session")),
+    )
+    client = anon.unrecorded(None)
+    user = create_user(client, f"{e2e_env.run_id}-signin-{uuid4().hex[:8]}", identity=identity, mask=mask)
+    yield user
+    failure = delete_user(client, user, identity=identity, mask=mask)
+    if failure:
+        request.config.issue_config_time_warning(UserWarning(f"{failure} The API sweeps the user later."), stacklevel=2)
 
 
 def _warn(request: pytest.FixtureRequest, failure: str) -> None:

@@ -1,7 +1,7 @@
-import { createAuthClient } from '@webbpulse/auth';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
+import { createConsoleAuth } from './account/session';
 import { appConfig } from './config/app';
 import { connectConsole } from './connect';
 import { Root } from './Root';
@@ -16,7 +16,7 @@ if (root === null) {
 }
 
 const { apiBaseUrl: baseUrl } = appConfig;
-const auth = createAuthClient({ baseUrl });
+const auth = createConsoleAuth({ baseUrl });
 
 createRoot(root).render(
   <StrictMode>

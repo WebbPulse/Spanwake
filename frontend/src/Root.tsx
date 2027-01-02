@@ -20,12 +20,9 @@ import {
 import { SignInPage } from './account/SignInPage';
 import { SignUpPage } from './account/SignUpPage';
 import { VerifyEmailPage } from './account/VerifyEmailPage';
-import { PROFILE_PATH, type CreateOrg } from './orgs/client';
+import { ORG_STORAGE_KEY, PROFILE_PATH, type CreateOrg } from './orgs/client';
 import { CreateOrgPage } from './orgs/CreateOrgPage';
 import { ErrorNotice, Loading } from './ui/Status';
-
-/** The `localStorage` key that remembers the last org. */
-const ORG_STORAGE_KEY = 'spanwake.org';
 
 /** Shown while the session or the user's orgs load. */
 const LOADING = (

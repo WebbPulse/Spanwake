@@ -5,7 +5,10 @@
  * @packageDocumentation
  */
 
-import { retryAfterFromHeaders } from '@webbpulse/api-client';
+import {
+  AccountChangedError,
+  retryAfterFromHeaders,
+} from '@webbpulse/api-client';
 import { decode, type Decoder } from './decode';
 import {
   errorDetail,
@@ -329,6 +332,12 @@ export interface ApiConnection {
   /** The bearer token source the console's auth supplies. */
   readonly getAccessToken: AccessTokenSource;
   /**
+   * Names the account the session belongs to now, or null while none is known.
+   * A call made under one account is never sent, repeated or replayed under
+   * another.
+   */
+  readonly getAccountId: () => string | null;
+  /**
    * Renews an expired access token, resolving to the new one, or to null when
    * the session is over. Concurrent calls must share one renewal. Without it a
    * 401 is final.
@@ -361,6 +370,12 @@ export type ApiRequester = <T>(
   decoder: Decoder<T>
 ) => Promise<T>;
 
+/** The account one call is tied to, shared by every attempt at it. */
+interface CallAccount {
+  /** The account, or null until an attempt holds a token for one. */
+  id: string | null;
+}
+
 /**
  * Works out how long to wait before repeating a rate-limited read.
  *
@@ -387,17 +402,43 @@ function rateLimitWaitMs(error: unknown, attempt: number): number | null {
 /**
  * Builds the authenticated request function every API client shares. A 401
  * renews the access token and repeats the call once. A 429 on a GET is
- * repeated after the wait the API asks for, when that wait is short.
+ * repeated after the wait the API asks for, when that wait is short. Every
+ * attempt at a call belongs to the account the call was made under.
  *
  * @param connection - Where the API is and how to authenticate to it.
  * @returns The request function. It throws NotSignedInError without sending
- *   anything when there is no token, ApiError on a non-success status,
+ *   anything when there is no token, AccountChangedError instead of sending
+ *   again once the account has changed, ApiError on a non-success status,
  *   NetworkError when no answer arrives and DecodeError on an unexpected body.
  */
 export function createApiRequester(connection: ApiConnection): ApiRequester {
   const fetchImpl = connection.fetch ?? globalThis.fetch.bind(globalThis);
   const baseUrl = connection.baseUrl.replace(/\/+$/, '');
   const sleep = connection.sleep ?? timerSleep;
+
+  /**
+   * Stops a call whose account is no longer the signed-in one.
+   *
+   * @param path - The API path.
+   * @param init - The call's method, body and signal.
+   * @param account - The account the call is tied to.
+   * @param cause - The refusal the call was answered with, if any.
+   * @throws AccountChangedError when the account has changed.
+   */
+  function assertSameAccount(
+    path: string,
+    init: ApiRequestInit,
+    account: CallAccount,
+    cause?: ApiError
+  ): void {
+    if (account.id !== null && connection.getAccountId() !== account.id) {
+      throw new AccountChangedError({
+        url: `${baseUrl}${path}`,
+        method: init.method,
+        cause,
+      });
+    }
+  }
 
   /**
    * Sends one call and reads its body.
@@ -469,24 +510,32 @@ export function createApiRequester(connection: ApiConnection): ApiRequester {
    *
    * @param path - The API path.
    * @param init - The method, body and signal.
+   * @param account - The account the call is tied to, filled in by the first
+   *   attempt to hold a token when none was known.
    * @returns The parsed success body.
-   * @throws NotSignedInError without a token, or what {@link send} throws.
+   * @throws NotSignedInError without a token, AccountChangedError when the
+   *   account has changed, or what {@link send} throws.
    */
   async function sendSignedIn(
     path: string,
-    init: ApiRequestInit
+    init: ApiRequestInit,
+    account: CallAccount
   ): Promise<unknown> {
     const token = await connection.getAccessToken();
+    assertSameAccount(path, init, account);
     if (token === null) {
       throw new NotSignedInError();
     }
+    account.id ??= connection.getAccountId();
     try {
       return await send(path, init, token);
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 401) {
         throw error;
       }
+      assertSameAccount(path, init, account, error);
       const replacement = await replaceToken(token);
+      assertSameAccount(path, init, account, error);
       if (replacement === null) {
         throw error;
       }
@@ -499,10 +548,11 @@ export function createApiRequester(connection: ApiConnection): ApiRequester {
     init: ApiRequestInit,
     decoder: Decoder<T>
   ): Promise<T> => {
+    const account: CallAccount = { id: connection.getAccountId() };
     for (let attempt = 0; ; attempt += 1) {
       let body: unknown;
       try {
-        body = await sendSignedIn(path, init);
+        body = await sendSignedIn(path, init, account);
       } catch (error) {
         const waitMs =
           init.method === 'GET' ? rateLimitWaitMs(error, attempt) : null;

@@ -161,7 +161,7 @@ def test_the_issuer_publishes_its_discovery_document(identity_client: TestClient
 def test_a_new_address_signs_up_verifies_signs_in_and_calls_an_org_route(
     identity_client: TestClient, mailbox: RecordingEmailSender
 ) -> None:
-    """The whole first-run path: register, spend the emailed link, sign in, then list an org's projects."""
+    """The whole first-run path works, and every token it issues names the account that signed up."""
     registered = identity_client.post("/api/auth/register", json={"email": EMAIL, "password": PASSWORD})
     assert registered.status_code == HTTPStatus.FORBIDDEN, registered.text
     assert registered.json()["error_code"] == "EMAIL_VERIFICATION_REQUIRED"
@@ -181,6 +181,13 @@ def test_a_new_address_signs_up_verifies_signs_in_and_calls_an_org_route(
     assert login.status_code == HTTPStatus.OK, login.text
     claims = verified_claims(identity_client, login.json()["access_token"])
     assert claims["sub"] == user_id
+
+    renewed = identity_client.post("/api/auth/refresh")
+    assert renewed.status_code == HTTPStatus.OK, renewed.text
+    assert verified_claims(identity_client, renewed.json()["access_token"])["sub"] == user_id
+
+    again = identity_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert verified_claims(identity_client, again.json()["access_token"])["sub"] == user_id
 
     org_id = asyncio.run(_create_org(user_id))
     projects = identity_client.get(f"/v1/orgs/{org_id}/projects", headers=authorized(claims))

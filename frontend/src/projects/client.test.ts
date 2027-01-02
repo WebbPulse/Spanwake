@@ -42,6 +42,7 @@ function clientWith(responses: readonly (readonly [number, unknown])[]) {
     createApiRequester({
       baseUrl: 'https://api.example.test/',
       getAccessToken: () => Promise.resolve('fake-token'),
+      getAccountId: () => 'user-1',
       fetch: fetchImpl,
     })
   );
@@ -160,6 +161,7 @@ describe('createProjectsClient', () => {
       createApiRequester({
         baseUrl: 'https://api.example.test',
         getAccessToken: () => Promise.resolve(null),
+        getAccountId: () => null,
         fetch: fetchImpl,
       })
     );

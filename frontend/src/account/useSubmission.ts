@@ -6,6 +6,7 @@
 
 import { ApiError, getWebbPulseError } from '@webbpulse/api-client';
 import { useCallback, useState } from 'react';
+import { ACCOUNT_UNKNOWN, isAccountUnknown } from './session';
 
 /** Shown when a request never got an answer from the identity routes. */
 export const UNREACHABLE =
@@ -31,9 +32,13 @@ export function needsVerification(error: unknown): boolean {
  * Describes why an account request failed.
  *
  * @param error - What the request rejected with.
- * @returns The server's message, or that it could not be reached.
+ * @returns The server's message, that the sign-in named no account, or that the
+ *   server could not be reached.
  */
 export function describeAccountError(error: unknown): string {
+  if (isAccountUnknown(error)) {
+    return ACCOUNT_UNKNOWN;
+  }
   return error instanceof ApiError
     ? getWebbPulseError(error).message
     : UNREACHABLE;

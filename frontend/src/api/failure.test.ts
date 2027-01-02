@@ -39,6 +39,7 @@ function connect(
   const client = createQueryClient('org_1', {
     baseUrl: 'https://api.example',
     getAccessToken: () => Promise.resolve('old'),
+    getAccountId: () => 'user-1',
     fetch: fetchImpl,
     sleep,
     ...options,
@@ -138,6 +139,7 @@ describe('an expired session', () => {
   it('tells a visitor who never signed in apart', async () => {
     const { client } = connect([], {
       getAccessToken: () => Promise.resolve(null),
+      getAccountId: () => null,
     });
 
     expect(await readFailure(client)).toMatchObject({
