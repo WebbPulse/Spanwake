@@ -186,3 +186,27 @@ variable "firehose_buffering_seconds" {
     error_message = "firehose_buffering_seconds must be a whole number from 60 to 900; dynamic partitioning accepts no less than 60."
   }
 }
+
+variable "standupless_oauth_client_id" {
+  description = "Spanwake's public OAuth client id at Standupless, which signs in with PKCE and has no secret. Empty until the client is registered; connecting Standupless then answers 503."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]*$", var.standupless_oauth_client_id))
+    error_message = "standupless_oauth_client_id must hold only letters, digits, dots, underscores and hyphens."
+  }
+}
+
+variable "linear_oauth_client_id" {
+  description = "Spanwake's public OAuth client id at Linear, which signs in with PKCE and has no secret. Empty until the client is registered; connecting Linear then answers 503."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]*$", var.linear_oauth_client_id))
+    error_message = "linear_oauth_client_id must hold only letters, digits, dots, underscores and hyphens."
+  }
+}

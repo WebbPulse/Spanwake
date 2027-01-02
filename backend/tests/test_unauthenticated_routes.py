@@ -74,6 +74,13 @@ PROTECTED_REQUESTS: Final = (
     ("DELETE", f"{ORG}/alert-rules/some-rule"),
     ("PUT", f"{ORG}/alert-rules/some-rule/mute"),
     ("GET", f"{ORG}/alert-rules/some-rule/firings"),
+    ("GET", f"{ORG}/integrations"),
+    ("POST", f"{ORG}/integrations/webhooks"),
+    ("POST", f"{ORG}/integrations/oauth/start"),
+    ("POST", f"{ORG}/integrations/oauth/complete"),
+    ("GET", f"{ORG}/integrations/some-connection"),
+    ("POST", f"{ORG}/integrations/some-connection/test"),
+    ("DELETE", f"{ORG}/integrations/some-connection"),
 )
 """One request per route the identity authorizer guards, retired paths included, except the public price list."""
 

@@ -46,6 +46,7 @@ from app.domains.analysis.dependencies import get_analysis_settings, get_model_c
 from app.domains.analysis.settings import AnalysisSettings
 from app.domains.catalog.dependencies import get_catalog_store
 from app.domains.catalog.models import CatalogSighting
+from app.domains.connections.dependencies import get_connection_service, get_connection_store
 from app.domains.error_groups.dependencies import get_error_group_store
 from app.domains.error_groups.grouping import aggregate, log_occurrences
 from app.domains.ingest.dependencies import get_key_resolver, get_record_sink
@@ -72,6 +73,12 @@ from app.domains.saved_searches.dependencies import get_saved_search_store
 from app.settings import get_settings
 from app.wiring import build_app
 from tests.domains.analysis.conftest import FakeModel
+from tests.domains.connections.conftest import (
+    WEBHOOK_URL,
+    FakeServices,
+    build_service,
+    create_key_settings,
+)
 from tests.domains.error_groups.conftest import PYTHON_TRACEBACK_V1, exception_log
 from tests.domains.query.conftest import BASE, PAGE_TOKEN_KEY, Log, Span, Store
 
@@ -140,6 +147,9 @@ RULE_PATH: Final = "/v1/orgs/{org_id}/alert-rules/{rule_id}"
 RULE_REQUEST: Final[JsonValue] = {"name": "probe", "condition": {"kind": "error_group"}}
 """An alert rule request that passes validation."""
 
+CONNECTIONS_PATH: Final = "/v1/orgs/{org_id}/integrations"
+"""Where an org's integration connections are listed and made."""
+
 GROUP_PATH: Final = "/v1/orgs/{org_id}/error-groups/{group_id}"
 """The route that changes an error group's state."""
 
@@ -157,6 +167,8 @@ _CACHED: Final[tuple[Callable[..., object], ...]] = (
     get_catalog_store,
     get_saved_search_store,
     get_alert_rule_store,
+    get_connection_store,
+    get_connection_service,
 )
 """Process-wide stores rebuilt over each test's own mocked tables."""
 
@@ -267,6 +279,7 @@ def isolation_app(
     registry = InMemoryQueryRegistry()
     meter = InMemoryScanMeter()
     model = FakeModel()
+    connections = build_service(create_key_settings(dynamodb_resource), FakeServices(), time.time_ns)
     app.dependency_overrides[get_org_context] = membership
     app.dependency_overrides[get_deletion_context] = membership
     app.dependency_overrides[require_signed_in] = signed_in
@@ -278,6 +291,7 @@ def isolation_app(
         enabled=True, trace_poll_interval_seconds=0
     )
     app.dependency_overrides[get_model_client] = lambda: model
+    app.dependency_overrides[get_connection_service] = lambda: connections
     yield app
     _clear_caches()
 
@@ -370,7 +384,7 @@ def isolation_overrides(sentry_project_ids: dict[str, str]) -> tuple[IsolationCa
 
 @pytest.fixture
 def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> IsolationSeed:
-    """Create a project, a key, a trace, an error group, a catalog entry, a saved search, a rule and a query in one org.
+    """Create one of every resource Spanwake names by id in one org.
 
     Args:
         store: The Parquet root the engine reads.
@@ -425,6 +439,12 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
             json={"name": f"rule of {tenant.org.name}", "condition": {"kind": "error_group"}},
         )
         assert rule.status_code == status.HTTP_201_CREATED, rule.text
+        connection = tenant.requester.request(
+            "POST",
+            f"{CONNECTIONS_PATH.format(org_id=org_id)}/webhooks",
+            json={"name": f"connection of {tenant.org.name}", "url": WEBHOOK_URL},
+        )
+        assert connection.status_code == status.HTTP_201_CREATED, connection.text
         query = tenant.requester.request("POST", f"/v1/orgs/{org_id}/query/logs", json=LOG_QUERY)
         assert query.status_code == status.HTTP_202_ACCEPTED, query.text
         return IsolationSeeding(
@@ -436,6 +456,7 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 "group_id": group.group_id,
                 "search_id": _field(saved.text, "search_id"),
                 "rule_id": _field(rule.text, "rule_id"),
+                "connection_id": json.loads(connection.text)["connection"]["connection_id"],
             },
             bodies={
                 ("POST", KEYS_PATH): KEY_REQUEST,
@@ -445,6 +466,9 @@ def isolation_seed(store: Store, sentry_project_ids: dict[str, str]) -> Isolatio
                 ("POST", RULES_PATH): RULE_REQUEST,
                 ("PATCH", RULE_PATH): {"name": "renamed"},
                 ("PUT", f"{RULE_PATH}/mute"): {"muted_until": None},
+                ("POST", f"{CONNECTIONS_PATH}/webhooks"): {"name": "probe", "url": WEBHOOK_URL},
+                ("POST", f"{CONNECTIONS_PATH}/oauth/start"): {"kind": "linear", "name": "probe"},
+                ("POST", f"{CONNECTIONS_PATH}/oauth/complete"): {"state": f"{org_id}.probe", "code": "probe"},
             },
         )
 
