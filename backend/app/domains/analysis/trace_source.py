@@ -2,7 +2,7 @@
 
 It compiles the same tenant-pinned trace lookup the query API runs, drives it through the
 query engine's start, poll and page shape, meters the scan, and validates each row as a
-`SpanEntry`.
+`SpanEntry`. A lookup it stops waiting for is left with the meter, to be settled once it finishes.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from app.domains.analysis.ports import AnalysisContext, ContextUnavailableError
 from app.domains.analysis.trace_context import render_trace
 from app.domains.query.compiler import compile_trace
 from app.domains.query.filters import TraceRequest
-from app.domains.query.ports import TERMINAL_STATES, EngineUnavailableError, UnknownExecutionError
+from app.domains.query.ports import TERMINAL_STATES, EngineUnavailableError, QueryRecord, UnknownExecutionError
 from app.domains.query.router import MAX_PAGE_SIZE, SpanEntry
 
 if TYPE_CHECKING:
@@ -116,10 +116,16 @@ class QueryTraceSource:
         )
         try:
             execution_id = await self._engine.start(compiled)
+            query_id = uuid.uuid4().hex
+            await self._meter.expect(
+                QueryRecord(
+                    query_id=query_id, tenant_id=caller.tenant_id, shape=compiled.shape, execution_id=execution_id
+                )
+            )
             current = await self._wait(execution_id)
             await self._meter.record(
                 tenant_id=caller.tenant_id,
-                query_id=uuid.uuid4().hex,
+                query_id=query_id,
                 shape=compiled.shape,
                 bytes_scanned=current.bytes_scanned,
             )
