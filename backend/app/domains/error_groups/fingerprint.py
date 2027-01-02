@@ -15,7 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import TYPE_CHECKING, Final
+from itertools import zip_longest
+from typing import TYPE_CHECKING, Final, cast
 
 from app.domains.error_groups.models import Frame
 
@@ -40,7 +41,7 @@ _SEPARATOR: Final = "\x1f"
 _PYTHON_TRACEBACK_START: Final = "Traceback (most recent call last):"
 """The line each CPython traceback, and each chained one, starts with."""
 
-_PYTHON_FRAME: Final = re.compile(r'^\s*File "(?P<file>[^"]+)", line \d+, in (?P<function>.+?)\s*$')
+_PYTHON_FRAME: Final = re.compile(r'^\s*File "(?P<file>[^"]+)", line (?P<line>\d+), in (?P<function>.+?)\s*$')
 """One CPython traceback frame line."""
 
 _V8_FRAME: Final = re.compile(r"^\s*at (?:(?P<function>.+?) \((?P<location>[^()]+)\)|(?P<bare>\S+))\s*$")
@@ -51,6 +52,15 @@ _GECKO_FRAME: Final = re.compile(r"^\s*(?P<function>[^@\s][^@]*|)@(?P<location>\
 
 _LINE_COLUMN: Final = re.compile(r"(?::\d+){1,2}$")
 """A trailing `:line` or `:line:column`."""
+
+_LINE: Final = re.compile(r":(\d+)(?::\d+)?$")
+"""The line number in a trailing `:line` or `:line:column`."""
+
+_MAX_LINE_DIGITS: Final = 9
+"""The most digits a line number has; a longer one is not a line number."""
+
+_PYTHON_FRAME_START: Final = b'\n  File "'
+"""How a CPython traceback frame line starts, with the end of the line before it."""
 
 _URL_ORIGIN: Final = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*")
 """A URL's scheme and host."""
@@ -184,20 +194,82 @@ def is_library_location(location: str) -> bool:
     return not location or any(marker in location for marker in _LIBRARY_MARKERS)
 
 
-def _text_frame(location: str, function: str) -> Frame:
+def trim_stacktrace(text: str, limit: int) -> str:
+    """Cut a stack trace to a size, keeping the frame that raised.
+
+    CPython puts that frame last, so a traceback keeps its end, or its last frame and what
+    follows when a long message would push the frame out. Other formats keep their start.
+
+    Args:
+        text: The stack trace.
+        limit: The most UTF-8 bytes to keep.
+
+    Returns:
+        The stack trace, unchanged when it already fits.
+    """
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= limit:
+        return text
+    if _PYTHON_TRACEBACK_START not in text:
+        return raw[:limit].decode("utf-8", "ignore")
+    start = len(raw) - limit
+    last_frame = raw.rfind(_PYTHON_FRAME_START) + 1
+    if 0 < last_frame < start:
+        return raw[last_frame : last_frame + limit].decode("utf-8", "ignore")
+    line_end = raw.find(b"\n", start - 1)
+    if 0 <= line_end < last_frame:
+        start = line_end + 1
+    return raw[start:].decode("utf-8", "ignore")
+
+
+def line_number(value: object) -> int | None:
+    """Read a line number, refusing anything too large to be one.
+
+    Args:
+        value: A number, or its digits.
+
+    Returns:
+        The line, or None.
+    """
+    if isinstance(value, str) and value.isdecimal() and len(value) <= _MAX_LINE_DIGITS:
+        return int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10**_MAX_LINE_DIGITS:
+        return value
+    return None
+
+
+def is_app_frame(frame: Frame) -> bool:
+    """Tell whether to show a frame as the application's own code.
+
+    Args:
+        frame: The frame.
+
+    Returns:
+        What the stack trace said, else whether its location is outside every known library.
+    """
+    if frame.in_app is not None:
+        return frame.in_app
+    return not is_library_location(frame.location or frame.filename or frame.module)
+
+
+def _text_frame(location: str, function: str, line: str | None = None) -> Frame:
     """Build a frame from a parsed stack trace line.
 
     Args:
-        location: The frame's path or URL.
+        location: The frame's path or URL, ending in `:line:column` when `line` is not given.
         function: The frame's function name.
+        line: The frame's line number, when the format gives it apart from the location.
 
     Returns:
         The normalised frame.
     """
+    trailing = _LINE.search(location) if line is None else None
     return Frame(
         module=normalise_module(location),
         function=normalise_function(function),
         in_app=not is_library_location(location),
+        filename=location if line is not None else _LINE_COLUMN.sub("", location),
+        lineno=line_number(trailing[1] if trailing is not None else line),
     )
 
 
@@ -213,7 +285,9 @@ def _python_frames(lines: Sequence[str]) -> list[Frame]:
     starts = [index for index, line in enumerate(lines) if line.strip() == _PYTHON_TRACEBACK_START]
     tail = lines[starts[-1] :] if starts else lines
     frames = [
-        _text_frame(match["file"], match["function"]) for match in map(_PYTHON_FRAME.match, tail) if match is not None
+        _text_frame(match["file"], match["function"], match["line"])
+        for match in map(_PYTHON_FRAME.match, tail)
+        if match is not None
     ]
     frames.reverse()
     return frames
@@ -255,31 +329,68 @@ def parse_stacktrace(text: str) -> list[Frame]:
     return python or _javascript_frames(lines)
 
 
-def sentry_frames(text: str) -> list[Frame]:
-    """Read the compact `sentry.frames` attribute ingest writes for a Sentry exception.
+def _json_list(text: str) -> list[object]:
+    """Read an attribute that holds a JSON list.
 
     Args:
-        text: A JSON list of `[module, function, in_app]` entries, innermost first.
+        text: The attribute's text.
+
+    Returns:
+        The entries; empty when the text is not a JSON list.
+    """
+    try:
+        entries: object = json.loads(text)
+    except (ValueError, RecursionError):
+        return []
+    return cast("list[object]", entries) if isinstance(entries, list) else []
+
+
+def _sentry_location(entry: object) -> tuple[str, int | None, str]:
+    """Read one entry of the `sentry.frame_locations` attribute.
+
+    Args:
+        entry: `[filename, lineno, location]`.
+
+    Returns:
+        The file name, line and location; empty and None for what is missing or malformed.
+    """
+    if not isinstance(entry, list) or len(entry) != 3:  # noqa: PLR2004
+        return "", None, ""
+    filename, lineno, location = cast("list[object]", entry)
+    return (
+        filename if isinstance(filename, str) else "",
+        line_number(lineno),
+        location if isinstance(location, str) else "",
+    )
+
+
+def sentry_frames(text: str, locations: str = "") -> list[Frame]:
+    """Read the compact frame attributes ingest writes for a Sentry exception.
+
+    Args:
+        text: The `sentry.frames` attribute, a JSON list of `[module, function, in_app]`
+            entries, innermost first.
+        locations: The `sentry.frame_locations` attribute, a JSON list of
+            `[filename, lineno, location]` entries for the same frames, or empty. It may be
+            shorter, and never changes which frames are read.
 
     Returns:
         The frames; empty when the text is not that shape.
     """
-    try:
-        entries: object = json.loads(text)
-    except ValueError:
-        return []
-    if not isinstance(entries, list):
-        return []
     frames: list[Frame] = []
-    for entry in entries:
+    for entry, place in zip_longest(_json_list(text), _json_list(locations)):
         if not isinstance(entry, list) or len(entry) != 3:  # noqa: PLR2004
             continue
-        module, function, in_app = entry
+        module, function, in_app = cast("list[object]", entry)
+        filename, lineno, location = _sentry_location(place)
         frames.append(
             Frame(
                 module=_sentry_module(module),
                 function=normalise_function(function if isinstance(function, str) else ""),
                 in_app=in_app if isinstance(in_app, bool) else None,
+                filename=filename,
+                lineno=lineno,
+                location=location,
             )
         )
     return frames
@@ -310,13 +421,7 @@ def sentry_fingerprint(text: str) -> list[str]:
     Returns:
         The entries; empty when the text is not a non-empty list.
     """
-    try:
-        entries: object = json.loads(text)
-    except ValueError:
-        return []
-    if not isinstance(entries, list):
-        return []
-    return [str(entry) for entry in entries if isinstance(entry, (str, int, float))]
+    return [str(entry) for entry in _json_list(text) if isinstance(entry, (str, int, float))]
 
 
 def significant_frames(frames: Sequence[Frame]) -> list[Frame]:

@@ -14,12 +14,21 @@ from typing import TYPE_CHECKING, Final
 from app.domains.error_groups.fingerprint import (
     fingerprint_components,
     group_id,
+    is_app_frame,
     parse_stacktrace,
     sentry_fingerprint,
     sentry_frames,
     significant_frames,
+    trim_stacktrace,
 )
-from app.domains.error_groups.models import ErrorOccurrence, ErrorSample, ErrorSignal, GroupUpdate
+from app.domains.error_groups.models import (
+    ErrorOccurrence,
+    ErrorSample,
+    ErrorSignal,
+    GroupUpdate,
+    SampleFrame,
+    Tally,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -34,7 +43,28 @@ MAX_TITLE_LENGTH: Final = 200
 """The longest title a group keeps."""
 
 MAX_SAMPLE_TEXT: Final = 2048
-"""The most characters of message or stack trace a sample keeps, which bounds each write's size."""
+"""The most characters of message, or bytes of stack trace, a sample keeps, which bounds each write's size."""
+
+MAX_SAMPLE_FRAMES: Final = 30
+"""The most frames a sample keeps, the innermost ones."""
+
+MAX_FRAME_NAME_BYTES: Final = 128
+"""The most bytes of a frame's module or function a sample keeps."""
+
+MAX_FILENAME_BYTES: Final = 160
+"""The most bytes of a frame's file name a sample keeps, from its end."""
+
+MAX_SAMPLE_TAGS: Final = 50
+"""The most tags a sample keeps."""
+
+MAX_TAG_KEY_BYTES: Final = 128
+"""The longest tag key a sample keeps; a tag with a longer one is left out."""
+
+MAX_TAG_VALUE_BYTES: Final = 200
+"""The most bytes of a tag's value a sample keeps."""
+
+TAG_PREFIX: Final = "tag."
+"""What ingest puts before a Sentry tag's key to store it as an attribute."""
 
 NANOS_PER_SECOND: Final = 1_000_000_000
 """Nanoseconds in one second."""
@@ -87,8 +117,64 @@ def _frames(attributes: Mapping[str, str], stacktrace: str) -> list[Frame]:
     Returns:
         The frames, innermost first.
     """
-    structured = sentry_frames(attributes.get("sentry.frames", ""))
+    structured = sentry_frames(attributes.get("sentry.frames", ""), attributes.get("sentry.frame_locations", ""))
     return structured or parse_stacktrace(stacktrace)
+
+
+def _cut(text: str, limit: int, *, keep_end: bool = False) -> str:
+    """Cut text to a size without splitting a character.
+
+    Args:
+        text: The text.
+        limit: The most UTF-8 bytes to keep.
+        keep_end: Whether to keep the end rather than the start.
+
+    Returns:
+        The text, with anything UTF-8 cannot encode replaced.
+    """
+    raw = text.encode("utf-8", "replace")
+    return (raw[-limit:] if keep_end else raw[:limit]).decode("utf-8", "ignore")
+
+
+def _sample_frames(frames: Sequence[Frame]) -> tuple[SampleFrame, ...]:
+    """Choose and bound the frames a sample shows.
+
+    Args:
+        frames: Every frame, innermost first.
+
+    Returns:
+        The innermost `MAX_SAMPLE_FRAMES`, innermost first.
+    """
+    return tuple(
+        SampleFrame(
+            module=_cut(frame.module, MAX_FRAME_NAME_BYTES),
+            function=_cut(frame.function, MAX_FRAME_NAME_BYTES),
+            filename=_cut(frame.filename, MAX_FILENAME_BYTES, keep_end=True),
+            lineno=frame.lineno,
+            in_app=is_app_frame(frame),
+        )
+        for frame in frames[:MAX_SAMPLE_FRAMES]
+    )
+
+
+def _sample_tags(attributes: Mapping[str, str]) -> dict[str, str]:
+    """Read the Sentry tags a sample shows from a row's attributes.
+
+    Args:
+        attributes: The row's attributes.
+
+    Returns:
+        The first `MAX_SAMPLE_TAGS` tags by key, without their prefix.
+    """
+    tags: dict[str, str] = {}
+    for name in sorted(attributes):
+        key = name.removeprefix(TAG_PREFIX)
+        if not key or key == name or len(key.encode("utf-8", "surrogatepass")) > MAX_TAG_KEY_BYTES:
+            continue
+        if len(tags) == MAX_SAMPLE_TAGS:
+            break
+        tags[_cut(key, MAX_TAG_KEY_BYTES)] = _cut(attributes[name], MAX_TAG_VALUE_BYTES)
+    return tags
 
 
 def _log_facts(row: LogRow) -> _ErrorFacts | None:
@@ -224,8 +310,10 @@ def log_occurrences(rows: Iterable[LogRow]) -> list[ErrorOccurrence]:
             environment=row.environment,
             release=row.resource.get(RELEASE_RESOURCE, ""),
             message=facts.message[:MAX_SAMPLE_TEXT],
-            stacktrace=facts.stacktrace[:MAX_SAMPLE_TEXT],
+            stacktrace=trim_stacktrace(facts.stacktrace, MAX_SAMPLE_TEXT),
             event_id=row.attributes.get("sentry.event_id", ""),
+            frames=_sample_frames(facts.frames),
+            tags=_sample_tags(row.attributes),
         )
         occurrences.append(
             _occurrence(tenant_id=row.tenant_id, project_id=row.project_id, signal="logs", facts=facts, sample=sample)
@@ -255,8 +343,10 @@ def span_occurrences(rows: Iterable[SpanRow]) -> list[ErrorOccurrence]:
             environment=row.environment,
             release=row.resource.get(RELEASE_RESOURCE, ""),
             message=facts.message[:MAX_SAMPLE_TEXT],
-            stacktrace=facts.stacktrace[:MAX_SAMPLE_TEXT],
+            stacktrace=trim_stacktrace(facts.stacktrace, MAX_SAMPLE_TEXT),
             event_id="",
+            frames=_sample_frames(facts.frames),
+            tags=_sample_tags(row.attributes),
         )
         occurrences.append(
             _occurrence(
@@ -269,6 +359,28 @@ def span_occurrences(rows: Iterable[SpanRow]) -> list[ErrorOccurrence]:
             )
         )
     return occurrences
+
+
+def _tallied(tallies: Mapping[str, Tally], name: str, moment: int) -> dict[str, Tally]:
+    """Count one more occurrence of a name.
+
+    Args:
+        tallies: The counts so far.
+        name: The release or environment, or empty, which is not counted.
+        moment: When it happened.
+
+    Returns:
+        The counts with this one added.
+    """
+    counted = dict(tallies)
+    if name:
+        current = counted.get(name)
+        counted[name] = (
+            Tally(count=1, last_seen_unix_nano=moment)
+            if current is None
+            else Tally(count=current.count + 1, last_seen_unix_nano=max(current.last_seen_unix_nano, moment))
+        )
+    return counted
 
 
 def aggregate(occurrences: Iterable[ErrorOccurrence]) -> list[GroupUpdate]:
@@ -285,51 +397,24 @@ def aggregate(occurrences: Iterable[ErrorOccurrence]) -> list[GroupUpdate]:
     updates: dict[tuple[str, str, str], GroupUpdate] = {}
     for occurrence in occurrences:
         key = (occurrence.org_id, occurrence.project_id, occurrence.group_id)
-        moment = occurrence.sample.timestamp_unix_nano
-        hour = hour_bucket(moment)
-        origin = (occurrence.sample.service, occurrence.sample.environment)
-        current = updates.get(key)
-        if current is None:
-            updates[key] = _update_from(
-                occurrence, count=1, first=moment, hourly={hour: 1}, origins=frozenset({origin})
-            )
-            continue
-        hourly = dict(current.hourly)
-        hourly[hour] = hourly.get(hour, 0) + 1
-        first = min(current.first_seen_unix_nano, moment)
-        origins = current.origins | {origin}
-        if moment >= current.last_seen_unix_nano:
-            updates[key] = _update_from(
-                occurrence, count=current.count + 1, first=first, hourly=hourly, origins=origins
-            )
-        else:
-            updates[key] = replace(
-                current, count=current.count + 1, first_seen_unix_nano=first, hourly=hourly, origins=origins
-            )
+        updates[key] = _folded(updates.get(key), occurrence)
     return list(updates.values())
 
 
-def _update_from(
-    occurrence: ErrorOccurrence,
-    *,
-    count: int,
-    first: int,
-    hourly: dict[str, int],
-    origins: frozenset[tuple[str, str]],
-) -> GroupUpdate:
-    """Build a group update whose latest occurrence is the given one.
+def _folded(current: GroupUpdate | None, occurrence: ErrorOccurrence) -> GroupUpdate:
+    """Add one occurrence to its group's update.
 
     Args:
-        occurrence: The latest occurrence.
-        count: The batch's occurrences of the group so far.
-        first: The earliest occurrence's timestamp.
-        hourly: The occurrences per hour so far.
-        origins: The service and environment pairs so far.
+        current: The update so far, or None for the group's first occurrence.
+        occurrence: The occurrence.
 
     Returns:
-        The update.
+        The update, describing the later of the two.
     """
-    return GroupUpdate(
+    sample = occurrence.sample
+    moment = sample.timestamp_unix_nano
+    hour = hour_bucket(moment)
+    latest = GroupUpdate(
         org_id=occurrence.org_id,
         project_id=occurrence.project_id,
         group_id=occurrence.group_id,
@@ -337,10 +422,23 @@ def _update_from(
         exception_type=occurrence.exception_type,
         title=occurrence.title,
         culprit=occurrence.culprit,
-        count=count,
-        first_seen_unix_nano=first,
-        last_seen_unix_nano=occurrence.sample.timestamp_unix_nano,
-        sample=occurrence.sample,
-        hourly=hourly,
-        origins=origins,
+        count=1,
+        first_seen_unix_nano=moment,
+        last_seen_unix_nano=moment,
+        sample=sample,
+        hourly={hour: 1},
+        origins=frozenset({(sample.service, sample.environment)}),
+        releases=_tallied({}, sample.release, moment),
+        environments=_tallied({}, sample.environment, moment),
+    )
+    if current is None:
+        return latest
+    return replace(
+        latest if moment >= current.last_seen_unix_nano else current,
+        count=current.count + 1,
+        first_seen_unix_nano=min(current.first_seen_unix_nano, moment),
+        hourly={**current.hourly, hour: current.hourly.get(hour, 0) + 1},
+        origins=current.origins | latest.origins,
+        releases=_tallied(current.releases, sample.release, moment),
+        environments=_tallied(current.environments, sample.environment, moment),
     )

@@ -26,7 +26,9 @@ from itertools import chain, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
+from app.domains.error_groups.fingerprint import line_number
 from app.domains.ingest.dependencies import (
+    MAX_ATTRIBUTE_VALUE_BYTES,
     MAX_ATTRIBUTES_PER_ITEM,
     MAX_ITEMS_PER_REQUEST,
     MAX_LOG_BODY_BYTES,
@@ -67,6 +69,9 @@ SEVERITY_BY_LEVEL: Final[dict[str, int]] = {
 
 MAX_COMPACT_FRAMES: Final = 50
 """The most frames `sentry.frames` keeps for grouping, innermost first."""
+
+MAX_FRAME_PATH: Final = 200
+"""The most characters of a frame's path `sentry.frame_locations` keeps, from its end."""
 
 DEFAULT_EVENT_LEVEL: Final = "error"
 """The level Sentry assumes for an event that names none."""
@@ -395,6 +400,7 @@ def _event_row(event: dict[str, object], origin: _Origin) -> LogRow | None:
         frames = _compact_frames(last)
         if frames:
             fixed["sentry.frames"] = frames
+            fixed["sentry.frame_locations"] = _frame_locations(last)
     fingerprint = _list(event.get("fingerprint"))
     if fingerprint:
         fixed["sentry.fingerprint"] = _text([_text(entry) for entry in fingerprint])
@@ -446,6 +452,33 @@ def _compact_frames(exception: dict[str, object]) -> str:
         for frame in reversed(frames)
     ][:MAX_COMPACT_FRAMES]
     return _text(entries) if entries else ""
+
+
+def _frame_locations(exception: dict[str, object]) -> str:
+    """Render where an exception's frames are, for display beside `sentry.frames`.
+
+    This is apart from `sentry.frames` so that a long path can never cut the frames a
+    fingerprint reads. The outermost entries are dropped to fit the attribute value cap.
+
+    Args:
+        exception: One exception value.
+
+    Returns:
+        A JSON list of `[filename, lineno, location]`, one per `sentry.frames` entry, innermost
+        first. The location is given only when the SDK did not say whether the frame is in-app.
+    """
+    frames = [_object(frame) for frame in _list(_object(exception.get("stacktrace")).get("frames"))]
+    entries: list[str] = []
+    size = len("[]")
+    for frame in list(reversed(frames))[:MAX_COMPACT_FRAMES]:
+        filename = _string(frame.get("filename")) or _string(frame.get("abs_path"))
+        location = "" if isinstance(frame.get("in_app"), bool) else _string(frame.get("abs_path"))
+        entry = _text([filename[-MAX_FRAME_PATH:], line_number(frame.get("lineno")), location[-MAX_FRAME_PATH:]])
+        size += len(entry) + len(",")
+        if size > MAX_ATTRIBUTE_VALUE_BYTES:
+            break
+        entries.append(entry)
+    return f"[{','.join(entries)}]"
 
 
 def _event_body(event: dict[str, object], exception: dict[str, object]) -> str:

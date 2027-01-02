@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         GroupFilters,
         GroupSort,
         GroupState,
+        GroupTallies,
         GroupUpdate,
         HourlyCount,
         SortOrder,
@@ -43,6 +44,18 @@ class ErrorGroupStore(Protocol):
 
         Returns:
             The group, or None when the org has no such group.
+        """
+        ...
+
+    async def tallies(self, org_id: str, group_id: str) -> GroupTallies:
+        """Read how often one of an org's groups was seen in each release and environment.
+
+        Args:
+            org_id: The org.
+            group_id: The group.
+
+        Returns:
+            The counts, empty when the org has no such group or none were kept.
         """
         ...
 

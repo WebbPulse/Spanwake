@@ -26,17 +26,45 @@ MAX_GROUP_PAGE_SIZE: Final = 100
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Frame:
-    """One normalised stack frame, free of line numbers and deployment-specific paths.
+    """One normalised stack frame.
+
+    Two frames are equal when their module, function and in-app flag are. Where the frame is
+    in the source is kept for display only and never identifies it, since a redeploy moves it.
 
     Attributes:
         module: The module, or the file path reduced to its last stable segments.
         function: The function name, `<anonymous>` when the frame has none.
         in_app: Whether the frame is the application's own code, None when unknown.
+        filename: The file as the stack trace named it, or empty.
+        lineno: The line, or None when unknown.
+        location: The path or URL that tells library code apart when `in_app` is None, or empty.
     """
 
     module: str
     function: str
     in_app: bool | None
+    filename: str = field(default="", compare=False)
+    lineno: int | None = field(default=None, compare=False)
+    location: str = field(default="", compare=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SampleFrame:
+    """One stack frame of a sample, ready to show.
+
+    Attributes:
+        module: The normalised module, or empty.
+        function: The function name, `<anonymous>` when the frame has none.
+        filename: The file as the stack trace named it, or empty.
+        lineno: The line, or None when unknown.
+        in_app: Whether the frame is the application's own code.
+    """
+
+    module: str
+    function: str
+    filename: str
+    lineno: int | None
+    in_app: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -53,6 +81,8 @@ class ErrorSample:
         message: The event's message as sent.
         stacktrace: The stack trace text, cut to a bounded size, or empty.
         event_id: The Sentry event id, or empty for OTLP data.
+        frames: The innermost stack frames, innermost first, a bounded number of them.
+        tags: The event's Sentry tags, a bounded number of them.
     """
 
     timestamp_unix_nano: int
@@ -64,6 +94,21 @@ class ErrorSample:
     message: str
     stacktrace: str
     event_id: str
+    frames: tuple[SampleFrame, ...] = ()
+    tags: dict[str, str] = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Tally:
+    """How often something was seen, and when last.
+
+    Attributes:
+        count: The occurrences.
+        last_seen_unix_nano: The latest occurrence.
+    """
+
+    count: int
+    last_seen_unix_nano: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -109,6 +154,8 @@ class GroupUpdate:
         sample: The latest occurrence.
         hourly: The batch's occurrences per UTC hour, keyed `YYYY-MM-DDTHH`.
         origins: Every service and environment pair the batch's occurrences came from.
+        releases: The batch's occurrences per release.
+        environments: The batch's occurrences per environment.
     """
 
     org_id: str
@@ -124,6 +171,8 @@ class GroupUpdate:
     sample: ErrorSample
     hourly: dict[str, int]
     origins: frozenset[tuple[str, str]] = field(default_factory=frozenset[tuple[str, str]])
+    releases: dict[str, Tally] = field(default_factory=dict[str, Tally])
+    environments: dict[str, Tally] = field(default_factory=dict[str, Tally])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -163,6 +212,22 @@ class ErrorGroup:
     sample: ErrorSample
     services: tuple[str, ...]
     environments: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GroupTallies:
+    """A group's occurrences per release and per environment.
+
+    Neither has to add up to the group's `event_count`: occurrences with no name, or with one
+    past the cap on distinct names, are counted only there.
+
+    Attributes:
+        releases: Each release kept, most occurrences first.
+        environments: Each environment kept, most occurrences first.
+    """
+
+    releases: dict[str, Tally]
+    environments: dict[str, Tally]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

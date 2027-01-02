@@ -11,7 +11,9 @@ Shapes, for the console:
   (`desc` or `asc`), paged by `cursor` and `limit`. The optional `project_id`, `state`, `service`
   and `environment` filters combine. The total is on the first page only, and
   `include_total=false` skips it.
-- `GET "/{group_id}"` answers one `ErrorGroupView`.
+- `GET "/{group_id}"` answers one `ErrorGroupDetailView`: an `ErrorGroupView` with
+  `release_counts` and `environment_counts`, each `{"values": [{"value", "count", "last_seen"}, ...],
+  "other": int}`, most occurrences first.
 - `PATCH "/{group_id}"` takes `{"state": "unresolved" | "resolved" | "ignored"}` and answers the
   updated `ErrorGroupView`.
 - `GET "/{group_id}/hourly"` answers `HourlyCountsView`, one zero-filled bucket per UTC hour for
@@ -44,7 +46,10 @@ from app.domains.error_groups.models import (
     GroupFilters,
     GroupSort,
     GroupState,
+    GroupTallies,
+    SampleFrame,
     SortOrder,
+    Tally,
 )
 from app.domains.error_groups.ports import ErrorGroupStore
 from app.domains.error_groups.store import HOURLY_RETENTION_DAYS
@@ -52,6 +57,8 @@ from app.domains.projects.dependencies import get_org_context
 from app.identity_bearer import REQUIRES_IDENTITY
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from webbpulse.tenancy import OrgPermission
 
 PREFIX: Final = "/v1/orgs/{org_id}/error-groups"
@@ -91,6 +98,42 @@ def _iso(timestamp_unix_nano: int) -> str:
     return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+class SampleFrameView(BaseModel):
+    """One stack frame.
+
+    Attributes:
+        module: The normalised module, or empty.
+        function: The function name, `<anonymous>` when the frame has none.
+        filename: The file as the stack trace named it, or empty.
+        lineno: The line, or null when unknown.
+        in_app: Whether the frame is the application's own code.
+    """
+
+    module: str
+    function: str
+    filename: str
+    lineno: int | None
+    in_app: bool
+
+    @classmethod
+    def of(cls, frame: SampleFrame) -> SampleFrameView:
+        """Render a frame for the API.
+
+        Args:
+            frame: The frame.
+
+        Returns:
+            The view.
+        """
+        return cls(
+            module=frame.module,
+            function=frame.function,
+            filename=frame.filename,
+            lineno=frame.lineno,
+            in_app=frame.in_app,
+        )
+
+
 class ErrorSampleView(BaseModel):
     """The latest event a group saw.
 
@@ -102,8 +145,10 @@ class ErrorSampleView(BaseModel):
         environment: The deployment environment, or empty.
         release: The release, or empty.
         message: Its message, cut to 2 KiB.
-        stacktrace: Its stack trace, cut to 2 KiB, or empty.
+        stacktrace: Its stack trace, cut to 2 KiB around the frame that raised, or empty.
         event_id: Its Sentry event id, or empty.
+        frames: Its innermost stack frames, at most 30, innermost first.
+        tags: Its Sentry tags, at most 50.
     """
 
     timestamp: str
@@ -115,6 +160,8 @@ class ErrorSampleView(BaseModel):
     message: str
     stacktrace: str
     event_id: str
+    frames: list[SampleFrameView]
+    tags: dict[str, str]
 
     @classmethod
     def of(cls, sample: ErrorSample) -> ErrorSampleView:
@@ -136,6 +183,8 @@ class ErrorSampleView(BaseModel):
             message=sample.message,
             stacktrace=sample.stacktrace,
             event_id=sample.event_id,
+            frames=[SampleFrameView.of(frame) for frame in sample.frames],
+            tags=sample.tags,
         )
 
 
@@ -199,6 +248,81 @@ class ErrorGroupView(BaseModel):
             sample=ErrorSampleView.of(group.sample),
             services=list(group.services),
             environments=list(group.environments),
+        )
+
+
+class ValueCount(BaseModel):
+    """How often a group was seen in one release or environment.
+
+    Attributes:
+        value: The release or environment.
+        count: The occurrences.
+        last_seen: The latest occurrence.
+    """
+
+    value: str
+    count: int
+    last_seen: str
+
+
+class ValueCountsView(BaseModel):
+    """A group's occurrences split by release or by environment.
+
+    Attributes:
+        values: Each one kept, most occurrences first, at most about 100.
+        other: The group's occurrences not in `values`: those that named none, those past the
+            cap, and those from before counting began.
+    """
+
+    values: list[ValueCount]
+    other: int
+
+    @classmethod
+    def of(cls, tallies: Mapping[str, Tally], event_count: int) -> ValueCountsView:
+        """Render one dimension of a group's counts for the API.
+
+        Args:
+            tallies: The counts, in the order to show them.
+            event_count: Every occurrence of the group.
+
+        Returns:
+            The view.
+        """
+        return cls(
+            values=[
+                ValueCount(value=value, count=tally.count, last_seen=_iso(tally.last_seen_unix_nano))
+                for value, tally in tallies.items()
+            ],
+            other=max(0, event_count - sum(tally.count for tally in tallies.values())),
+        )
+
+
+class ErrorGroupDetailView(ErrorGroupView):
+    """An error group with its occurrences per release and per environment.
+
+    Attributes:
+        release_counts: Its occurrences per release.
+        environment_counts: Its occurrences per environment.
+    """
+
+    release_counts: ValueCountsView
+    environment_counts: ValueCountsView
+
+    @classmethod
+    def detail(cls, group: ErrorGroup, tallies: GroupTallies) -> ErrorGroupDetailView:
+        """Render a group and its counts for the API.
+
+        Args:
+            group: The group.
+            tallies: Its counts.
+
+        Returns:
+            The view.
+        """
+        return cls(
+            **dict(ErrorGroupView.of(group)),
+            release_counts=ValueCountsView.of(tallies.releases, group.event_count),
+            environment_counts=ValueCountsView.of(tallies.environments, group.event_count),
         )
 
 
@@ -312,8 +436,8 @@ async def list_error_groups(  # noqa: PLR0913
 
 
 @router.get("/{group_id}", responses={status.HTTP_404_NOT_FOUND: {"description": "No such error group."}})
-async def get_error_group(group_id: GroupId, ctx: Membership, store: Store) -> ErrorGroupView:
-    """Read one of the org's error groups.
+async def get_error_group(group_id: GroupId, ctx: Membership, store: Store) -> ErrorGroupDetailView:
+    """Read one of the org's error groups, with its occurrences per release and environment.
 
     Args:
         group_id: The group.
@@ -327,10 +451,11 @@ async def get_error_group(group_id: GroupId, ctx: Membership, store: Store) -> E
         HTTPException: 404 when the org has no such group.
     """
     _require(ctx, "data:read")
-    group = await store.get(str(ctx.org_id), group_id)
+    org_id = str(ctx.org_id)
+    group = await store.get(org_id, group_id)
     if group is None:
         raise _not_found()
-    return ErrorGroupView.of(group)
+    return ErrorGroupDetailView.detail(group, await store.tallies(org_id, group_id))
 
 
 @router.patch("/{group_id}", responses={status.HTTP_404_NOT_FOUND: {"description": "No such error group."}})
