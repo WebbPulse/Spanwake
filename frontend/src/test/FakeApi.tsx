@@ -168,7 +168,7 @@ export class FakeApi {
         }
         return this.verified
           ? this.issue()
-          : refusal(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify first.');
+          : refusal(401, 'EMAIL_NOT_VERIFIED', 'This account may not sign in.');
       case '/api/auth/register':
         return refusal(403, 'EMAIL_VERIFICATION_REQUIRED', 'Verify first.');
       case '/api/auth/verify-email':

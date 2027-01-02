@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   PASSWORDS_DIFFER,
@@ -284,6 +284,28 @@ describe('account screens', () => {
         email: FAKE_EMAIL,
       });
     });
+  });
+
+  it('fills the resend form in when sign-in answers 401 for an unverified address', async () => {
+    const api = new FakeApi({ signedIn: false });
+    api.verified = false;
+    openConsole('/login', api);
+    await signIn(FAKE_PASSWORD);
+    expect(await screen.findByText(VERIFY_FIRST)).toBeInTheDocument();
+    expect(screen.queryByText(CREDENTIALS_REFUSED)).not.toBeInTheDocument();
+    const resend = screen.getByRole('form', {
+      name: 'Request a new verification link',
+    });
+    expect(within(resend).getByLabelText('Email')).toHaveValue(FAKE_EMAIL);
+  });
+
+  it('does not say an address is unverified when the password is wrong', async () => {
+    const api = new FakeApi({ signedIn: false });
+    api.verified = false;
+    openConsole('/login', api);
+    await signIn('wrong');
+    expect(await screen.findByText(CREDENTIALS_REFUSED)).toBeInTheDocument();
+    expect(screen.queryByText(VERIFY_FIRST)).not.toBeInTheDocument();
   });
 
   it('asks a new user to check their email', async () => {
