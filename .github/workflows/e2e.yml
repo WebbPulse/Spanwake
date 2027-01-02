@@ -54,7 +54,11 @@ jobs:
       enforce-deploy-sha: true
       backend-deploy-workflow: Deploy Backend
       working-directory: backend
-      install-command: uv sync --locked --group e2e
+      install-command: >-
+        uv sync --locked --group e2e &&
+        uv pip install --no-deps --require-hashes
+        --index codeartifact=https://webbpulse-432410731887.d.codeartifact.us-west-2.amazonaws.com/pypi/python/simple/
+        -r ../.github/e2e-webbpulse.txt
       pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n auto --dist loadgroup' }}
       codeartifact-domain: webbpulse
       read-only-environments: "production"
