@@ -50,12 +50,11 @@ def _query_routers() -> Sequence[APIRouter]:
     """Import and return the query domain's routers.
 
     Returns:
-        The query routes and the retired paths that preceded them.
+        The query domain's routers.
     """
-    from app.domains.query.retired import router as retired_router  # noqa: PLC0415
     from app.domains.query.router import router  # noqa: PLC0415
 
-    return [router, retired_router]
+    return [router]
 
 
 def _billing_routers() -> Sequence[APIRouter]:

@@ -12,17 +12,8 @@ locals {
     "POST /api/auth/{proxy+}"   = local.identity_route
     "DELETE /api/auth/{proxy+}" = local.identity_route
 
-    "POST /v1/query/logs"                                                   = { integration = "api" }
-    "POST /v1/query/traces"                                                 = { integration = "api" }
-    "POST /v1/query/histograms"                                             = { integration = "api" }
-    "POST /v1/query/errors"                                                 = { integration = "api" }
-    "POST /v1/query/latency"                                                = { integration = "api" }
-    "POST /v1/query/trace-search"                                           = { integration = "api" }
-    "GET /v1/query/{query_id}"                                              = { integration = "api" }
-    "GET /v1/query/{query_id}/results"                                      = { integration = "api" }
     "GET /v1/me"                                                            = { integration = "api" }
     "GET /v1/billing/plan"                                                  = { integration = "api" }
-    "POST /v1/analysis/traces/{trace_id}/explain"                           = { integration = "api" }
     "POST /v1/orgs/{org_id}/query/logs"                                     = { integration = "api" }
     "POST /v1/orgs/{org_id}/query/traces"                                   = { integration = "api" }
     "POST /v1/orgs/{org_id}/query/histograms"                               = { integration = "api" }

@@ -23,7 +23,6 @@ from app.domains.projects.dependencies import (
 )
 from app.domains.projects.settings import get_projects_settings
 from app.domains.query.dependencies import get_clock, get_query_engine, get_query_registry
-from app.domains.query.retired import RETIRED_ROUTES
 from app.settings import get_settings
 from app.wiring import DOMAINS, build_app
 from tests.domains.query.conftest import BASE, Log
@@ -57,6 +56,19 @@ SEARCH: Final = {"time_range": {"start": BASE.isoformat(), "end": (BASE + timede
 
 STARTS: Final = ("logs", "traces", "histograms", "errors", "latency", "trace-search")
 """Every route that starts a query."""
+
+RETIRED_ROUTES: Final = (
+    ("POST", "/v1/query/logs"),
+    ("POST", "/v1/query/traces"),
+    ("POST", "/v1/query/histograms"),
+    ("POST", "/v1/query/errors"),
+    ("POST", "/v1/query/latency"),
+    ("POST", "/v1/query/trace-search"),
+    ("GET", "/v1/query/{query_id}"),
+    ("GET", "/v1/query/{query_id}/results"),
+    ("POST", "/v1/analysis/traces/{trace_id}/explain"),
+)
+"""Each removed route's method and path, from before routes named their org."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,8 +270,8 @@ def test_an_ingest_key_cannot_query(client: TestClient, orgs: Orgs) -> None:
 
 
 @pytest.mark.parametrize(("method", "path"), RETIRED_ROUTES)
-def test_a_retired_path_answers_nothing(client: TestClient, orgs: Orgs, method: str, path: str) -> None:
-    """A path that names no org is 401 without a verified caller and 404 with one, even for a real query."""
+def test_a_retired_path_is_not_served(client: TestClient, orgs: Orgs, method: str, path: str) -> None:
+    """A path that names no org is 404 with or without a verified caller, even for a real query."""
     query_id = _start(client, orgs.a, OWNER_A)
     url = path.format(query_id=query_id, trace_id="a" * 32)
     body = SEARCH if method == "POST" else None
@@ -267,4 +279,11 @@ def test_a_retired_path_answers_nothing(client: TestClient, orgs: Orgs, method: 
     anonymous = client.request(method, url, json=body)
     member = client.request(method, url, json=body, headers=signed_in(OWNER_A))
 
-    assert (anonymous.status_code, member.status_code) == (401, 404)
+    assert (anonymous.status_code, member.status_code) == (404, 404)
+
+
+def test_no_retired_path_is_documented() -> None:
+    """The OpenAPI document lists none of the paths that named no org."""
+    documented = set(build_app().openapi()["paths"])
+
+    assert documented.isdisjoint(path for _, path in RETIRED_ROUTES)
