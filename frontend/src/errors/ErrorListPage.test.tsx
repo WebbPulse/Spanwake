@@ -293,6 +293,19 @@ describe('ErrorListPage', () => {
     expect(setState).toHaveBeenCalledTimes(BULK_CONCURRENCY);
   });
 
+  it('opens an error from its title, keeping the filters to come back to', async () => {
+    const search = { ...DEFAULT_ERROR_SEARCH, service: 'checkout' };
+    const navigate = renderPage({ listGroups: listing([FIRST]) }, search);
+
+    fireEvent.click(await screen.findByRole('link', { name: 'First' }));
+
+    expect(navigate).toHaveBeenCalledWith({
+      view: 'error',
+      groupId: FIRST.groupId,
+      from: search,
+    });
+  });
+
   it('shows a title that looks like markup as text', async () => {
     const title = '<img src=x onerror="alert(1)">';
     renderPage({ listGroups: listing([makeErrorGroup({ title })]) });

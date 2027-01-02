@@ -118,6 +118,35 @@ describe('Histogram', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('reads other things than logs, without zoom or severities', () => {
+    render(
+      <Histogram
+        bars={BARS}
+        total={1}
+        range={RANGE}
+        noun="event"
+        period="in the last 24 hours"
+        bySeverity={false}
+      />
+    );
+    const plot = screen.getByRole('group', {
+      name: '1 event in the last 24 hours. Use the arrow keys to read each bucket.',
+    });
+    const readout = screen.getByTestId('histogram-readout');
+    expect(readout).toHaveTextContent(
+      /^Point at a bar or use the arrow keys to read it\.$/
+    );
+
+    fireEvent.pointerDown(plot, { clientX: 0, pointerId: 1 });
+    fireEvent.pointerUp(plot, { clientX: 0, pointerId: 1 });
+    fireEvent.keyDown(plot, { key: 'Home' });
+    fireEvent.keyDown(plot, { key: 'Enter' });
+
+    expect(readout).toHaveTextContent(/: 10 events$/);
+    expect(screen.queryByRole('list', { name: 'Severities' })).toBeNull();
+    expect(plot).not.toHaveClass('sw-histogram__plot--zoom');
+  });
+
   it('shows a legend of the severities drawn and labels the axis', () => {
     renderChart();
 

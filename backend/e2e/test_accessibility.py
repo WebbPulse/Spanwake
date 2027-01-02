@@ -14,7 +14,7 @@ import pytest
 from playwright.sync_api import expect
 
 from e2e.accessibility import blocking_violations, press, require_visible_focus, tab_to
-from e2e.console_stub import FAILED_SPAN_ID, ORG_ID, TRACE_ID, ApiStub
+from e2e.console_stub import ERROR_ID, FAILED_SPAN_ID, HOSTILE_MESSAGE, LOCKED_ERROR_ID, ORG_ID, TRACE_ID, ApiStub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -26,6 +26,7 @@ PHONE: Final = {"width": 390, "height": 844}
 TRACE: Final = f"/?view=trace&trace={TRACE_ID}"
 TRACES: Final = "/?view=traces"
 ERRORS: Final = "/?view=errors"
+ERROR: Final = f"/?view=error&group={ERROR_ID}"
 PROJECTS: Final = f"/?view=projects&org={ORG_ID}"
 PROJECT: Final = f"{PROJECTS}&project=prj_checkout"
 
@@ -93,6 +94,26 @@ def _resolve_all_errors(page: Page) -> None:
     """
     page.get_by_role("checkbox", name="Select all listed").click()
     page.get_by_role("button", name="Resolve", exact=True).click()
+
+
+def _open_error_on_phone(page: Page) -> None:
+    """Show an error in the phone layout, with every folded frame open.
+
+    Args:
+        page: The page.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    for summary in page.locator("summary").all():
+        summary.click()
+
+
+def _ignore_locked_error(page: Page) -> None:
+    """Ask for a status change the API refuses.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_role("button", name="Ignore", exact=True).click()
 
 
 def _sign_in_unverified(page: Page) -> None:
@@ -182,6 +203,16 @@ SCREENS: Final = (
     Screen("errors-empty", ERRORS, ".sw-scene", EMPTY),
     Screen("errors-loading", ERRORS, ".sw-loading", ApiStub("pending")),
     Screen("errors-error", ERRORS, ".sw-error", FAILING),
+    Screen("error", ERROR, ".sw-histogram"),
+    Screen("error-phone", ERROR, ".sw-histogram", arrange=_open_error_on_phone),
+    Screen(
+        "error-refused",
+        f"/?view=error&group={LOCKED_ERROR_ID}",
+        ".sw-error-group__outcome .sw-error",
+        arrange=_ignore_locked_error,
+    ),
+    Screen("error-loading", ERROR, ".sw-loading", ApiStub("pending")),
+    Screen("error-error", ERROR, ".sw-error", FAILING),
     Screen("projects", PROJECTS, ".sw-project-list"),
     Screen("projects-empty", PROJECTS, ".sw-projects__list .sw-empty", EMPTY),
     Screen("projects-error", PROJECTS, ".sw-error", FAILING),
@@ -369,9 +400,8 @@ def test_errors_are_filtered_and_resolved_by_keyboard(page: Page, console_url: s
     press(page, "ArrowDown")
     expect(boxes.nth(1)).to_be_focused()
     press(page, "Space")
-    page.keyboard.press("Shift+Tab")
-    page.keyboard.press("Shift+Tab")
-    page.keyboard.press("Shift+Tab")
+    for _ in range(4):
+        page.keyboard.press("Shift+Tab")
     expect(page.get_by_role("button", name="Resolve", exact=True)).to_be_focused()
     require_visible_focus(page)
     page.keyboard.press("Enter")
@@ -381,6 +411,45 @@ def test_errors_are_filtered_and_resolved_by_keyboard(page: Page, console_url: s
     expect(outcome).to_be_focused()
     expect(rows.first).to_contain_text("Resolved")
     expect(boxes.nth(1)).to_be_checked()
+
+
+def test_error_is_read_and_resolved_by_keyboard(page: Page, console_url: str) -> None:
+    """Open an error, read its chart and stack, resolve it and go back to the same list with no mouse.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    ApiStub().install(page)
+    page.goto(f"{console_url}{ERRORS}&service=checkout")
+    listed = page.url
+    tab_to(page, page.get_by_role("link", name="TimeoutError: The bank did not answer."))
+    page.keyboard.press("Enter")
+    page.get_by_test_id("page-error").wait_for()
+    expect(page).to_have_url(re.compile(f"group={ERROR_ID}"))
+    expect(page.get_by_test_id("error-message")).to_have_text(HOSTILE_MESSAGE)
+    expect(page.locator("main img")).to_have_count(0)
+    expect(page).not_to_have_title("injected")
+    tab_to(page, page.get_by_role("button", name="Resolve", exact=True))
+    tab_to(page, page.get_by_test_id("histogram-plot"))
+    press(page, "End")
+    expect(page.get_by_test_id("histogram-readout")).to_contain_text("0 events")
+    expect(page.get_by_test_id("frame-app")).to_contain_text("charge_card")
+    library = page.get_by_test_id("frame-library").first
+    expect(library).to_be_hidden()
+    tab_to(page, page.locator("summary").first)
+    press(page, "Enter")
+    expect(library).to_be_visible()
+    tab_to(page, page.get_by_role("link", name=re.compile("^Open trace")))
+    resolve = page.get_by_role("button", name="Resolve", exact=True)
+    resolve.focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_test_id("status-outcome")).to_be_focused()
+    expect(page.get_by_test_id("error-state")).to_have_text("Resolved")
+    page.get_by_role("link", name="← Errors").focus()
+    page.keyboard.press("Enter")
+    page.get_by_test_id("page-errors").wait_for()
+    expect(page).to_have_url(listed)
 
 
 def test_project_keys_work_by_keyboard(page: Page, console_url: str) -> None:

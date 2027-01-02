@@ -1,5 +1,5 @@
 /**
- * The log volume histogram above the search results.
+ * The histogram of log or event volume over a range of time.
  *
  * @packageDocumentation
  */
@@ -29,8 +29,17 @@ export interface HistogramProps {
   readonly total: number;
   /** The range the bars cover. */
   readonly range: TimeRangeBody;
-  /** Narrows the search to a dragged range, in milliseconds since the epoch. */
-  readonly onBrush: (startMs: number, endMs: number) => void;
+  /**
+   * Narrows the search to a dragged range, in milliseconds since the epoch.
+   * Without it the chart can be read but not zoomed.
+   */
+  readonly onBrush?: (startMs: number, endMs: number) => void;
+  /** What the bars count, in the singular; `log` when left out. */
+  readonly noun?: string;
+  /** The range in words; `over the selected range` when left out. */
+  readonly period?: string;
+  /** Whether to name the severities drawn; true when left out. */
+  readonly bySeverity?: boolean;
 }
 
 /** A drag in progress, as percentages of the width. */
@@ -67,15 +76,24 @@ function barAt(bars: readonly HistogramBar[], percent: number): number | null {
 }
 
 /**
- * Draws log volume over the searched range as bars stacked by severity, with
- * a time axis. Hovering or moving with the arrow keys reads a bucket out.
- * Dragging across the chart narrows the search to that span, and Enter narrows
- * it to the bucket being read.
+ * Draws volume over a range as bars stacked by severity, with a time axis.
+ * Hovering or moving with the arrow keys reads a bucket out. With a brush
+ * handler, dragging across the chart narrows the search to that span, and
+ * Enter narrows it to the bucket being read.
  *
- * @param props - The bars, their total, the range and the brush handler.
+ * @param props - The bars, their total and range, the words for them and the
+ *   brush handler.
  * @returns The chart figure, or null when there are no bars to draw.
  */
-export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
+export function Histogram({
+  bars,
+  total,
+  range,
+  onBrush,
+  noun = 'log',
+  period = 'over the selected range',
+  bySeverity = true,
+}: HistogramProps) {
   const readoutId = useId();
   const [active, setActive] = useState<number | null>(null);
   const [brush, setBrush] = useState<Brush | null>(null);
@@ -112,6 +130,9 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
    * @param event - The pointer press.
    */
   function onPointerDown(event: PointerEvent<HTMLDivElement>): void {
+    if (onBrush === undefined) {
+      return;
+    }
     const at = percentOf(event);
     event.currentTarget.setPointerCapture(event.pointerId);
     setBrush({ from: at, to: at });
@@ -134,6 +155,9 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
    * @param event - The pointer release.
    */
   function onPointerUp(event: PointerEvent<HTMLDivElement>): void {
+    if (onBrush === undefined) {
+      return;
+    }
     const at = percentOf(event);
     const from = brush?.from ?? at;
     setBrush(null);
@@ -168,7 +192,11 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
     if (next !== undefined) {
       event.preventDefault();
       setActive(next);
-    } else if (event.key === 'Enter' && activeBar !== undefined) {
+    } else if (
+      event.key === 'Enter' &&
+      activeBar !== undefined &&
+      onBrush !== undefined
+    ) {
       event.preventDefault();
       onBrush(
         Math.round(nanosToMillis(activeBar.startUnixNano)),
@@ -185,10 +213,14 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
   return (
     <figure className="sw-histogram">
       <div
-        className="sw-histogram__plot"
+        className={
+          onBrush === undefined
+            ? 'sw-histogram__plot'
+            : 'sw-histogram__plot sw-histogram__plot--zoom'
+        }
         role="group"
         tabIndex={0}
-        aria-label={`${formatCount(total)} logs over the selected range. Use the arrow keys to read each bucket and Enter to zoom in on it.`}
+        aria-label={`${formatCount(total)} ${noun}${total === 1 ? '' : 's'} ${period}. Use the arrow keys to read each bucket${onBrush === undefined ? '' : ' and Enter to zoom in on it'}.`}
         aria-describedby={readoutId}
         data-testid="histogram-plot"
         onPointerDown={onPointerDown}
@@ -270,20 +302,22 @@ export function Histogram({ bars, total, range, onBrush }: HistogramProps) {
           aria-live="polite"
         >
           {activeBar !== undefined
-            ? describeBar(activeBar)
-            : 'Point at a bar or use the arrow keys to read it. Drag across the chart, or press Enter on a bar, to zoom in.'}
+            ? describeBar(activeBar, noun, bySeverity)
+            : `Point at a bar or use the arrow keys to read it.${onBrush === undefined ? '' : ' Drag across the chart, or press Enter on a bar, to zoom in.'}`}
         </span>
-        <ul className="sw-histogram__legend" aria-label="Severities">
-          {bands.map((band) => (
-            <li key={band}>
-              <span
-                className={`sw-histogram__swatch sw-histogram__seg--${bandClass(band)}`}
-                aria-hidden="true"
-              />
-              {band}
-            </li>
-          ))}
-        </ul>
+        {bySeverity && (
+          <ul className="sw-histogram__legend" aria-label="Severities">
+            {bands.map((band) => (
+              <li key={band}>
+                <span
+                  className={`sw-histogram__swatch sw-histogram__seg--${bandClass(band)}`}
+                  aria-hidden="true"
+                />
+                {band}
+              </li>
+            ))}
+          </ul>
+        )}
       </figcaption>
     </figure>
   );

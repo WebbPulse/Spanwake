@@ -22,6 +22,7 @@ import {
   type TraceSearchState,
 } from '../traces/filters';
 
+const GROUP_ID_PATTERN = /^[0-9a-f]{32}$/;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
 const RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
@@ -38,6 +39,31 @@ function idParam(params: URLSearchParams, name: string): string | null {
   return RESOURCE_ID_PATTERN.test(value) ? value : null;
 }
 
+/**
+ * Builds the route to an event's trace from ids that a tenant's code sent.
+ *
+ * @param traceId - The trace id, as sent.
+ * @param spanId - The span id, as sent.
+ * @param aroundMs - When the event happened, in Unix ms.
+ * @returns The route, or null when the trace id is not one. A malformed span
+ *   id is left out.
+ */
+export function eventTraceRoute(
+  traceId: string,
+  spanId: string,
+  aroundMs: number
+): ConsoleRoute | null {
+  return TRACE_ID_PATTERN.test(traceId)
+    ? {
+        view: 'trace',
+        traceId,
+        spanId: SPAN_ID_PATTERN.test(spanId) ? spanId : null,
+        aroundMs,
+        from: null,
+      }
+    : null;
+}
+
 /** One place in the console. */
 export type ConsoleRoute =
   | { readonly view: 'logs'; readonly search: LogSearchState }
@@ -52,6 +78,11 @@ export type ConsoleRoute =
     }
   | { readonly view: 'errors'; readonly search: ErrorSearchState }
   | {
+      readonly view: 'error';
+      readonly groupId: string;
+      readonly from: ErrorSearchState;
+    }
+  | {
       readonly view: 'projects';
       readonly orgId: string | null;
       readonly projectId: string | null;
@@ -61,7 +92,8 @@ export type ConsoleRoute =
  * Reads a route from a URL query string.
  *
  * @param search - The query string, with or without its leading `?`.
- * @returns The route; a missing or invalid trace falls back to the log search.
+ * @returns The route; a missing or invalid trace or error group falls
+ *   back to the log search.
  */
 export function parseRoute(search: string): ConsoleRoute {
   const params = new URLSearchParams(search);
@@ -78,6 +110,14 @@ export function parseRoute(search: string): ConsoleRoute {
   }
   if (params.get('view') === 'errors') {
     return { view: 'errors', search: parseErrorSearch(params) };
+  }
+  const groupId = params.get('group') ?? '';
+  if (params.get('view') === 'error' && GROUP_ID_PATTERN.test(groupId)) {
+    return {
+      view: 'error',
+      groupId,
+      from: parseErrorSearch(new URLSearchParams(params.get('from') ?? '')),
+    };
   }
   const traceId = (params.get('trace') ?? '').toLowerCase();
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
@@ -120,6 +160,14 @@ export function routeHref(route: ConsoleRoute): string {
   } else if (route.view === 'errors') {
     params.set('view', 'errors');
     writeErrorSearch(route.search, params);
+  } else if (route.view === 'error') {
+    params.set('view', 'error');
+    params.set('group', route.groupId);
+    const from = new URLSearchParams();
+    writeErrorSearch(route.from, from);
+    if (from.size > 0) {
+      params.set('from', from.toString());
+    }
   } else if (route.view === 'trace') {
     params.set('view', 'trace');
     params.set('trace', route.traceId);

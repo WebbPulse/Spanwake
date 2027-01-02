@@ -8,9 +8,11 @@ import type { ApiRequester } from '../api/client';
 import type { ErrorSearchState } from './filters';
 import {
   errorGroupDecoder,
+  errorGroupDetailDecoder,
   errorGroupPageDecoder,
   hourlyDecoder,
   type ErrorGroup,
+  type ErrorGroupDetail,
   type ErrorGroupPage,
   type ErrorState,
   type HourlyCount,
@@ -28,6 +30,12 @@ export interface ErrorGroupsClient {
     cursor: string | null,
     signal: AbortSignal
   ) => Promise<ErrorGroupPage>;
+  /** Reads one group with its latest event and its breakdowns. */
+  readonly readGroup: (
+    orgId: string,
+    groupId: string,
+    signal: AbortSignal
+  ) => Promise<ErrorGroupDetail>;
   /** Counts a group's occurrences in each of the last hours, oldest first. */
   readonly readHourly: (
     orgId: string,
@@ -99,6 +107,12 @@ export function createErrorGroupsClient(
         `${groupsPath(orgId)}?${listQuery(search, cursor)}`,
         { method: 'GET', signal },
         errorGroupPageDecoder
+      ),
+    readGroup: (orgId, groupId, signal) =>
+      request(
+        groupsPath(orgId, groupId),
+        { method: 'GET', signal },
+        errorGroupDetailDecoder
       ),
     readHourly: (orgId, groupId, hours, signal) =>
       request(

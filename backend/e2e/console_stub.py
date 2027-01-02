@@ -42,6 +42,8 @@ CATALOG: Final[dict[str, tuple[str, ...]]] = {
 }
 ERROR_ID: Final = "e" * 32
 """The error group whose state can be changed."""
+HOSTILE_MESSAGE: Final = "<img src=x onerror=\"document.title='injected'\">The bank did not answer."
+"""An error message that would run script if it were ever rendered as HTML."""
 LOCKED_ERROR_ID: Final = "f" * 32
 """The error group whose state changes are refused."""
 
@@ -179,6 +181,8 @@ class ApiStub:
         elif method == "PATCH":
             changed: dict[str, Json] = json.loads(route.request.post_data or "{}")
             route.fulfill(json=_error_group(parts[0]) | changed)
+        elif parts:
+            route.fulfill(json=_error_detail(parts[0]))
         else:
             items: list[Json] = [_error_group(ERROR_ID), _error_group(LOCKED_ERROR_ID)] if self.data == "full" else []
             route.fulfill(
@@ -371,6 +375,56 @@ def _error_group(group_id: str) -> dict[str, Json]:
         "sample": None,
         "services": ["search" if locked else "checkout"],
         "environments": ["production"],
+    }
+
+
+def _frame(function: str, place: str, lineno: int, *, in_app: bool) -> Json:
+    """Build one stack frame.
+
+    Args:
+        function: The function it is in.
+        place: The module, whose path names the file.
+        lineno: The line.
+        in_app: Whether it is the tenant's own code.
+
+    Returns:
+        The frame as the API sends it.
+    """
+    filename = f"{place.replace('.', '/')}.py"
+    return {"module": place, "function": function, "filename": filename, "lineno": lineno, "in_app": in_app}
+
+
+def _error_detail(group_id: str) -> Json:
+    """Build an error group with its latest event, whose message tries to inject markup.
+
+    Args:
+        group_id: Its id.
+
+    Returns:
+        The group as the API sends it on its own.
+    """
+    seen = "2026-12-27T09:30:00Z"
+    sample: dict[str, Json] = {
+        "timestamp": seen,
+        "trace_id": TRACE_ID,
+        "span_id": FAILED_SPAN_ID,
+        "service": "checkout",
+        "environment": "production",
+        "release": "1.4.2",
+        "message": HOSTILE_MESSAGE,
+        "stacktrace": "Traceback (most recent call last):\n  TimeoutError: The bank did not answer.",
+        "event_id": "",
+        "frames": [
+            _frame("read", "httpx._transports.default", 101, in_app=False),
+            _frame("charge_card", "payments.charge", 42, in_app=True),
+            _frame("run", "uvicorn.server", 67, in_app=False),
+        ],
+        "tags": {"region": "us-west-2", "customer.tier": "enterprise"},
+    }
+    return _error_group(group_id) | {
+        "sample": sample,
+        "release_counts": {"values": [{"value": "1.4.2", "count": 1200, "last_seen": seen}], "other": 34},
+        "environment_counts": {"values": [{"value": "production", "count": 1234, "last_seen": seen}], "other": 0},
     }
 
 
