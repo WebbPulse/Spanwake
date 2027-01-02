@@ -8,6 +8,7 @@
 import type { AnyAuthClient } from '@webbpulse/auth/react';
 import { identityOriginFrom } from '@webbpulse/auth/browser';
 import { createApiRequester, createQueryClient } from './api/client';
+import { createErrorGroupsClient } from './errors/client';
 import { createCatalogClient } from './logs/catalog';
 import { createOrgCreator, createOrgListClient } from './orgs/client';
 import { createProjectsClient } from './projects/client';
@@ -53,5 +54,6 @@ export function connectConsole({
     queryClientFor: (orgId) => createQueryClient(orgId, connection),
     projects: createProjectsClient(request),
     catalog: createCatalogClient(request),
+    errors: createErrorGroupsClient(request),
   };
 }

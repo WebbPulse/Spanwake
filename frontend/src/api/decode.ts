@@ -73,6 +73,21 @@ export const number: Decoder<number> = (value, path) => {
 };
 
 /**
+ * Decodes a boolean.
+ *
+ * @param value - The value to decode.
+ * @param path - Where it sits in the document.
+ * @returns The boolean.
+ * @throws DecodeError when it is not a boolean.
+ */
+export const boolean: Decoder<boolean> = (value, path) => {
+  if (typeof value !== 'boolean') {
+    throw new DecodeError(path, 'a boolean');
+  }
+  return value;
+};
+
+/**
  * Decodes a string, or null when the value is null or absent.
  *
  * @param value - The value to decode.

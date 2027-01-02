@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 PHONE: Final = {"width": 390, "height": 844}
 TRACE: Final = f"/?view=trace&trace={TRACE_ID}"
 TRACES: Final = "/?view=traces"
+ERRORS: Final = "/?view=errors"
 PROJECTS: Final = f"/?view=projects&org={ORG_ID}"
 PROJECT: Final = f"{PROJECTS}&project=prj_checkout"
 
@@ -71,6 +72,27 @@ def _open_trace_filters(page: Page) -> None:
     page.get_by_label("Max duration (ms)").fill("10")
     page.get_by_role("button", name="Search", exact=True).click()
     page.get_by_role("alert").wait_for()
+
+
+def _open_error_filters(page: Page) -> None:
+    """Show the phone layout's error filters, with another status picked.
+
+    Args:
+        page: The page.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    page.get_by_role("button", name="Filters").click()
+    page.get_by_text("Resolved", exact=True).click()
+
+
+def _resolve_all_errors(page: Page) -> None:
+    """Resolve every listed error, one of which the API refuses.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_role("checkbox", name="Select all listed").click()
+    page.get_by_role("button", name="Resolve", exact=True).click()
 
 
 def _sign_in_unverified(page: Page) -> None:
@@ -154,6 +176,12 @@ SCREENS: Final = (
     Screen("trace-failed-span", f"{TRACE}&span={FAILED_SPAN_ID}", "[data-testid=span-detail] .sw-log__row"),
     Screen("trace-empty", TRACE, ".sw-empty", EMPTY),
     Screen("trace-error", TRACE, ".sw-error", FAILING),
+    Screen("errors", ERRORS, ".sw-sparkline svg"),
+    Screen("errors-phone-filters", ERRORS, ".sw-search__filters--open", arrange=_open_error_filters),
+    Screen("errors-partly-resolved", ERRORS, ".sw-bulk__outcome .sw-error", arrange=_resolve_all_errors),
+    Screen("errors-empty", ERRORS, ".sw-scene", EMPTY),
+    Screen("errors-loading", ERRORS, ".sw-loading", ApiStub("pending")),
+    Screen("errors-error", ERRORS, ".sw-error", FAILING),
     Screen("projects", PROJECTS, ".sw-project-list"),
     Screen("projects-empty", PROJECTS, ".sw-projects__list .sw-empty", EMPTY),
     Screen("projects-error", PROJECTS, ".sw-error", FAILING),
@@ -315,6 +343,44 @@ def test_waterfall_and_error_detail_work_by_keyboard(page: Page, console_url: st
     tab_to(page, detail.locator(".sw-log__row").first)
     press(page, "Enter")
     expect(detail.locator(".sw-log__detail")).to_be_visible()
+
+
+def test_errors_are_filtered_and_resolved_by_keyboard(page: Page, console_url: str) -> None:
+    """Open the errors, pick a status, select two groups and resolve the one that allows it with no mouse.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    ApiStub().install(page)
+    page.goto(f"{console_url}/")
+    tab_to(page, page.get_by_role("link", name="Errors"))
+    page.keyboard.press("Enter")
+    tab_to(page, page.get_by_role("radio", name="Unresolved"))
+    press(page, "ArrowLeft")
+    expect(page.get_by_role("radio", name="All")).to_be_checked()
+    tab_to(page, page.get_by_role("button", name="Apply"))
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile("status=all"))
+    rows = page.get_by_test_id("error-row")
+    boxes = rows.get_by_role("checkbox")
+    tab_to(page, boxes.first)
+    press(page, "Space")
+    press(page, "ArrowDown")
+    expect(boxes.nth(1)).to_be_focused()
+    press(page, "Space")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(page.get_by_role("button", name="Resolve", exact=True)).to_be_focused()
+    require_visible_focus(page)
+    page.keyboard.press("Enter")
+    outcome = page.get_by_test_id("bulk-outcome")
+    expect(outcome).to_contain_text("Resolved 1 error.")
+    expect(outcome).to_contain_text("ValueError: The query was empty.: The request was refused.")
+    expect(outcome).to_be_focused()
+    expect(rows.first).to_contain_text("Resolved")
+    expect(boxes.nth(1)).to_be_checked()
 
 
 def test_project_keys_work_by_keyboard(page: Page, console_url: str) -> None:

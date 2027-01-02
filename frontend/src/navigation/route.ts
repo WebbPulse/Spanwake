@@ -7,6 +7,11 @@
 
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import {
+  parseErrorSearch,
+  writeErrorSearch,
+  type ErrorSearchState,
+} from '../errors/filters';
+import {
   parseLogSearch,
   writeLogSearch,
   type LogSearchState,
@@ -45,6 +50,7 @@ export type ConsoleRoute =
       /** The trace search the trace was opened from, or null. */
       readonly from: TraceSearchState | null;
     }
+  | { readonly view: 'errors'; readonly search: ErrorSearchState }
   | {
       readonly view: 'projects';
       readonly orgId: string | null;
@@ -69,6 +75,9 @@ export function parseRoute(search: string): ConsoleRoute {
   }
   if (params.get('view') === 'traces') {
     return { view: 'traces', search: parseTraceSearch(params) };
+  }
+  if (params.get('view') === 'errors') {
+    return { view: 'errors', search: parseErrorSearch(params) };
   }
   const traceId = (params.get('trace') ?? '').toLowerCase();
   if (params.get('view') === 'trace' && TRACE_ID_PATTERN.test(traceId)) {
@@ -108,6 +117,9 @@ export function routeHref(route: ConsoleRoute): string {
   } else if (route.view === 'traces') {
     params.set('view', 'traces');
     writeTraceSearch(route.search, params);
+  } else if (route.view === 'errors') {
+    params.set('view', 'errors');
+    writeErrorSearch(route.search, params);
   } else if (route.view === 'trace') {
     params.set('view', 'trace');
     params.set('trace', route.traceId);

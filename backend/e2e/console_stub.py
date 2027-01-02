@@ -7,9 +7,11 @@ account, and nothing reaches a real API.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal
 
 import httpx
@@ -38,6 +40,10 @@ CATALOG: Final[dict[str, tuple[str, ...]]] = {
     "environment": ("production",),
     "operation": ("GET /find", "POST /pay"),
 }
+ERROR_ID: Final = "e" * 32
+"""The error group whose state can be changed."""
+LOCKED_ERROR_ID: Final = "f" * 32
+"""The error group whose state changes are refused."""
 
 
 @dataclass
@@ -46,7 +52,8 @@ class ApiStub:
 
     Attributes:
         data: `full` for populated screens, `empty` for screens with nothing to list,
-            `failing` for requests that are refused and `pending` for queries that never finish.
+            `failing` for requests that are refused and `pending` for queries and error lists that
+            never finish.
         user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
             one whose orgs cannot be read and `visitor` for nobody signed in.
     """
@@ -84,6 +91,8 @@ class ApiStub:
             route.fulfill(json=self._query(method, parts[4:]))
         elif parts[3:4] == ["catalog"]:
             route.fulfill(json=self._catalog(url.params["kind"]))
+        elif parts[3:4] == ["error-groups"]:
+            self._answer_error_groups(route, method, parts[4:])
         elif path == "/v1/orgs":
             route.fulfill(status=201, json=_org(ORG_ID, "Acme"))
         else:
@@ -152,6 +161,29 @@ class ApiStub:
             for value in CATALOG[kind]
         ]
         return {"items": items if self.data == "full" else [], "next_cursor": None}
+
+    def _answer_error_groups(self, route: Route, method: str, parts: list[str]) -> None:
+        """Answer an error groups request, or leave it waiting when the stub is pending.
+
+        Args:
+            route: The intercepted request.
+            method: The HTTP method.
+            parts: The path below the org's `error-groups`.
+        """
+        if self.data == "pending":
+            return
+        if parts[1:] == ["hourly"]:
+            route.fulfill(json=_hourly(parts[0]))
+        elif method == "PATCH" and parts[0] == LOCKED_ERROR_ID:
+            route.fulfill(status=403, json=_refusal(403, "FORBIDDEN"))
+        elif method == "PATCH":
+            changed: dict[str, Json] = json.loads(route.request.post_data or "{}")
+            route.fulfill(json=_error_group(parts[0]) | changed)
+        else:
+            items: list[Json] = [_error_group(ERROR_ID), _error_group(LOCKED_ERROR_ID)] if self.data == "full" else []
+            route.fulfill(
+                json={"items": items, "next_cursor": None, "total": len(items), "total_is_lower_bound": False}
+            )
 
     def _projects(self, method: str, parts: list[str]) -> Json:
         """Answer a projects or ingest key request.
@@ -312,6 +344,51 @@ def _traces() -> list[Json]:
         _trace("b" * 32, "search", "GET /find", 30_000_000, 0),
         _trace(TRACE_ID, "checkout", "POST /pay", 120_000_000, 1),
     ]
+
+
+def _error_group(group_id: str) -> dict[str, Json]:
+    """Build one unresolved error group.
+
+    Args:
+        group_id: Its id.
+
+    Returns:
+        The group as the API lists it.
+    """
+    locked = group_id == LOCKED_ERROR_ID
+    return {
+        "group_id": group_id,
+        "project_id": "prj_checkout",
+        "signal": "spans",
+        "exception_type": "ValueError" if locked else "TimeoutError",
+        "title": "ValueError: The query was empty." if locked else "TimeoutError: The bank did not answer.",
+        "culprit": "search.find in parse" if locked else "payments.charge in charge_card",
+        "state": "unresolved",
+        "event_count": 7 if locked else 1234,
+        "first_seen": "2026-12-20T10:00:00Z",
+        "last_seen": "2026-12-27T09:30:00Z",
+        "state_changed_at": None,
+        "sample": None,
+        "services": ["search" if locked else "checkout"],
+        "environments": ["production"],
+    }
+
+
+def _hourly(group_id: str) -> Json:
+    """Build a day of hourly counts that ends in the current hour.
+
+    Args:
+        group_id: The group they belong to.
+
+    Returns:
+        The response body.
+    """
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    hours: list[Json] = [
+        {"hour": (now - timedelta(hours=age)).isoformat().replace("+00:00", "Z"), "count": age % 5}
+        for age in range(23, -1, -1)
+    ]
+    return {"group_id": group_id, "hours": hours}
 
 
 def _project(project_id: str, name: str) -> Json:

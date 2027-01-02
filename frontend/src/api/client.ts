@@ -343,7 +343,7 @@ export interface ApiConnection {
 /** One API call: its method, JSON body and cancellation signal. */
 export interface ApiRequestInit {
   /** The HTTP method. */
-  readonly method: 'GET' | 'POST' | 'DELETE';
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   /** The JSON body, if any. */
   readonly body?: unknown;
   /** Cancels the call. */
