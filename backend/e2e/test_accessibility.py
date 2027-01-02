@@ -84,6 +84,59 @@ def _sign_in_unverified(page: Page) -> None:
     page.get_by_role("button", name="Sign in").click()
 
 
+def _sign_up(page: Page) -> None:
+    """Create an account, which then waits for its address to be verified.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_label("Email").fill("ada@example.test")
+    page.get_by_label("Password").fill("placeholder")
+    page.get_by_role("button", name="Create account").click()
+
+
+def _sign_up_and_resend(page: Page) -> None:
+    """Ask for another verification link after signing up, which starts the cooldown.
+
+    Args:
+        page: The page.
+    """
+    _sign_up(page)
+    page.get_by_role("button", name="Send a new link").click()
+
+
+def _request_reset(page: Page) -> None:
+    """Ask for a password reset link.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_label("Email").fill("ada@example.test")
+    page.get_by_role("button", name="Send a reset link").click()
+
+
+def _choose_password(page: Page) -> None:
+    """Submit a new password through a reset link.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_label("New password", exact=True).fill("placeholder")
+    page.get_by_label("Repeat the new password").fill("placeholder")
+    page.get_by_role("button", name="Change password").click()
+
+
+def _choose_different_passwords(page: Page) -> None:
+    """Submit a new password whose repeat does not match.
+
+    Args:
+        page: The page.
+    """
+    page.get_by_label("New password", exact=True).fill("placeholder")
+    page.get_by_label("Repeat the new password").fill("something else")
+    page.get_by_role("button", name="Change password").click()
+
+
 def _submit_bad_org(page: Page) -> None:
     """Submit an org short name the form refuses.
 
@@ -160,6 +213,23 @@ SCREENS: Final = (
     Screen("project-new-key", PROJECT, ".sw-button--danger", arrange=_mint_and_revoke),
 )
 
+REFUSED: Final = ApiStub(user="visitor", identity="refused")
+UNREACHABLE: Final = ApiStub(user="visitor", identity="unreachable")
+CONFIRMING: Final = ApiStub(user="visitor", identity="pending")
+RESET_LINK: Final = "/reset-password?token=placeholder"
+ACCOUNT_SCREENS: Final = (
+    Screen("sign-in-refused", "/login", ".sw-error", REFUSED, _sign_in_unverified),
+    Screen("sign-in-after-reset", "/login?notice=reset", "[role=status]", VISITOR),
+    Screen("sign-up-check-email", "/register", "[role=status]", VISITOR, _sign_up),
+    Screen("sign-up-link-resent", "/register", ".sw-muted", VISITOR, _sign_up_and_resend),
+    Screen("reset-requested", "/forgot-password", "[role=status]", VISITOR, _request_reset),
+    Screen("reset-passwords-differ", RESET_LINK, ".sw-error", VISITOR, _choose_different_passwords),
+    Screen("reset-link-refused", RESET_LINK, ".sw-error", REFUSED, _choose_password),
+    Screen("verify-email-confirming", "/verify-email?token=placeholder", ".sw-loading", CONFIRMING),
+    Screen("verify-email-unreachable", "/verify-email?token=placeholder", ".sw-error button", UNREACHABLE),
+)
+"""What the account screens show once something has been submitted or a link opened."""
+
 
 @pytest.fixture
 def console_url(e2e_env: E2EEnvironment) -> str:
@@ -175,7 +245,7 @@ def console_url(e2e_env: E2EEnvironment) -> str:
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
-@pytest.mark.parametrize("screen", SCREENS, ids=lambda screen: screen.name)
+@pytest.mark.parametrize("screen", [*SCREENS, *ACCOUNT_SCREENS], ids=lambda screen: screen.name)
 def test_screen_has_no_blocking_violation(
     page: Page, console_url: str, screen: Screen, theme: Literal["dark", "light"]
 ) -> None:
@@ -195,6 +265,51 @@ def test_screen_has_no_blocking_violation(
     violations = blocking_violations(page)
     if violations:
         pytest.fail("\n".join(violations))
+
+
+@pytest.mark.parametrize(
+    "screen",
+    [screen for screen in (*SCREENS, *ACCOUNT_SCREENS) if screen.stub.user == "visitor"],
+    ids=lambda screen: screen.name,
+)
+def test_account_screen_fits_a_phone(page: Page, console_url: str, screen: Screen) -> None:
+    """Every account screen passes axe at phone width and needs no sideways scrolling.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+        screen: The screen to check.
+    """
+    page.set_viewport_size({"width": PHONE["width"], "height": PHONE["height"]})
+    page.emulate_media(reduced_motion="reduce")
+    screen.stub.install(page)
+    page.goto(console_url + screen.path)
+    screen.arrange(page)
+    page.locator(screen.ready).first.wait_for()
+    width = page.evaluate("() => document.documentElement.scrollWidth")
+    if width > PHONE["width"]:
+        pytest.fail(f"The screen is {width}px wide on a {PHONE['width']}px phone.")
+    violations = blocking_violations(page)
+    if violations:
+        pytest.fail("\n".join(violations))
+
+
+def test_password_reset_works_by_keyboard(page: Page, console_url: str) -> None:
+    """Choose a new password through a reset link and land on sign in, with no mouse.
+
+    Args:
+        page: A fresh page.
+        console_url: Where the console is served.
+    """
+    ApiStub(user="visitor", identity="accepted").install(page)
+    page.goto(console_url + RESET_LINK)
+    tab_to(page, page.get_by_label("New password", exact=True))
+    page.keyboard.type("placeholder")
+    tab_to(page, page.get_by_label("Repeat the new password"))
+    page.keyboard.type("placeholder")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("status")).to_contain_text("Your password is changed.")
+    tab_to(page, page.get_by_label("Email"))
 
 
 def test_sign_in_works_by_keyboard(page: Page, console_url: str) -> None:

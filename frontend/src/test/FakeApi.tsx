@@ -92,6 +92,8 @@ export class FakeApi {
   verified = true;
   /** Whether reading the user's orgs is refused. */
   orgsRefused = false;
+  /** Whether spending a mailed link gets no answer. */
+  linksUnreachable = false;
   /** Every request, in order. */
   readonly calls: Call[] = [];
   /** The session under test. */
@@ -226,6 +228,9 @@ export class FakeApi {
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
     };
     this.calls.push(call);
+    if (this.linksUnreachable && call.url.endsWith('/confirm')) {
+      return Promise.reject(new TypeError('Failed to fetch'));
+    }
     return Promise.resolve(this.answer(call));
   };
 }

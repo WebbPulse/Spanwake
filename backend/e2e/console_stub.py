@@ -39,6 +39,12 @@ CATALOG: Final[dict[str, tuple[str, ...]]] = {
     "operation": ("GET /find", "POST /pay"),
 }
 
+LINK_ANSWERS: Final[dict[str, Json]] = {
+    "/api/auth/verify-email/confirm": {"verified": True, "user_id": "user-1"},
+    "/api/auth/reset/confirm": {"reset": True},
+}
+"""What spending a mailed link answers when it is accepted."""
+
 
 @dataclass
 class ApiStub:
@@ -49,10 +55,14 @@ class ApiStub:
             `failing` for requests that are refused and `pending` for queries that never finish.
         user: `member` for a user with two orgs, `no-org` for one with none, `orgs-refused` for
             one whose orgs cannot be read and `visitor` for nobody signed in.
+        identity: What a visitor's account requests get: `unverified` asks for the address to be
+            verified first, `refused` refuses the credentials or link, `accepted` accepts them,
+            `pending` never answers a link and `unreachable` drops its connection.
     """
 
     data: Literal["full", "empty", "failing", "pending"] = "full"
     user: Literal["member", "no-org", "orgs-refused", "visitor"] = "member"
+    identity: Literal["unverified", "refused", "accepted", "pending", "unreachable"] = "unverified"
 
     def install(self, page: Page) -> None:
         """Answer the page's API requests.
@@ -90,19 +100,28 @@ class ApiStub:
             route.fulfill(json=self._projects(method, parts[3:]))
 
     def _answer_identity(self, route: Route, path: str) -> None:
-        """Answer an identity request: the session, and refusals of everything a visitor sends.
+        """Answer an identity request: the session, and whatever a visitor sends.
 
         Args:
             route: The intercepted request.
             path: The request's path.
         """
+        session: Json = {"access_token": FAKE_SESSION, "token_type": "Bearer", "expires_in": 900}
         if path == "/api/auth/refresh" and self.user != "visitor":
-            route.fulfill(json={"access_token": FAKE_SESSION, "token_type": "Bearer", "expires_in": 900})
+            route.fulfill(json=session)
         elif path in {"/api/auth/verify-email", "/api/auth/reset"}:
             route.fulfill(json={"sent": True})
-        elif path == "/api/auth/login":
+        elif path in {"/api/auth/login", "/api/auth/register"} and self.identity == "unverified":
             route.fulfill(status=403, json=_refusal(403, "EMAIL_VERIFICATION_REQUIRED"))
-        else:
+        elif path == "/api/auth/login" and self.identity == "accepted":
+            route.fulfill(json=session)
+        elif path in LINK_ANSWERS and self.identity == "accepted":
+            route.fulfill(json=LINK_ANSWERS[path])
+        elif path in LINK_ANSWERS and self.identity == "unreachable":
+            route.abort()
+        elif path in LINK_ANSWERS and self.identity != "pending":
+            route.fulfill(status=400, json=_refusal(400, "LINK_INVALID"))
+        elif path not in LINK_ANSWERS:
             route.fulfill(status=401, json=_refusal(401, "NO_SESSION"))
 
     def _answer_profile(self, route: Route) -> None:
