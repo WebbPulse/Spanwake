@@ -100,6 +100,32 @@ class OutstandingScan:
     started_at: datetime
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OutstandingPage:
+    """One bounded read of a tenant's outstanding scans.
+
+    Attributes:
+        scans: The scans ready to be settled; may be empty while more follow.
+        after: Where the next read starts, or None when nothing follows.
+    """
+
+    scans: tuple[OutstandingScan, ...]
+    after: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitingTenant:
+    """A tenant that may have scans not counted yet.
+
+    Attributes:
+        tenant_id: The tenant.
+        last_query_id: The last query it was seen to start, which tells a later start apart.
+    """
+
+    tenant_id: str
+    last_query_id: str
+
+
 class QueryEngine(Protocol):
     """Runs compiled statements asynchronously."""
 
@@ -192,14 +218,15 @@ class ScanMeter(Protocol):
         """
         ...
 
-    async def outstanding(self, tenant_id: str) -> tuple[OutstandingScan, ...]:
+    async def outstanding(self, tenant_id: str, *, after: str | None = None) -> OutstandingPage:
         """List some of one tenant's expected scans that were started a while ago and never counted.
 
         Args:
             tenant_id: The tenant; no other tenant's queries are ever listed.
+            after: The previous page's `after`, or None for the first page.
 
         Returns:
-            The scans, at most one bounded batch of them.
+            One bounded page of the scans.
         """
         ...
 
@@ -230,5 +257,28 @@ class ScanMeter(Protocol):
             bytes_scanned: The bytes the engine read or billed.
             started_at: When the query started, to count a late scan in the month it ran; the
                 current month when None.
+        """
+        ...
+
+
+class ScanBacklog(ScanMeter, Protocol):
+    """A scan meter that also knows which tenants have scans left to count."""
+
+    async def waiting(self) -> tuple[WaitingTenant, ...]:
+        """List every tenant that may have scans not counted yet.
+
+        Returns:
+            The tenants.
+        """
+        ...
+
+    async def clear(self, tenant: WaitingTenant) -> bool:
+        """Stop listing a tenant, unless it has a scan left to count or started another query.
+
+        Args:
+            tenant: The tenant, as `waiting` listed it.
+
+        Returns:
+            Whether it is no longer listed.
         """
         ...
